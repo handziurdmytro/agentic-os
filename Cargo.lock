@@ -65,7 +65,7 @@ version = "0.0.1"
 dependencies = [
  "aos-context",
  "aos-core",
- "aos-llm",
+ "aos-model",
  "aos-store",
  "aos-tools",
  "serde",
@@ -116,11 +116,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "aos-model"
+version = "0.0.1"
+dependencies = [
+ "aos-core",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "aos-planner"
 version = "0.0.1"
 dependencies = [
  "aos-core",
- "aos-llm",
+ "aos-model",
  "serde",
  "thiserror",
 ]
@@ -168,7 +178,7 @@ name = "aos-verify"
 version = "0.0.1"
 dependencies = [
  "aos-core",
- "aos-llm",
+ "aos-model",
  "aos-sandbox",
  "serde",
  "thiserror",

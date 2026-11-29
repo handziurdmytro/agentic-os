@@ -12,7 +12,7 @@ last_verified: 2026-11-29@70a10fa
 ---
 # aos-llm
 
-Seam: `ModelProvider` (send, count_tokens) — `crates/aos-llm/src/lib.rs`.
+Seam: the model seam is `aos_model::ModelProvider` (ADR-0009, crates/aos-model/src/provider.rs). aos-llm is its Anthropic adapter; it still has a placeholder `ModelProvider` in `crates/aos-llm/src/lib.rs` until T-0014 implements the aos-model trait.
 
 ## Depends on
 - aos-core — BoxFuture, Tier/Effort, MicroUsd

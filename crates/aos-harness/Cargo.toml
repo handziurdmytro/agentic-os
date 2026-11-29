@@ -9,7 +9,7 @@ description = "AOS stateless agent loop: model call, tool dispatch, events."
 
 [dependencies]
 aos-core = { workspace = true }
-aos-llm = { workspace = true }
+aos-model = { workspace = true }
 aos-tools = { workspace = true }
 aos-store = { workspace = true }
 aos-context = { workspace = true }

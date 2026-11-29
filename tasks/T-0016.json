@@ -1,7 +1,7 @@
 {
   "id": "T-0016",
   "title": "aos-model: provider-neutral ModelProvider seam, chat types, fake",
-  "status": "todo",
+  "status": "done",
   "milestone": "M1",
   "kind": "types",
   "goal": "Create crate crates/aos-model (ADR-0009). (1) aos-core src/model.rs: add `ProviderId` (newtype over String, serde try_from/into, valid when it matches ^[a-z][a-z0-9-]{0,31}$, error type in aos-core) and `ModelRef { provider: ProviderId, model: String /* non-empty */ }` with Display `provider/model`; re-export both from aos-core lib.rs; leave Tier/ModelChoice unchanged. (2) Root Cargo.toml: add `aos-model = { path = \"crates/aos-model\" }` to [workspace.dependencies]. (3) crates/aos-model/Cargo.toml (deps: aos-core, serde, serde_json, thiserror; `[features] fake = []`; workspace lints). src/lib.rs (crate doc: single responsibility = the neutral model seam; adapters live elsewhere) re-exports modules: src/error.rs `#[non_exhaustive] enum Error { Unsupported { model: ModelRef, feature: &'static str }, WrongProvider { expected: ProviderId, got: ModelRef }, ForeignOpaque { part_model: ModelRef, request_model: ModelRef }, InvalidRequest(String), Provider { retryable: bool, message: String } }`; src/chat.rs: `Role { User, Assistant }`, `#[non_exhaustive] enum Part { Text { text }, ToolCall { id, name, input: Value }, ToolResult { call_id, content: Vec<Part>, is_error: bool }, Opaque { model: ModelRef, raw: Value }, #[serde(other)] Unknown }` (serde tag `type`), `ChatMessage { role, parts: Vec<Part> }`, `ToolSpec { name, description, input_schema: Value }`, `CacheHint { after_message: usize }`, `ChatRequest { model: ModelRef, system: Vec<Part>, messages: Vec<ChatMessage>, tools: Vec<ToolSpec>, max_output_tokens: u32, effort: Option<aos_core::Effort>, output_schema: Option<Value>, cache: Vec<CacheHint>, advisor: Option<ModelRef> }` with `validate()` (messages non-empty, max_output_tokens > 0, tool names unique, every Opaque part's model == request model -> ForeignOpaque, every cache hint index in range), `#[non_exhaustive] StopReason { EndTurn, ToolUse, MaxTokens, Refusal, #[serde(other)] Other }`, `Usage { input, output, cache_read, cache_write: u64 }`, `#[non_exhaustive] enum Cost { Priced(aos_core::MicroUsd), Free, Unknown }`, `ChatResponse { model: ModelRef, parts: Vec<Part>, stop: StopReason, usage: Usage, cost: Cost }`; src/capabilities.rs: `ModelCapabilities { context_window: u32, max_output: u32, tool_use: bool, effort: bool, prompt_cache: bool, advisor: bool, structured_output: bool, exact_token_count: bool }` and `fn check(&self, req: &ChatRequest) -> Result<()>` returning Unsupported naming the first hinted feature the model lacks (effort, output_schema, cache, advisor, tools); src/provider.rs: `pub trait ModelProvider: Send + Sync { fn provider(&self) -> &ProviderId; fn capabilities(&self, model: &str) -> Option<ModelCapabilities>; fn send(&self, request: ChatRequest) -> BoxFuture<'_, Result<ChatResponse>>; fn count_tokens(&self, request: ChatRequest) -> BoxFuture<'_, Result<u64>>; }` with doc comments stating the contracts (send validates and checks capabilities before any I/O, never retries after output began, returns Opaque parts verbatim; count_tokens is exact or Unsupported, never estimated, no side effects); src/fake.rs behind `fake`: `FakeProvider` with a scripted queue of `Result<ChatResponse>`, fixed token counts and per-model capabilities, recording received requests, running the same validate+check as a real adapter. (4) crates/aos-harness, aos-planner, aos-verify Cargo.toml: replace the aos-llm dependency with aos-model. Unit tests in each module; tests/seam.rs: provider_is_dyn_compatible, unsupported_hint_rejected_before_send, foreign_opaque_rejected, unknown_part_round_trips, and `#[cfg(feature = \"fake\")]` fake_replays_and_records.",
@@ -14,17 +14,41 @@
     "`scripts/check.sh` passes"
   ],
   "scope": {
-    "read": [".claude/rules/rust.md", "kb/decisions/ADR-0009-provider-neutral-model-seam.md", "crates/aos-core/src/**", "crates/aos-store/src/lib.rs", "crates/aos-llm/src/lib.rs"],
-    "write": ["Cargo.toml", "Cargo.lock", "crates/aos-core/src/model.rs", "crates/aos-core/src/lib.rs", "crates/aos-model/**", "crates/aos-harness/Cargo.toml", "crates/aos-planner/Cargo.toml", "crates/aos-verify/Cargo.toml"]
+    "read": [
+      ".claude/rules/rust.md",
+      "kb/decisions/ADR-0009-provider-neutral-model-seam.md",
+      "crates/aos-core/src/**",
+      "crates/aos-store/src/lib.rs",
+      "crates/aos-llm/src/lib.rs"
+    ],
+    "write": [
+      "Cargo.toml",
+      "Cargo.lock",
+      "crates/aos-core/src/model.rs",
+      "crates/aos-core/src/lib.rs",
+      "crates/aos-model/**",
+      "crates/aos-harness/Cargo.toml",
+      "crates/aos-planner/Cargo.toml",
+      "crates/aos-verify/Cargo.toml"
+    ]
   },
-  "deps": ["T-0001"],
+  "deps": [
+    "T-0001"
+  ],
   "complexity": 3,
   "risk": "medium",
   "tier": "sonnet",
   "effort": "medium",
   "advisor": true,
   "context_budget_tokens": 60000,
-  "kb_refs": ["adr-0009-provider-neutral-model-seam", "adr-0007-boxfuture-trait-seams", "trait-seam", "forward-compatible-serde", "api-thinking-blocks-model-bound", "invariants"],
+  "kb_refs": [
+    "adr-0009-provider-neutral-model-seam",
+    "adr-0007-boxfuture-trait-seams",
+    "trait-seam",
+    "forward-compatible-serde",
+    "api-thinking-blocks-model-bound",
+    "invariants"
+  ],
   "verify": [
     "cargo fmt --all --check",
     "test \"$(cargo test -q -p aos-model --test seam -- --list 2>/dev/null | grep -cE '^(provider_is_dyn_compatible|unsupported_hint_rejected_before_send|foreign_opaque_rejected|unknown_part_round_trips): test$')\" -eq 4",
@@ -38,5 +62,16 @@
     "cargo clippy -p aos-model --all-targets --features fake -- -D warnings",
     "scripts/check.sh"
   ],
-  "attempts": []
+  "attempts": [
+    {
+      "n": 1,
+      "tier": "sonnet",
+      "effort": "medium",
+      "advisor": true,
+      "result": "pass",
+      "reason": "seam tests, fake, dependency swap pass; out-of-scope Bash edit to aos-core error.rs was reverted by the implementer",
+      "date": "2026-11-29",
+      "report": "tasks/reports/T-0016.md"
+    }
+  ]
 }

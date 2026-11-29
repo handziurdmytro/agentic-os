@@ -1,0 +1,20 @@
+[package]
+name = "aos-model"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "AOS provider-neutral model seam: chat types, capabilities, ModelProvider."
+
+[dependencies]
+aos-core = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[features]
+fake = []
+
+[lints]
+workspace = true

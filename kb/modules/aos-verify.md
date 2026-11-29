@@ -4,11 +4,11 @@ type: module
 title: aos-verify
 summary: Decides pass/fail of an attempt: verify commands first in the sandbox, then an LLM judge only if needed (Opus for high risk). Seam: Verifier.
 tags: [module, verify]
-related: [adr-0004-routing-ladder, adr-0006-structured-output-over-forced-tools]
+related: [adr-0004-routing-ladder, adr-0006-structured-output-over-forced-tools, adr-0009-provider-neutral-model-seam, aos-model]
 sources: [crates/aos-verify/src/lib.rs, crates/aos-verify/Cargo.toml]
 status: active
 confidence: verified
-last_verified: 2026-11-29@0000000
+last_verified: 2026-11-29@06c6a26
 ---
 # aos-verify
 
@@ -16,7 +16,7 @@ Seam: `Verifier` (verify) — `crates/aos-verify/src/lib.rs`.
 
 ## Depends on
 - aos-core — TaskNode
-- aos-llm — judge model
+- aos-model — `aos_model::ModelProvider` for the judge model (crates/aos-model/src/provider.rs); no adapter edge
 - aos-sandbox — run commands
 
 ## Invariants

@@ -27,5 +27,5 @@ pub use error::{Error, Result};
 pub use event::{Event, EventKind};
 pub use future::BoxFuture;
 pub use ids::{AttemptId, NodeId, RequestId, SessionId};
-pub use model::{Effort, ModelChoice, Rung, Tier};
+pub use model::{Effort, ModelChoice, ModelRef, ModelRefError, ProviderId, Rung, Tier};
 pub use task::{Complexity, NodeStatus, Risk, Scope, TaskGraph, TaskNode};

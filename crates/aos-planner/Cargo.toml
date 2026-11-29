@@ -9,7 +9,7 @@ description = "AOS planner: decomposition into a validated TaskGraph."
 
 [dependencies]
 aos-core = { workspace = true }
-aos-llm = { workspace = true }
+aos-model = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
 

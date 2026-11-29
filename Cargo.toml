@@ -12,6 +12,7 @@ license = "UNLICENSED"
 [workspace.dependencies]
 aos-core = { path = "crates/aos-core" }
 aos-llm = { path = "crates/aos-llm" }
+aos-model = { path = "crates/aos-model" }
 aos-store = { path = "crates/aos-store" }
 aos-bus = { path = "crates/aos-bus" }
 aos-sandbox = { path = "crates/aos-sandbox" }

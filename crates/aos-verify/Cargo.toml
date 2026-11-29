@@ -9,7 +9,7 @@ description = "AOS verifier: command checks, then an LLM judge."
 
 [dependencies]
 aos-core = { workspace = true }
-aos-llm = { workspace = true }
+aos-model = { workspace = true }
 aos-sandbox = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }

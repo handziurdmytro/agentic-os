@@ -4,11 +4,11 @@ type: module
 title: aos-planner
 summary: Turns a request into a TaskGraph via a strong model and validates it deterministically (acyclic, unique ids, deps, scope overlap, budgets). Seam: Planner.
 tags: [module, planner]
-related: [adr-0006-structured-output-over-forced-tools, aos-kernel]
+related: [adr-0006-structured-output-over-forced-tools, adr-0009-provider-neutral-model-seam, aos-model, aos-kernel]
 sources: [crates/aos-planner/src/lib.rs, crates/aos-planner/Cargo.toml]
 status: active
 confidence: verified
-last_verified: 2026-11-29@0000000
+last_verified: 2026-11-29@06c6a26
 ---
 # aos-planner
 
@@ -16,7 +16,7 @@ Seam: `Planner` (plan, replan); `validate` — `crates/aos-planner/src/lib.rs`.
 
 ## Depends on
 - aos-core — TaskGraph, Budget
-- aos-llm — planner model
+- aos-model — `aos_model::ModelProvider` for the planner model (crates/aos-model/src/provider.rs); no adapter edge
 
 ## Invariants
 - No graph reaches the kernel without validate() (check: M3 tests)
