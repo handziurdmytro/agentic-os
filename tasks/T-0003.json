@@ -1,7 +1,7 @@
 {
   "id": "T-0003",
   "title": "SSE byte-stream parser",
-  "status": "todo",
+  "status": "done",
   "milestone": "M1",
   "kind": "parser",
   "goal": "Implement src/sse.rs: an incremental Server-Sent Events parser, independent of the Messages types. `pub struct SseEvent { pub event: String /* default \"message\" */, pub data: String }`; `SseParser::push(&mut self, chunk: &[u8]) -> Result<Vec<SseEvent>>` buffers bytes, splits lines on LF, CRLF or lone CR (a CR at the end of a chunk waits for the next byte to decide), decodes each complete line as UTF-8 (so a multi-byte code point split across chunks is fine; invalid UTF-8 -> Error::Stream), handles fields per the SSE spec: `event`, `data` (multiple data lines joined with \"\\n\"), `id`/`retry` ignored, lines starting with ':' are comments, a field line without ':' has an empty value, one leading space after ':' is stripped; dispatches on a blank line (events with no data lines are not dispatched). `finish(self)` drops an unterminated trailing event (documented). Event names are passed through as strings - ping, error and unknown types are not special here. Also `pub fn events<S>(bytes: S) -> impl Stream<Item = Result<SseEvent>>` adapting a `Stream<Item = Result<bytes::Bytes>>` with futures-util.",
@@ -12,22 +12,43 @@
     "`cargo clippy -p aos-llm --all-targets -- -D warnings` passes"
   ],
   "scope": {
-    "read": [".claude/rules/rust.md", "crates/aos-llm/src/lib.rs", "crates/aos-llm/src/error.rs"],
-    "write": ["crates/aos-llm/src/sse.rs"]
+    "read": [
+      ".claude/rules/rust.md",
+      "crates/aos-llm/src/lib.rs",
+      "crates/aos-llm/src/error.rs"
+    ],
+    "write": [
+      "crates/aos-llm/src/sse.rs"
+    ]
   },
-  "deps": ["T-0001"],
+  "deps": [
+    "T-0001"
+  ],
   "complexity": 3,
   "risk": "medium",
   "tier": "sonnet",
   "effort": "medium",
   "advisor": false,
   "context_budget_tokens": 30000,
-  "kb_refs": ["adr-0003-own-anthropic-client"],
+  "kb_refs": [
+    "adr-0003-own-anthropic-client"
+  ],
   "verify": [
     "cargo fmt --all --check",
     "test \"$(cargo test -q -p aos-llm --lib -- --list 2>/dev/null | grep -cE '^sse::tests::(utf8_code_point_split_across_chunks|crlf_lf_and_cr_line_endings|cr_at_chunk_boundary_then_lf|multi_line_data_joined_with_newline|ping_and_comment_lines|error_event_passed_through|unknown_event_type_passed_through|unterminated_event_at_eof_dropped|invalid_utf8_is_stream_error|byte_stream_adapter_yields_events): test$')\" -eq 10",
     "cargo test -p aos-llm --lib sse::",
     "cargo clippy -p aos-llm --all-targets -- -D warnings"
   ],
-  "attempts": []
+  "attempts": [
+    {
+      "n": 1,
+      "tier": "sonnet",
+      "effort": "medium",
+      "advisor": false,
+      "result": "pass",
+      "reason": "10 sse tests, split-invariant, verify and clippy pass",
+      "date": "2026-11-29",
+      "report": "tasks/reports/T-0003.md"
+    }
+  ]
 }

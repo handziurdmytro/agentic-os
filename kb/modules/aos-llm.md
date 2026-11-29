@@ -5,10 +5,10 @@ title: aos-llm
 summary: Typed Anthropic Messages client: SSE, tools, cache control, effort, advisor, batch, count_tokens, retries, typed errors, cost accounting. Seam: ModelProvider.
 tags: [module, llm]
 related: [adr-0003-own-anthropic-client, adr-0006-structured-output-over-forced-tools, api-forced-tool-choice-rejected, api-thinking-config-per-model]
-sources: [crates/aos-llm/src/lib.rs, crates/aos-llm/src/error.rs, crates/aos-llm/Cargo.toml, crates/aos-llm/src/types/content.rs::ContentBlock, crates/aos-llm/src/types/response.rs::Usage, crates/aos-llm/src/types/cache.rs::CacheControl, tasks/T-0001.json, tasks/T-0002.json]
+sources: [crates/aos-llm/src/lib.rs, crates/aos-llm/src/error.rs, crates/aos-llm/Cargo.toml, crates/aos-llm/src/types/content.rs::ContentBlock, crates/aos-llm/src/types/response.rs::Usage, crates/aos-llm/src/types/cache.rs::CacheControl, crates/aos-llm/src/sse.rs::SseParser, crates/aos-llm/src/sse.rs::events, tasks/T-0001.json, tasks/T-0002.json, tasks/T-0003.json]
 status: active
 confidence: verified
-last_verified: 2026-11-29@ce58cf7
+last_verified: 2026-11-29@70a5181
 ---
 # aos-llm
 
@@ -48,6 +48,26 @@ Seam: `ModelProvider` (send, count_tokens) — `crates/aos-llm/src/lib.rs`.
 - Fixtures: `crates/aos-llm/tests/fixtures/messages/response_{text,tool_use,thinking,refusal,unknown}.json`,
   loaded with `include_str!`. Hand-written, not captured from the live API.
 
+## SSE parser (T-0003, verified by unit tests and source reading)
+- Independent of Messages types: `sse.rs::SseParser` returns `SseEvent { event, data }` as plain
+  strings. `ping`, `error` and unknown event names get no special treatment here; tests:
+  `sse::tests::error_event_passed_through`, `sse::tests::unknown_event_type_passed_through`.
+- Split invariance: any chunking of the same bytes yields the same events. Helper
+  `sse::tests::assert_split_invariant` checks whole input, 1-byte and uneven splits.
+- Line endings: LF, CRLF and lone CR. A CR sets `skip_lf` so an LF in the next chunk is swallowed
+  (no pending-CR buffer). Test: `sse::tests::crlf_lf_and_cr_line_endings`,
+  `sse::tests::cr_at_chunk_boundary_then_lf`.
+- Bytes are buffered until a line is complete, then decoded as UTF-8; invalid UTF-8 is
+  `Error::Stream`. Test: `sse::tests::utf8_code_point_split_across_chunks`, `invalid_utf8_is_stream_error`.
+- Dispatch only on a blank line. Multiple `data` lines join with `\n`. An event without data lines
+  is not dispatched. Empty or missing `event` becomes `"message"`. `id` and `retry` are ignored.
+  Field line without `:` has empty value. Tests: `multi_line_data_joined_with_newline`, `ping_and_comment_lines`.
+- `finish(self)` is a no-op by design: an unterminated trailing event is never dispatched.
+  Test: `sse::tests::unterminated_event_at_eof_dropped`.
+- `sse::events(stream)` adapts `Stream<Item = Result<Bytes>>`; it ends after the first error item
+  (source: `sse.rs::events`, `done` flag). Test: `sse::tests::byte_stream_adapter_yields_events`.
+- No auto-reconnect anywhere in the parser (ADR-0008); a dropped stream is the caller's error to handle.
+
 ## Invariants
 - API key only from ANTHROPIC_API_KEY, never logged (I1) (check: M1 card)
 - Unknown fields/variants deserialize (I3) (check: M1 cards, fixture tests)
@@ -56,6 +76,7 @@ Seam: `ModelProvider` (send, count_tokens) — `crates/aos-llm/src/lib.rs`.
 ## Status
 M0: trait + placeholder MessageRequest/MessageResponse (raw JSON). T-0001 (done 2026-11-29): deps,
 module skeleton (19 empty `//!` files), error vocabulary. Placeholders still in lib.rs until T-0014.
+T-0002: wire types (see above). T-0003 (2026-11-29): SSE parser and byte-stream adapter (see SSE section).
 
 ## Decisions (cheap to reverse)
 - 2026-11-29: crate-local `Error` is `#[non_exhaustive]` with an M0 `Unimplemented` variant; T-0014 removes it.
