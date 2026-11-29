@@ -1,0 +1,4 @@
+{"custom_id":"req-c","result":{"type":"succeeded","message":{"id":"msg_01C","type":"message","role":"assistant","model":"claude-haiku-4-5","content":[{"type":"text","text":"third"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":5,"output_tokens":2}}}}
+{"custom_id":"req-a","result":{"type":"errored","error":{"type":"error","error":{"type":"invalid_request_error","message":"bad"}}}}
+{"custom_id":"req-b","result":{"type":"succeeded","message":{"id":"msg_01B","type":"message","role":"assistant","model":"claude-haiku-4-5","content":[{"type":"text","text":"second"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":7,"output_tokens":3}}}}
+{"custom_id":"req-d","result":{"type":"teleported","detail":1}}

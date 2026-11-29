@@ -1,7 +1,7 @@
 {
   "id": "T-0013",
   "title": "Message Batches client with JSONL results keyed by custom_id",
-  "status": "todo",
+  "status": "done",
   "milestone": "M1",
   "kind": "client",
   "goal": "Implement src/batch.rs. `BatchRequest { custom_id: String, params: MessagesRequest }`. `BatchClient { http: HttpClient }` with: `create(&self, requests: &[BatchRequest]) -> Result<MessageBatch>` (POST /v1/messages/batches `{\"requests\":[...]}`; before sending: non-empty, every custom_id matches ^[a-zA-Z0-9_-]{1,64}$ and is unique, every params passes validate() and has `stream` unset; union of required_betas sent); `retrieve(&self, id) -> Result<MessageBatch>` (GET /v1/messages/batches/{id}); `results(&self, id) -> Result<impl Stream<Item = Result<BatchResultLine>>>` (GET /v1/messages/batches/{id}/results built from base_url - the `results_url` field is never followed, so the key is never sent to another host) parsed incrementally as JSONL: lines split across chunks, CRLF, a final line without newline, blank lines skipped, malformed line -> Error::Decode; `results_by_custom_id(&self, id) -> Result<HashMap<String, BatchResult>>` (duplicate custom_id -> Error::Stream). Types: `MessageBatch { id, processing_status: ProcessingStatus { InProgress, Canceling, Ended, #[serde(other)] Unknown }, request_counts: RequestCounts { processing, succeeded, errored, canceled, expired: u64 }, results_url: Option<String>, created_at, ended_at, expires_at: Option<String> }` ignoring unknown fields; `BatchResultLine { custom_id, result: BatchResult }`; `#[non_exhaustive] enum BatchResult { Succeeded { message: MessageResponse }, Errored { error: Value }, Canceled, Expired, Unknown(Value) }`. Fixtures in tests/fixtures/batch/: created.json, ended.json (with an unknown status variant test in unit tests), results.jsonl (results in non-request order, one errored, one unknown result type). tests/batch.rs uses wiremock.",
@@ -54,5 +54,16 @@
     "for f in created.json ended.json results.jsonl; do test -f crates/aos-llm/tests/fixtures/batch/$f || exit 1; done",
     "cargo clippy -p aos-llm --all-targets -- -D warnings"
   ],
-  "attempts": []
+  "attempts": [
+    {
+      "n": 1,
+      "tier": "sonnet",
+      "effort": "medium",
+      "advisor": false,
+      "result": "pass",
+      "reason": "6 batch unit + 4 wiremock tests; JSONL keyed by custom_id",
+      "date": "2026-11-29",
+      "report": "tasks/reports/T-0013.md"
+    }
+  ]
 }
