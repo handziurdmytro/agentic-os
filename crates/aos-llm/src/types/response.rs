@@ -162,4 +162,22 @@ mod tests {
         assert_eq!(u.prompt_tokens(), 1);
         assert!(u.cache_creation.is_none());
     }
+
+    #[test]
+    fn malformed_block_does_not_fail_response() {
+        let r: MessageResponse = serde_json::from_value(json!({
+            "id": "msg_1",
+            "role": "assistant",
+            "model": "claude-test",
+            "content": [
+                {"type": "text"},
+                {"type": "text", "text": "ok"}
+            ],
+            "usage": {"input_tokens": 1, "output_tokens": 1}
+        }))
+        .unwrap();
+        assert_eq!(r.content.len(), 2);
+        assert!(matches!(r.content[0], ContentBlock::Unknown(_)));
+        assert_eq!(r.content[1], ContentBlock::text("ok"));
+    }
 }

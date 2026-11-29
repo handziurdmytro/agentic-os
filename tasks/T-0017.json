@@ -1,7 +1,7 @@
 {
   "id": "T-0017",
   "title": "Forward-compat fixes: CacheTtl Unknown, malformed known blocks fall back to raw",
-  "status": "todo",
+  "status": "done",
   "milestone": "M1",
   "kind": "types",
   "goal": "Two fixes found in review of T-0002. (1) src/types/cache.rs: add `#[serde(other)] Unknown` to `CacheTtl` and `pub fn is_sendable(&self) -> bool` (false for Unknown); same `is_sendable` on `CacheControl` (false when kind or ttl is Unknown). Unit tests: cache_ttl_unknown_deserializes (`{\"type\":\"ephemeral\",\"ttl\":\"24h\"}` -> ttl Some(Unknown)), cache_control_unknown_not_sendable. (2) src/types/content.rs `ContentBlock::deserialize`: when a known type (text, image, tool_use, tool_result) fails to deserialize into its typed struct, return `ContentBlock::Unknown(RawBlock(original value))` and emit `tracing::warn!` with the block type and the serde error message only (never the block content), instead of failing the whole message. Unit tests: malformed_text_block_falls_back_to_raw (`{\"type\":\"text\"}` without `text` -> Unknown, serializes back equal as Value), malformed_tool_use_falls_back_to_raw (`input` missing), and a response-level test that a MessageResponse containing one malformed block and one valid text block deserializes with both blocks present. (3) src/sse.rs crate-level doc: the no-reconnect reference must be kb/decisions/ADR-0008, not ADR-0003.",
@@ -47,5 +47,26 @@
     "cargo clippy -p aos-llm --all-targets -- -D warnings",
     "scripts/check.sh"
   ],
-  "attempts": []
+  "attempts": [
+    {
+      "n": 1,
+      "tier": "haiku",
+      "effort": "high",
+      "advisor": false,
+      "result": "fail",
+      "reason": "acceptance 2: warn! logs serde error text which quotes invalid-type values",
+      "date": "2026-11-29",
+      "report": "tasks/reports/T-0017.md"
+    },
+    {
+      "n": 2,
+      "tier": "sonnet",
+      "effort": "medium",
+      "advisor": false,
+      "result": "pass",
+      "reason": "warn! logs only block_type and safe_reason; 16 types tests pass",
+      "date": "2026-11-29",
+      "report": "tasks/reports/T-0017.md"
+    }
+  ]
 }

@@ -2,29 +2,24 @@
 id: api-known-block-malformed-fails-message
 type: gotcha
 title: Known content block type with changed fields fails the whole message
-summary: A text, image, tool_use or tool_result block whose fields no longer match our typed structs fails the whole response. Fix: keep the block raw or add a fallback; test with a fixture.
+summary: Resolved by T-0017: a malformed text, image, tool_use or tool_result block now falls back to Unknown(RawBlock) with a warn. Kept for history; do not reintroduce a hard error.
 tags: [gotcha, serde, api, aos-llm, compatibility]
-related: [forward-compatible-serde, aos-llm, api-thinking-blocks-model-bound]
-sources: [crates/aos-llm/src/types/content.rs::ContentBlock, crates/aos-llm/src/types/content.rs::TextBlock, tasks/T-0002.json, tasks/reports/T-0002.md]
-status: active
+related: [forward-compatible-serde, aos-llm, serde-error-text-quotes-values, api-thinking-blocks-model-bound]
+sources: [crates/aos-llm/src/types/content.rs::ContentBlock, crates/aos-llm/src/types/response.rs::tests::malformed_block_does_not_fail_response, crates/aos-llm/src/types/content.rs::tests::malformed_text_block_falls_back_to_raw, tasks/T-0002.json, tasks/T-0017.json, tasks/reports/T-0017.md]
+status: deprecated
 confidence: verified
-last_verified: 2026-11-29@ce58cf7
+last_verified: 2026-11-30@05b3ea0
 ---
-**Symptom:** A Messages response that contains a new or changed field on a known block type (for example
-`text` sent as an object instead of a string) fails with a deserialize error for the whole `MessageResponse`,
-even though the rest of the content is valid.
+**Symptom (before 2026-11-29 fix):** a Messages response with a new or changed field on a known block
+type (for example `text` sent as an object) failed with a deserialize error for the whole `MessageResponse`.
 
-**Cause:** `crates/aos-llm/src/types/content.rs::ContentBlock` dispatches on `type`. For `text`, `image`,
-`tool_use` and `tool_result` it calls `serde_json::from_value` on the typed struct and propagates the error
-with `?`. Only unknown `type` values fall back to `Unknown(RawBlock)`. A known type with malformed fields
-therefore has no fallback. This conflicts with invariant I3 (a changed API field must not crash AOS). The
-gap was found while reviewing T-0002 and is not yet fixed; no test covers it.
+**Cause:** `ContentBlock` propagated the typed-struct error with `?`; only unknown `type` values had a
+raw fallback. Found while reviewing T-0002.
 
-**Fix:** Pick one of two options and record it in a card. (a) On a typed-struct error, fall back to
-`Unknown(RawBlock)` and log with `tracing`; this keeps thinking-style round-trip intact. (b) Keep the typed
-variant but make the struct tolerant of type changes. Option (a) is the conservative default.
+**Resolution (T-0017, verified):** option (a) from the original fix. On a typed-struct error,
+`ContentBlock::deserialize` returns `Unknown(RawBlock(original))` and logs a value-free `warn!`.
+Tests: `content::tests::malformed_text_block_falls_back_to_raw`,
+`content::tests::malformed_tool_use_falls_back_to_raw`, `response::tests::malformed_block_does_not_fail_response`.
+The log reason is built as described in gotcha `serde-error-text-quotes-values`.
 
-**Detect earlier:** Add a fixture under `crates/aos-llm/tests/fixtures/messages/` with a `text` block whose
-`text` field is an object, and assert that deserialization of the response either succeeds (option a) or
-returns a typed error that names the block. Until that test exists, treat any API change to a known block
-type as a crash risk.
+**Detect earlier:** any new typed block struct needs a malformed-field test like the ones above.

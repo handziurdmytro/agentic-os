@@ -2,7 +2,7 @@
 //!
 //! Independent of the Messages types: event names and data are passed through as strings, and
 //! `ping`/`error`/unknown events get no special treatment here. Own parser instead of
-//! reqwest-eventsource because a POST stream must never auto-reconnect (kb/decisions/ADR-0003).
+//! reqwest-eventsource because a POST stream must never auto-reconnect (kb/decisions/ADR-0008).
 
 use std::collections::VecDeque;
 

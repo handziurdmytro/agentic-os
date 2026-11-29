@@ -1,7 +1,7 @@
 //! Content blocks.
 
 use super::cache::CacheControl;
-use serde::de::Error as _;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 
@@ -190,30 +190,53 @@ impl Serialize for ContentBlock {
     }
 }
 
+/// Deserializes a block into its typed struct with the `type` key removed.
+fn parse_typed<T: DeserializeOwned>(v: &Value) -> Result<T, serde_json::Error> {
+    let mut v = v.clone();
+    if let Value::Object(m) = &mut v {
+        m.remove("type");
+    }
+    serde_json::from_value(v)
+}
+
+/// Value-free description of a serde error for logging. serde_json messages for invalid types
+/// quote the offending value, so only `missing field` names (taken from the struct definition) are
+/// kept; everything else is reduced to the error category.
+fn safe_reason(err: &serde_json::Error) -> String {
+    let msg = err.to_string();
+    if let Some(rest) = msg.strip_prefix("missing field `")
+        && let Some((name, _)) = rest.split_once('`')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return format!("missing field `{name}`");
+    }
+    format!("{:?}", err.classify())
+}
+
+/// Invariant: a block never fails the enclosing message. A known type whose fields do not match
+/// its typed struct becomes `Unknown(RawBlock)` with the original JSON, and a `warn` is logged with
+/// the block type and a value-free reason only.
 impl<'de> Deserialize<'de> for ContentBlock {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let v = Value::deserialize(d)?;
         let ty = v.get("type").and_then(Value::as_str).map(str::to_owned);
-        let typed = |mut v: Value| {
-            if let Value::Object(m) = &mut v {
-                m.remove("type");
-            }
-            v
+        let typed = match ty.as_deref() {
+            Some("text") => Some(parse_typed(&v).map(Self::Text)),
+            Some("image") => Some(parse_typed(&v).map(Self::Image)),
+            Some("tool_use") => Some(parse_typed(&v).map(Self::ToolUse)),
+            Some("tool_result") => Some(parse_typed(&v).map(Self::ToolResult)),
+            _ => None,
         };
-        Ok(match ty.as_deref() {
-            Some("text") => Self::Text(serde_json::from_value(typed(v)).map_err(D::Error::custom)?),
-            Some("image") => {
-                Self::Image(serde_json::from_value(typed(v)).map_err(D::Error::custom)?)
+        Ok(match (typed, ty.as_deref()) {
+            (Some(Ok(block)), _) => block,
+            (Some(Err(err)), block_type) => {
+                let block_type = block_type.unwrap_or_default();
+                tracing::warn!(block_type, reason = %safe_reason(&err), "malformed known content block kept raw");
+                Self::Unknown(RawBlock(v))
             }
-            Some("tool_use") => {
-                Self::ToolUse(serde_json::from_value(typed(v)).map_err(D::Error::custom)?)
-            }
-            Some("tool_result") => {
-                Self::ToolResult(serde_json::from_value(typed(v)).map_err(D::Error::custom)?)
-            }
-            Some("thinking") => Self::Thinking(RawBlock(v)),
-            Some("redacted_thinking") => Self::RedactedThinking(RawBlock(v)),
-            _ => Self::Unknown(RawBlock(v)),
+            (None, Some("thinking")) => Self::Thinking(RawBlock(v)),
+            (None, Some("redacted_thinking")) => Self::RedactedThinking(RawBlock(v)),
+            (None, _) => Self::Unknown(RawBlock(v)),
         })
     }
 }
@@ -300,5 +323,34 @@ mod tests {
         );
         let m: Message = serde_json::from_value(json!({"role":"weird","content":[]})).unwrap();
         assert_eq!(m.role, Role::Unknown);
+    }
+
+    #[test]
+    fn malformed_text_block_falls_back_to_raw() {
+        let v = json!({"type":"text"});
+        let b: ContentBlock = serde_json::from_value(v.clone()).unwrap();
+        assert_eq!(b, ContentBlock::Unknown(RawBlock(v.clone())));
+        assert_eq!(serde_json::to_value(&b).unwrap(), v);
+    }
+
+    #[test]
+    fn safe_reason_never_contains_block_content() {
+        let bad = json!({"type":"text","text":"x","cache_control":"SECRET"});
+        let err = parse_typed::<TextBlock>(&bad).unwrap_err();
+        assert!(
+            err.to_string().contains("SECRET"),
+            "premise: serde quotes the value"
+        );
+        assert!(!safe_reason(&err).contains("SECRET"));
+        let err = parse_typed::<TextBlock>(&json!({"type":"text"})).unwrap_err();
+        assert_eq!(safe_reason(&err), "missing field `text`");
+    }
+
+    #[test]
+    fn malformed_tool_use_falls_back_to_raw() {
+        let v = json!({"type":"tool_use","id":"t1","name":"f"});
+        let b: ContentBlock = serde_json::from_value(v.clone()).unwrap();
+        assert_eq!(b, ContentBlock::Unknown(RawBlock(v.clone())));
+        assert_eq!(serde_json::to_value(&b).unwrap(), v);
     }
 }
