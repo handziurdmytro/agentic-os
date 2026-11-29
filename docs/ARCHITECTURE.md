@@ -88,7 +88,8 @@ with `count_tokens`. See kb/gotchas/ for details and corrections.
 | Crate | Responsibility | Key seam |
 |---|---|---|
 | aos-core | domain types (TaskNode, TaskGraph, Budget, Capability, Event, ids); no I/O, no async runtime | — |
-| aos-llm | Anthropic Messages client: SSE, tools, caching, effort, advisor, batch, count_tokens, retries, typed errors, cost accounting | `ModelProvider` |
+| aos-model | provider-neutral model seam: chat types, per-model capabilities, typed decisions, fakes (ADR-0009, ADR-0010) | `ModelProvider`, `Decider` |
+| aos-llm | Anthropic adapter: Messages client with SSE, tools, caching, effort, advisor, batch, count_tokens, retries, typed errors, cost accounting | implements `ModelProvider` |
 | aos-store | append-only event log; SQLite now, Postgres later | `EventLog` |
 | aos-bus | message bus; in-process now, NATS JetStream later | `Bus` |
 | aos-sandbox | git worktrees, landlock/bubblewrap, resource limits | `Sandbox` |
@@ -97,13 +98,24 @@ with `count_tokens`. See kb/gotchas/ for details and corrections.
 | aos-context | ContextPack under a token budget | `ContextAssembler` |
 | aos-router | ladder, cost model, stats | `Router` |
 | aos-harness | stateless agent loop: model call → tool dispatch → events | `Harness` |
-| aos-verify | command checks + LLM judge | `Verifier` |
+| aos-verify | command checks + judge via `Decider` | `Verifier` |
 | aos-planner | decomposition prompts, TaskGraph validation (acyclic, scopes, budgets) | `Planner` |
 | aos-kernel | DAG scheduling, concurrency, budgets, escalation, retries | `Kernel` |
 | aos-api | axum HTTP + WebSocket | binary |
 | aos-cli | ratatui terminal UI | binary |
 
 Async seams are `Send + Sync` traits returning `aos_core::BoxFuture`, used as `Arc<dyn Trait>` (ADR-0007).
+
+Providers (ADR-0009): consumers depend on `aos-model`, only the composition root names adapters.
+Provider features are capability-checked hints, rejected (`Unsupported`), never dropped; thinking
+and other unmapped blocks are `Part::Opaque`, returned only to the same `ModelRef`; token counts
+are exact or unsupported; `Cost` is `Priced`, `Free` or `Unknown`. A provider is off until the
+owner enables it. Adapters: aos-llm (Anthropic) in M1; an OpenAI-compatible adapter (Groq,
+Gemini) after M1.
+
+Judgments (ADR-0010): yes/no, choice and score questions go through `Decider` (typed value plus
+probability). Default backend: a model with structured output; Jev is experimental, eval-gated,
+and never decides router policy or irreversible-tool approvals.
 
 Preferred libraries: tokio, axum, reqwest (own SSE parser, ADR-0008), serde, schemars (tool JSON schemas
 from Rust types), thiserror, tracing + opentelemetry, sqlx, async-nats, tantivy, tree-sitter, gix,
@@ -113,7 +125,7 @@ landlock, wiremock.
 
 Workers pull nodes from JetStream and write every step to the log; `wake(session)` on any worker
 resumes from the last event. A dead sandbox is returned to the model as a tool error. Secrets never
-enter sandboxes: the API key lives only in aos-llm; MCP tokens live in a vault behind a proxy that
+enter sandboxes: each provider key lives only in its adapter; MCP tokens live in a vault behind a proxy that
 takes a session-scoped token.
 
 ## Milestones

@@ -6,14 +6,14 @@ summary: ModelProvider moves to a new aos-model crate with neutral chat types an
 tags: [decision, aos-model, aos-llm, providers]
 related: [adr-0003-own-anthropic-client, adr-0007-boxfuture-trait-seams, adr-0006-structured-output-over-forced-tools, api-thinking-blocks-model-bound, aos-llm, invariants]
 sources: [tasks/T-0014.json, tasks/T-0016.json, crates/aos-llm/src/lib.rs, crates/aos-core/src/model.rs]
-status: draft
+status: active
 confidence: inferred
 last_verified: 2026-11-29@0000000
-decision: proposed
+decision: accepted
 ---
 # ADR-0009: Provider-neutral model seam with capability-checked adapters
 
-Date: 2026-11-29 · Decision: proposed (needs the owner) · Deciders: owner, founding engineer
+Date: 2026-11-29 · Decision: accepted by the owner on 2026-11-29 · Deciders: owner, founding engineer
 
 ## Context
 The owner wants to run AOS on other providers too (free tiers of Gemini and Groq first). Today the

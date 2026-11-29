@@ -45,8 +45,8 @@ scripts/             check.sh, task.sh, kb-index.sh, kb-lint.sh, test-hooks.sh
 
 ## Hard rules
 
-- Secrets: the API key is read only from `ANTHROPIC_API_KEY`, at the edge of aos-llm. Never in code,
-  logs, tests, kb/, commits.
+- Secrets: each provider key is read only from its own env var (`ANTHROPIC_API_KEY`, ...), at the
+  edge of its adapter crate. Never in code, logs, tests, kb/, commits.
 - Tests never call the real API: wiremock + recorded fixtures. Live calls only in `examples/`
   behind an explicit flag.
 - Unknown API fields and enum variants must deserialize (`#[serde(other)]` or raw `Value`).

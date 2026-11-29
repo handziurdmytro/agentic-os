@@ -6,14 +6,14 @@ summary: Yes/no, choice and score judgments go through a Decider seam returning 
 tags: [decision, aos-model, aos-verify, aos-planner, jev]
 related: [adr-0009-provider-neutral-model-seam, adr-0006-structured-output-over-forced-tools, adr-0004-routing-ladder, aos-verify, aos-planner]
 sources: [docs/ARCHITECTURE.md, evals/README.md]
-status: draft
+status: active
 confidence: inferred
 last_verified: 2026-11-29@0000000
-decision: proposed
+decision: accepted
 ---
 # ADR-0010: Typed decision seam, with Jev as an experimental backend
 
-Date: 2026-11-29 · Decision: proposed (needs the owner) · Deciders: owner, founding engineer
+Date: 2026-11-29 · Decision: accepted by the owner on 2026-11-29 · Deciders: owner, founding engineer
 
 ## Context
 Several pipeline steps need a judgment, not text: the verifier's LLM judge (pass/fail), the
