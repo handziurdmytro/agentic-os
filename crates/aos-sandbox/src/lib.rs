@@ -26,11 +26,8 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// What to create. Invariant: `base_rev` is a commit that exists in `repo`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SandboxSpec {
-    /// Repository to create a worktree from.
     pub repo: PathBuf,
-    /// Commit to check out.
     pub base_rev: String,
-    /// Whether outbound network is allowed.
     pub network: bool,
     /// Memory ceiling in bytes.
     pub max_memory_bytes: Option<u64>,
@@ -54,7 +51,6 @@ pub struct ExecRequest {
 /// Result of a command. Invariant: `exit_code` is `None` iff the process was killed or timed out.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExecOutput {
-    /// Exit code.
     pub exit_code: Option<i32>,
     /// Captured stdout (possibly truncated).
     pub stdout: String,
@@ -66,9 +62,7 @@ pub struct ExecOutput {
 
 /// Creates, uses and destroys sandboxes.
 pub trait Sandbox: Send + Sync {
-    /// Creates a sandbox.
     fn create(&self, spec: SandboxSpec) -> BoxFuture<'_, Result<SandboxId>>;
-    /// Runs a command inside a sandbox.
     fn exec<'a>(
         &'a self,
         id: &'a SandboxId,

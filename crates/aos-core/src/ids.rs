@@ -20,7 +20,6 @@ macro_rules! id_type {
                 Ok(Self(raw))
             }
 
-            /// The raw id.
             pub fn as_str(&self) -> &str {
                 &self.0
             }

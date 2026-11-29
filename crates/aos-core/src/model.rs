@@ -20,15 +20,10 @@ pub enum Tier {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Effort {
-    /// low
     Low,
-    /// medium
     Medium,
-    /// high
     High,
-    /// xhigh
     Xhigh,
-    /// max
     Max,
 }
 
@@ -51,6 +46,5 @@ pub struct ModelChoice {
 pub enum Rung {
     /// T0: deterministic tooling only (rustfmt, rg, cargo, scripts).
     NoLlm,
-    /// A model call with the given configuration.
     Model(ModelChoice),
 }

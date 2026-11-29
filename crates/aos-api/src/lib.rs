@@ -12,7 +12,6 @@ use serde::{Deserialize, Serialize};
 /// Server configuration. Invariant: `bind` is a valid `host:port`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApiConfig {
-    /// Listen address.
     pub bind: String,
 }
 

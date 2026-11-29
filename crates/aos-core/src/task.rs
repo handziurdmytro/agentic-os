@@ -20,7 +20,6 @@ impl Complexity {
         }
     }
 
-    /// The numeric value.
     pub fn get(self) -> u8 {
         self.0
     }
@@ -83,9 +82,7 @@ pub enum NodeStatus {
 /// Invariant: `acceptance` and `verify` are non-empty; `deps` reference nodes of the same graph.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskNode {
-    /// Node id.
     pub id: NodeId,
-    /// Short title.
     pub title: String,
     /// Node kind, used to bucket routing statistics.
     pub kind: String,
@@ -93,7 +90,6 @@ pub struct TaskNode {
     pub goal: String,
     /// Checkable acceptance criteria (1..=5).
     pub acceptance: Vec<String>,
-    /// Read/write scope.
     pub scope: Scope,
     /// Nodes that must pass first.
     pub deps: Vec<NodeId>,
@@ -105,7 +101,6 @@ pub struct TaskNode {
     pub verify: Vec<String>,
     /// KB entry ids the context assembler must include.
     pub kb_refs: Vec<String>,
-    /// Ceilings for this node.
     pub budget: Budget,
 }
 
@@ -113,7 +108,6 @@ pub struct TaskNode {
 /// node ids are unique, deps resolve inside the graph, and the dependency relation is acyclic.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskGraph {
-    /// Request this graph serves.
     pub request: RequestId,
     /// Nodes, in planner order.
     pub nodes: Vec<TaskNode>,

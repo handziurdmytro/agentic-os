@@ -26,11 +26,8 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// Input to planning. Invariant: `budget` is the whole request's ceiling.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlanRequest {
-    /// Request id.
     pub request: RequestId,
-    /// The user's text.
     pub text: String,
-    /// Request budget.
     pub budget: Budget,
 }
 
@@ -38,28 +35,19 @@ pub struct PlanRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum GraphError {
-    /// Two nodes share an id.
     DuplicateId {
-        /// The id.
         id: NodeId,
     },
-    /// A dependency does not resolve.
     UnknownDep {
-        /// The node.
         node: NodeId,
-        /// The missing dependency.
         dep: NodeId,
     },
-    /// Nodes on a dependency cycle.
     Cycle {
-        /// The nodes.
         nodes: Vec<NodeId>,
     },
     /// Two nodes that may run in parallel have overlapping write scopes.
     ScopeOverlap {
-        /// First node.
         a: NodeId,
-        /// Second node.
         b: NodeId,
     },
 }
@@ -72,7 +60,6 @@ pub fn validate(graph: &TaskGraph) -> std::result::Result<(), Vec<GraphError>> {
 
 /// Produces and repairs task graphs.
 pub trait Planner: Send + Sync {
-    /// Decomposes a request.
     fn plan(&self, request: PlanRequest) -> BoxFuture<'_, Result<TaskGraph>>;
     /// Re-decomposes `failed` after two consecutive verification failures.
     fn replan<'a>(

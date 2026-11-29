@@ -52,15 +52,12 @@ pub const LADDER: [Rung; 9] = [
 pub struct RouteInput {
     /// Node kind (statistics bucket).
     pub kind: String,
-    /// Planner complexity.
     pub complexity: Complexity,
-    /// Node risk.
     pub risk: Risk,
     /// Whether the node needs irreversible tools or `unsafe`.
     pub irreversible: bool,
     /// Whether a KB pattern covers this node kind.
     pub kb_pattern: bool,
-    /// Failed verifications so far.
     pub failed_attempts: u8,
 }
 

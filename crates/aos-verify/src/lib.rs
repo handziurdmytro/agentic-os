@@ -27,9 +27,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// Outcome of one verify command. Invariant: `passed` iff the command exited 0 within its timeout.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CheckResult {
-    /// The command.
     pub command: String,
-    /// Whether it passed.
     pub passed: bool,
     /// Output tail kept for the failure reason.
     pub output_tail: String,
@@ -39,11 +37,9 @@ pub struct CheckResult {
 /// `passed` is false.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Verdict {
-    /// Whether the attempt passed.
     pub passed: bool,
     /// Command results, in order.
     pub checks: Vec<CheckResult>,
-    /// Judge verdict text, if a judge ran.
     pub judge: Option<String>,
     /// Failure reason for the next attempt.
     pub reason: String,

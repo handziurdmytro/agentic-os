@@ -29,7 +29,6 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// Invariant: `body` is a JSON object accepted by `POST /v1/messages`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MessageRequest {
-    /// Raw request body.
     pub body: serde_json::Value,
 }
 
@@ -37,7 +36,6 @@ pub struct MessageRequest {
 /// Invariant: `body` is the JSON object returned by the API, unmodified.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MessageResponse {
-    /// Raw response body.
     pub body: serde_json::Value,
 }
 

@@ -30,7 +30,6 @@ pub struct BusMessage {
     pub id: String,
     /// Subject, e.g. `nodes.ready`.
     pub subject: String,
-    /// JSON payload.
     pub payload: Vec<u8>,
 }
 

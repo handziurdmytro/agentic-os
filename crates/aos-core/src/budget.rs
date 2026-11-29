@@ -20,11 +20,9 @@ impl MicroUsd {
 /// means "inherit from the parent budget", never "unlimited".
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Budget {
-    /// Maximum total cost.
     pub max_cost: Option<MicroUsd>,
     /// Maximum prompt tokens assembled into one model call (context assembler ceiling).
     pub max_context_tokens: Option<u64>,
-    /// Maximum output tokens per model call.
     pub max_output_tokens: Option<u64>,
     /// Maximum attempts (initial + escalations) for one node.
     pub max_attempts: Option<u8>,
@@ -35,7 +33,6 @@ pub struct Budget {
 /// What has been spent so far. Invariant: monotonically non-decreasing over a session.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Spend {
-    /// Total cost.
     pub cost: MicroUsd,
     /// Uncached input tokens.
     pub input_tokens: u64,

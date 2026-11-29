@@ -26,9 +26,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum EntryType {
-    /// Architecture decision record.
     Adr,
-    /// Crate card.
     Module,
     /// How we do X.
     Pattern,
@@ -36,7 +34,6 @@ pub enum EntryType {
     Gotcha,
     /// Architecture overview or invariants.
     Architecture,
-    /// Glossary.
     Glossary,
 }
 
@@ -44,18 +41,14 @@ pub enum EntryType {
 /// stable kebab-case and equals the lowercased file stem.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Frontmatter {
-    /// Stable id.
     pub id: String,
     /// Entry type.
     #[serde(rename = "type")]
     pub entry_type: EntryType,
-    /// Title.
     pub title: String,
     /// ≤200 chars; goes into INDEX.md.
     pub summary: String,
-    /// Tags.
     pub tags: Vec<String>,
-    /// Related entry ids.
     pub related: Vec<String>,
     /// Paths, path::symbol, tests, commits, card ids.
     pub sources: Vec<String>,
@@ -70,11 +63,8 @@ pub struct Frontmatter {
 /// A search hit. Invariant: `score` is comparable only within one result list.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct KbHit {
-    /// Entry id.
     pub id: String,
-    /// Entry summary.
     pub summary: String,
-    /// Relevance score.
     pub score: f32,
 }
 
@@ -83,16 +73,13 @@ pub struct KbHit {
 pub struct KbProposal {
     /// Repo-relative path under kb/.
     pub path: String,
-    /// Full file content.
     pub markdown: String,
 }
 
 /// The knowledge base seam.
 pub trait KnowledgeBase: Send + Sync {
-    /// Full-text search over entries.
     fn search<'a>(&'a self, query: &'a str, limit: usize) -> BoxFuture<'a, Result<Vec<KbHit>>>;
     /// Validates and stages a proposal; returns a proposal id.
     fn propose(&self, proposal: KbProposal) -> BoxFuture<'_, Result<String>>;
-    /// Writes a staged proposal and reindexes.
     fn commit<'a>(&'a self, proposal_id: &'a str) -> BoxFuture<'a, Result<()>>;
 }

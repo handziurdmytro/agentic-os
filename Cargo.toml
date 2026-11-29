@@ -10,7 +10,6 @@ publish = false
 license = "UNLICENSED"
 
 [workspace.dependencies]
-# Internal crates. Dependencies point toward aos-core; no cycles (kb/architecture/invariants.md).
 aos-core = { path = "crates/aos-core" }
 aos-llm = { path = "crates/aos-llm" }
 aos-store = { path = "crates/aos-store" }
@@ -31,7 +30,6 @@ thiserror = "2.0.21"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
-missing_docs = "warn"
 unused_must_use = "deny"
 
 [workspace.lints.clippy]

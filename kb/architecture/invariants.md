@@ -21,7 +21,7 @@ candidate for automation.
 | I2 | Tests never call the real API: wiremock + recorded fixtures. Live calls only in `examples/` behind an explicit flag. | review; M1 fixtures card |
 | I3 | Unknown API fields and enum variants deserialize (`#[serde(other)]` or raw `Value`); `deny_unknown_fields` is forbidden on wire types. | unit tests per wire type; events: `crates/aos-core/src/event.rs::tests::unknown_event_kind_deserializes` |
 | I4 | No `unwrap`/`expect`/`panic!` outside tests and binaries; typed `thiserror` errors. | `clippy::{unwrap_used, expect_used, panic}` = deny in root `Cargo.toml` |
-| I5 | Public cross-crate types are `Serialize + Deserialize` and carry an invariant doc comment (error enums exempt). | `missing_docs` warn → error under `-D warnings`; serde derives by review |
+| I5 | Public cross-crate types are `Serialize + Deserialize` and carry an invariant doc comment (error enums exempt). | aos-reviewer (missing_docs is off: fields and variants are documented only when the name is not enough) |
 | I6 | Dependencies point toward aos-core; no cycles; aos-core has no I/O and no async runtime. | cargo rejects cycles; aos-core deps are serde, serde_json, thiserror only |
 | I7 | The event log is append-only, `seq` gap-free per session; all state is a projection of it. | `crates/aos-store/src/lib.rs::EventLog` contract; tests from M2 |
 | I8 | A node conversation runs on one model with fixed tools and fixed top-level effort; escalation = fresh session with the failure reason. | `crates/aos-core/src/model.rs::ModelChoice` contract; harness tests from M2 |

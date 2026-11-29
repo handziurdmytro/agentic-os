@@ -29,15 +29,10 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// reuses a conversation).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttemptSpec {
-    /// Session log for this attempt.
     pub session: SessionId,
-    /// Attempt id.
     pub attempt: AttemptId,
-    /// The node.
     pub node: TaskNode,
-    /// Model configuration.
     pub choice: ModelChoice,
-    /// First user message.
     pub context: ContextPack,
     /// Failure reason of the previous attempt, if this is an escalation.
     pub previous_failure: Option<String>,
@@ -48,9 +43,7 @@ pub struct AttemptSpec {
 pub struct AttemptOutcome {
     /// Whether the model ended its turn normally (as opposed to a budget or turn limit).
     pub completed: bool,
-    /// The model's final summary.
     pub summary: String,
-    /// Tokens and cost.
     pub spend: Spend,
 }
 

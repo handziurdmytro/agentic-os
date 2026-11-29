@@ -28,7 +28,6 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub struct ContextItem {
     /// Where it came from (card id, kb id, `path:start-end`).
     pub source: String,
-    /// Content.
     pub text: String,
     /// Measured token count.
     pub tokens: u64,
@@ -40,7 +39,6 @@ pub struct ContextItem {
 pub struct ContextPack {
     /// Items in render order.
     pub items: Vec<ContextItem>,
-    /// Total tokens.
     pub tokens: u64,
 }
 

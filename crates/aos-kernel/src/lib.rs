@@ -26,15 +26,12 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// Kernel configuration. Invariant: `max_concurrency >= 1`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KernelConfig {
-    /// Maximum node attempts running at once.
     pub max_concurrency: usize,
-    /// Default request budget.
     pub default_budget: Budget,
 }
 
 /// The AOS kernel.
 pub trait Kernel: Send + Sync {
-    /// Accepts a request and starts planning it.
     fn submit<'a>(&'a self, text: &'a str, budget: Budget) -> BoxFuture<'a, Result<RequestId>>;
     /// Resumes a session from its last event (after a crash or on another worker).
     fn wake<'a>(&'a self, session: &'a SessionId) -> BoxFuture<'a, Result<()>>;

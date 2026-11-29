@@ -15,8 +15,5 @@ pub enum Target {
     /// Run the kernel inside the CLI process.
     InProcess,
     /// Connect to an aos-api server.
-    Remote {
-        /// Base URL.
-        url: String,
-    },
+    Remote { url: String },
 }

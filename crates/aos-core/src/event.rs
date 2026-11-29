@@ -7,15 +7,11 @@ use serde::{Deserialize, Serialize};
 /// events are never modified or deleted once appended.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Event {
-    /// Session this event belongs to.
     pub session: SessionId,
-    /// Position in the session log.
     pub seq: u64,
     /// Milliseconds since the Unix epoch, supplied by the writer (aos-core reads no clock).
     pub at_unix_ms: i64,
-    /// Node the event concerns, if any.
     pub node: Option<NodeId>,
-    /// What happened.
     pub kind: EventKind,
 }
 
@@ -25,11 +21,8 @@ pub struct Event {
 #[serde(tag = "type", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum EventKind {
-    /// A request entered the system.
     RequestReceived {
-        /// Request id.
         request: RequestId,
-        /// The user's text.
         text: String,
     },
     /// The router chose a model configuration for a node attempt.
@@ -37,16 +30,11 @@ pub enum EventKind {
         /// Chosen configuration (or `None` for a no-LLM rung).
         choice: Option<ModelChoice>,
     },
-    /// A model call finished.
     ModelCalled {
-        /// Configuration used.
         choice: ModelChoice,
-        /// Cost of the call.
         cost: MicroUsd,
     },
-    /// Verification of a node attempt finished.
     Verified {
-        /// Whether all checks passed.
         passed: bool,
         /// Failure reason carried into the next attempt.
         reason: Option<String>,

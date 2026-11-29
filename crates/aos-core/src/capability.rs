@@ -7,32 +7,15 @@ use serde::{Deserialize, Serialize};
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Capability {
     /// Read files matching a repo-relative glob.
-    Read {
-        /// Glob.
-        glob: String,
-    },
+    Read { glob: String },
     /// Write files matching a repo-relative glob.
-    Write {
-        /// Glob.
-        glob: String,
-    },
+    Write { glob: String },
     /// Run a program (argv[0]) in the sandbox.
-    Exec {
-        /// Program name.
-        program: String,
-    },
+    Exec { program: String },
     /// Open network connections to a host.
-    Network {
-        /// Host name.
-        host: String,
-    },
+    Network { host: String },
     /// Call one tool of one MCP server through the credential proxy.
-    Mcp {
-        /// Server name.
-        server: String,
-        /// Tool name.
-        tool: String,
-    },
+    Mcp { server: String, tool: String },
 }
 
 /// The capabilities of one node. Invariant: order-insensitive; duplicates are harmless.

@@ -41,13 +41,10 @@ pub enum Risk {
 /// with schemars from a Rust type); `name` is unique within a tool set.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ToolSpec {
-    /// Tool name.
     pub name: String,
     /// Description shown to the model.
     pub description: String,
-    /// JSON Schema of the input.
     pub input_schema: serde_json::Value,
-    /// Risk level.
     pub risk: Risk,
 }
 
@@ -55,24 +52,19 @@ pub struct ToolSpec {
 /// `tool_result` with `is_error: true`, never raised as AOS errors.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolOutput {
-    /// Text content.
     pub content: String,
-    /// Whether the call failed.
     pub is_error: bool,
 }
 
 /// Per-call context. Invariant: holds no secrets.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolContext {
-    /// Sandbox the call runs in.
     pub sandbox: SandboxId,
 }
 
 /// A callable tool.
 pub trait Tool: Send + Sync {
-    /// Static description of the tool.
     fn spec(&self) -> ToolSpec;
-    /// Executes one call.
     fn execute<'a>(
         &'a self,
         ctx: &'a ToolContext,
