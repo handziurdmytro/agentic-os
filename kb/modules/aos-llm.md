@@ -5,10 +5,10 @@ title: aos-llm
 summary: Typed Anthropic Messages client: SSE, tools, cache control, effort, advisor, batch, count_tokens, retries, typed errors, cost accounting. Seam: ModelProvider.
 tags: [module, llm]
 related: [adr-0003-own-anthropic-client, adr-0006-structured-output-over-forced-tools, api-forced-tool-choice-rejected, api-thinking-config-per-model]
-sources: [crates/aos-llm/src/lib.rs, crates/aos-llm/src/error.rs, crates/aos-llm/Cargo.toml, crates/aos-llm/src/types/content.rs::ContentBlock, crates/aos-llm/src/types/response.rs::Usage, crates/aos-llm/src/types/cache.rs::CacheControl, crates/aos-llm/src/sse.rs::SseParser, crates/aos-llm/src/sse.rs::events, crates/aos-llm/src/model.rs::Model, crates/aos-llm/src/config.rs::GenerationConfig, crates/aos-llm/src/schema.rs::json_schema_for, tasks/T-0001.json, tasks/T-0002.json, tasks/T-0003.json, tasks/T-0004.json]
+sources: [crates/aos-llm/src/lib.rs, crates/aos-llm/src/error.rs, crates/aos-llm/Cargo.toml, crates/aos-llm/src/types/content.rs::ContentBlock, crates/aos-llm/src/types/response.rs::Usage, crates/aos-llm/src/types/cache.rs::CacheControl, crates/aos-llm/src/sse.rs::SseParser, crates/aos-llm/src/sse.rs::events, crates/aos-llm/src/model.rs::Model, crates/aos-llm/src/config.rs::GenerationConfig, crates/aos-llm/src/schema.rs::json_schema_for, crates/aos-llm/src/api_error.rs::ResponseMeta, crates/aos-llm/src/api_error.rs::api_error, crates/aos-llm/src/retry.rs::RetryPolicy, tasks/T-0001.json, tasks/T-0002.json, tasks/T-0003.json, tasks/T-0004.json, tasks/T-0005.json]
 status: active
 confidence: verified
-last_verified: 2026-11-29@e330ad5
+last_verified: 2026-11-29@70a10fa
 ---
 # aos-llm
 
@@ -83,6 +83,27 @@ Seam: `ModelProvider` (send, count_tokens) — `crates/aos-llm/src/lib.rs`.
 - `schema.rs::json_schema_for<T>` strips `$schema` and closes objects; shared with tools (T-0006).
   See gotcha `schema-closing-skips-literal-values`.
 
+## API error mapping and retry policy (T-0005, pure, verified by unit tests)
+- `api_error.rs::api_error(status, body, meta)` builds `Error::Api`. A body shaped
+  `{"error":{"type":str,"message":str}}` is used as is; the top-level `"type":"error"` is not checked.
+  Any other body (including SSE `error` events, where status is None) falls back to a kind derived from
+  the status, with the body as message (lossy UTF-8, at most 512 bytes). Status None without a
+  structured body gives `Other("unknown")`. Tests: `api_error::tests::parses_error_body_type_and_message`,
+  `api_error::tests::non_json_body_falls_back_to_status`, `api_error::tests::unknown_error_type_passes_through`.
+- `ResponseMeta::from_headers` reads `request-id`, `retry-after-ms` (preferred), `retry-after` (seconds;
+  HTTP-date ignored) and `x-should-retry`. Unparseable or negative values are ignored, never errors.
+  Test: `api_error::tests::headers_request_id_retry_after_should_retry`, `retry_after_ms_preferred_over_seconds`.
+- `retry.rs::RetryPolicy::next_delay(attempt, err, rng)` (0-based retry number) returns None when the
+  error is not retryable, `attempt >= max_retries`, or the server `retry-after` exceeds `max_retry_after`.
+  That last None means the caller (router/kernel) decides; a worker must not sleep for it.
+  Tests: `retry::tests::retry_after_above_cap_stops`, `non_retryable_error_stops`, `max_retries_respected`.
+- Without a server `retry-after`, the delay is full jitter: uniform in `[0, min(max_delay, base_delay * 2^attempt)]`,
+  inclusive, using an injected `fastrand::Rng`. Overflow clamps to `max_delay`. Tests:
+  `retry::tests::full_jitter_bounded_by_exponential_cap`, `seeded_rng_is_deterministic`.
+- Defaults: `max_retries` 2, `base_delay` 500 ms, `max_delay` 30 s, `max_retry_after` 60 s.
+- Open: no code routes SSE `error` events through `api_error(None, ..)` yet; that wiring belongs to
+  the stream or transport card.
+
 ## Invariants
 - API key only from ANTHROPIC_API_KEY, never logged (I1) (check: M1 card)
 - Unknown fields/variants deserialize (I3) (check: M1 cards, fixture tests)
@@ -92,6 +113,7 @@ Seam: `ModelProvider` (send, count_tokens) — `crates/aos-llm/src/lib.rs`.
 M0: trait + placeholder MessageRequest/MessageResponse (raw JSON). T-0001 (done 2026-11-29): deps,
 module skeleton (19 empty `//!` files), error vocabulary. Placeholders still in lib.rs until T-0014.
 T-0002: wire types (see above). T-0003 (2026-11-29): SSE parser and byte-stream adapter (see SSE section).
+T-0005 (2026-11-29): API error mapping and retry policy (see section above). Transport (T-0011) not yet wired.
 
 ## Decisions (cheap to reverse)
 - 2026-11-29: crate-local `Error` is `#[non_exhaustive]` with an M0 `Unimplemented` variant; T-0014 removes it.

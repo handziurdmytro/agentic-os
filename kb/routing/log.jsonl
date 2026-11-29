@@ -3,3 +3,4 @@
 {"id":"T-0003","kind":"parser","complexity":3,"tier":"sonnet","effort":"medium","advisor":false,"result":"pass","attempts":1,"cost_usd":null,"date":"2026-11-29"}
 {"id":"T-0004","kind":"types","complexity":3,"tier":"sonnet","effort":"medium","advisor":false,"result":"fail","attempts":1,"cost_usd":null,"date":"2026-11-29"}
 {"id":"T-0004","kind":"types","complexity":3,"tier":"opus","effort":"high","advisor":false,"result":"pass","attempts":2,"cost_usd":null,"date":"2026-11-29"}
+{"id":"T-0005","kind":"errors","complexity":2,"tier":"haiku","effort":"high","advisor":false,"result":"pass","attempts":1,"cost_usd":null,"date":"2026-11-29"}
