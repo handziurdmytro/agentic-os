@@ -1,0 +1,45 @@
+---
+id: gated-live-recording
+type: pattern
+title: Refresh fixtures from live traffic behind two switches
+summary: Live API recordings are made only by a human-run example gated by --live and AOS_LLM_LIVE=1, written to target/, and copied into tests/fixtures/ after review. Never by tests or CI.
+tags: [pattern, llm, fixtures, testing, cost]
+related: [aos-llm-messages, aos-llm-provider, aos-llm-transport, invariants, fixture-redaction-by-shape, adr-0003-own-anthropic-client]
+sources: [crates/aos-llm/examples/record_fixtures.rs, crates/aos-llm/examples/record_fixtures.rs::main, crates/aos-llm/examples/record_fixtures.rs::redact, tasks/T-0015.json, tasks/reports/T-0015.md, eaaef9e]
+status: active
+confidence: verified
+last_verified: 2026-11-30@eaaef9e
+---
+# Refresh fixtures from live traffic behind two switches
+
+## When
+Hand-written fixtures under `crates/aos-llm/tests/fixtures/` drift from the real wire format, or a
+new endpoint needs a real response shape. A recording costs real money, so only the owner runs it.
+
+## How
+1. Set both switches: the `--live` argument and `AOS_LLM_LIVE=1`. The example checks them before it
+   parses other arguments; with either one missing it prints the disabled line and exits 0.
+2. Run it as the crate doc comment describes (`cargo run -p aos-llm --example record_fixtures -- --live`,
+   optional `--out DIR`). It makes four calls on claude-haiku-5-5 at effort low with small max_tokens:
+   plain text, streamed text, streamed tool_use and count_tokens. Approximate cost under $0.01.
+3. Outputs go to `target/fixture-recordings/` by default. A `--out` path under `tests/fixtures/` is
+   refused. Only bodies are written, never headers, and each body passes through `redact`.
+4. A human reviews every file for keys or ids the redaction missed, then copies the wanted files into
+   `tests/fixtures/` by hand. Nothing in the example writes to the repository's fixtures.
+
+## Why
+- Two independent switches stop a billed run started by `cargo run --example` in CI or by an agent (I2).
+- Writing to `target/` and requiring review keep keys and request or message ids out of git (I1).
+- A disabled run reads neither `ANTHROPIC_API_KEY` nor the network.
+
+## Check
+- Disabled path (no network, exit 0): `env -u ANTHROPIC_API_KEY -u AOS_LLM_LIVE cargo run -q -p aos-llm --example record_fixtures -- --live | grep -q 'live recording disabled'`
+- Redaction: `cargo test -p aos-llm --example record_fixtures` (tests `redact_removes_api_key`,
+  `redact_replaces_ids`, `redact_is_stable_and_idempotent`).
+- The live path has not been run as of 2026-11-30 (T-0015 needs the owner's budget approval).
+
+## Known limits
+- Raw bodies are read through `provider.messages.http`, a `pub` field. That is the bypass recorded in
+  [aos-llm-messages](../modules/aos-llm-messages.md). If the field is made private, the recorder needs a
+  sanctioned raw-bytes path first.
+- Redaction matches by the `sk-ant-` shape only; see gotcha [fixture-redaction-by-shape](../gotchas/fixture-redaction-by-shape.md).

@@ -8,7 +8,7 @@ related: [aos-llm, aos-model, adr-0009-provider-neutral-model-seam, aos-llm-mess
 sources: [crates/aos-llm/src/provider.rs::AnthropicProvider, crates/aos-llm/src/convert.rs::to_wire, crates/aos-llm/src/convert.rs::from_wire, crates/aos-llm/src/convert.rs::map_error, crates/aos-llm/src/convert.rs::block_to_part, crates/aos-llm/tests/provider.rs, crates/aos-model/src/provider.rs::ModelProvider, tasks/T-0014.json, tasks/reports/T-0014.md]
 status: active
 confidence: verified
-last_verified: 2026-11-30@7fa828c
+last_verified: 2026-11-30@eaaef9e
 ---
 # aos-llm provider adapter
 
@@ -41,6 +41,9 @@ in the working tree at HEAD 7fa828c, not yet committed when this card was writte
 ## Open items
 - `to_wire` mappings for cache hints (`after_message` on the last block), tools (`strict`), `output_schema` (`OutputFormat::JsonSchema`) and advisor (`Tool::Advisor`) are exercised only indirectly through `tests/provider.rs` and `tests/messages.rs`. Follow-up: direct unit tests in `convert.rs` (reviewer note, T-0014).
 - `AnthropicProvider.messages` is `pub`, and `MessagesClient.http` is `pub` (see [aos-llm-messages](aos-llm-messages.md)). A caller can reach `provider.messages.http.post_json` and skip validate, the provider check and the capability check. Untested. Follow-up: make the field private, or make the transport post methods `pub(crate)`, and add a test that the provider path is the only path.
+  T-0015 (2026-11-30): the fixture recorder (`examples/record_fixtures.rs::main`) reads raw bodies through
+  this same field, so closing the gap needs a sanctioned raw-bytes path for the recorder
+  ([gated-live-recording](../patterns/gated-live-recording.md)).
 - If ADR-0009 is rejected, this card reverts to aos-llm's own trait over `MessagesRequest` (T-0014 `why`).
 
 ## Status

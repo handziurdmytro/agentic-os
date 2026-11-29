@@ -8,7 +8,7 @@ related: [aos-llm, aos-llm-request, aos-llm-stream, aos-llm-transport, api-force
 sources: [crates/aos-llm/src/messages.rs::MessagesClient, crates/aos-llm/src/messages.rs::MessagesClient::count_tokens, crates/aos-llm/src/messages.rs::with_stream, crates/aos-llm/tests/messages.rs, crates/aos-llm/tests/fixtures/count_tokens/response.json, tasks/T-0012.json, tasks/reports/T-0012.md]
 status: active
 confidence: verified
-last_verified: 2026-11-30@fa5e895
+last_verified: 2026-11-30@eaaef9e
 ---
 # aos-llm Messages client
 
@@ -51,6 +51,9 @@ The code was reviewed PASS but not committed when this card was written (HEAD fa
 - Confirmed relevant by T-0014 (2026-11-30): `AnthropicProvider.messages` is also `pub`
   (`provider.rs`), so the same bypass also skips the provider's capability check and the
   `aos_model` validation. See [aos-llm-provider](aos-llm-provider.md) (open items).
+- Confirmed relevant by T-0015 (2026-11-30): `examples/record_fixtures.rs::main` reads raw bodies through
+  `provider.messages.http`, so the recorder depends on this pub field. If the field is closed, the recorder
+  needs a sanctioned raw-bytes path first. See [gated-live-recording](../patterns/gated-live-recording.md).
 - `MessagesClient::new(http)` was added by T-0012; there is no other constructor.
 
 ## Decisions (cheap to reverse)

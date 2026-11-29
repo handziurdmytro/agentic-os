@@ -1,7 +1,7 @@
 {
   "id": "T-0015",
   "title": "Live fixture-recording example behind an explicit flag",
-  "status": "todo",
+  "status": "done",
   "milestone": "M1",
   "kind": "fixtures",
   "goal": "Write crates/aos-llm/examples/record_fixtures.rs: a tool for a human to refresh the hand-written fixtures from real API traffic. It does nothing unless BOTH the `--live` argument is given AND the env var `AOS_LLM_LIVE=1` is set; otherwise it prints `live recording disabled: pass --live and set AOS_LLM_LIVE=1` and exits 0 without touching the network or reading the key. When enabled it uses AnthropicProvider/MessagesClient with ApiKey::from_env() on claude-haiku-5-5 at low effort with small max_tokens, records (a) a plain text response, (b) a streamed text response as raw SSE bytes, (c) a streamed tool_use response, (d) a count_tokens response, and writes them to `--out <dir>` (default `target/fixture-recordings/`), never directly into tests/fixtures/. Recorded files contain bodies only: no request or response headers. A `redact(&str) -> String` function replaces any occurrence of the API key and of `request-id`/`msg_`/`toolu_` ids with stable placeholders; it has unit tests inside the example (`#[cfg(test)]`). The file's doc comment explains how to run it, its approximate cost (< $0.01), and that a human reviews and copies outputs into crates/aos-llm/tests/fixtures/.",
@@ -13,17 +13,32 @@
     "`cargo clippy -p aos-llm --all-targets -- -D warnings` passes"
   ],
   "scope": {
-    "read": [".claude/rules/rust.md", "CLAUDE.md", "crates/aos-llm/src/lib.rs", "crates/aos-llm/src/provider.rs", "crates/aos-llm/src/messages.rs", "crates/aos-llm/src/transport.rs", "crates/aos-llm/src/types/request.rs"],
-    "write": ["crates/aos-llm/examples/record_fixtures.rs"]
+    "read": [
+      ".claude/rules/rust.md",
+      "CLAUDE.md",
+      "crates/aos-llm/src/lib.rs",
+      "crates/aos-llm/src/provider.rs",
+      "crates/aos-llm/src/messages.rs",
+      "crates/aos-llm/src/transport.rs",
+      "crates/aos-llm/src/types/request.rs"
+    ],
+    "write": [
+      "crates/aos-llm/examples/record_fixtures.rs"
+    ]
   },
-  "deps": ["T-0014"],
+  "deps": [
+    "T-0014"
+  ],
   "complexity": 2,
   "risk": "medium",
   "tier": "haiku",
   "effort": "high",
   "advisor": false,
   "context_budget_tokens": 35000,
-  "kb_refs": ["invariants", "adr-0003-own-anthropic-client"],
+  "kb_refs": [
+    "invariants",
+    "adr-0003-own-anthropic-client"
+  ],
   "verify": [
     "cargo fmt --all --check",
     "test -f crates/aos-llm/examples/record_fixtures.rs",
@@ -34,5 +49,16 @@
     "cargo test -p aos-llm --example record_fixtures",
     "cargo clippy -p aos-llm --all-targets -- -D warnings"
   ],
-  "attempts": []
+  "attempts": [
+    {
+      "n": 1,
+      "tier": "haiku",
+      "effort": "high",
+      "advisor": false,
+      "result": "pass",
+      "reason": "two-switch gate, redact tests; live path not run",
+      "date": "2026-11-29",
+      "report": "tasks/reports/T-0015.md"
+    }
+  ]
 }

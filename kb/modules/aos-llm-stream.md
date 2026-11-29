@@ -8,7 +8,7 @@ related: [aos-llm, aos-llm-wire, adr-0008-own-sse-parser, forward-compatible-ser
 sources: [crates/aos-llm/src/stream.rs::StreamEvent, crates/aos-llm/src/stream.rs::Delta, crates/aos-llm/src/stream.rs::StreamEvent::from_sse, crates/aos-llm/src/stream.rs::Accumulator, crates/aos-llm/src/stream.rs::Accumulator::push, crates/aos-llm/src/stream.rs::Accumulator::finish, crates/aos-llm/src/stream.rs::Accumulator::ignored_deltas, crates/aos-llm/src/stream.rs::accumulate, crates/aos-llm/tests/stream_fixtures.rs, crates/aos-llm/tests/fixtures/sse/, tasks/T-0010.json, tasks/reports/T-0010.md]
 status: active
 confidence: verified
-last_verified: 2026-11-30@78e1724
+last_verified: 2026-11-30@eaaef9e
 ---
 # aos-llm stream events and accumulation
 
@@ -55,5 +55,6 @@ response, including thinking blocks sent back later ([api-thinking-blocks-model-
 ## Fixtures
 - `tests/fixtures/sse/{text,tool_use,thinking,error_overloaded,unknown_events}.sse` are hand-written
   to the documented wire shape, not recorded. `*.expected.json` exists for text, tool_use, thinking
-  and unknown_events. T-0015 replaces them with recordings.
+  and unknown_events. T-0015 adds a recorder ([gated-live-recording](../patterns/gated-live-recording.md));
+  the hand-written files stay until an owner run and human review copy recordings in (not yet done as of 2026-11-30).
 - The tool_use fixture splits an `input_json_delta` mid-token, so the buffering path is exercised.
