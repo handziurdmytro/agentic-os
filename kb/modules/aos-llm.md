@@ -4,11 +4,11 @@ type: module
 title: aos-llm
 summary: Typed Anthropic Messages client: SSE, tools, cache control, effort, advisor, batch, count_tokens, retries, typed errors, cost accounting. Seam: ModelProvider.
 tags: [module, llm]
-related: [adr-0003-own-anthropic-client, adr-0006-structured-output-over-forced-tools, api-forced-tool-choice-rejected, api-thinking-config-per-model, aos-llm-wire]
-sources: [crates/aos-llm/src/lib.rs, crates/aos-llm/src/error.rs, crates/aos-llm/src/error.rs::DecodeCategory, crates/aos-llm/src/error.rs::Error::decode, crates/aos-llm/Cargo.toml, crates/aos-llm/src/types/content.rs::ContentBlock, crates/aos-llm/src/types/response.rs::Usage, crates/aos-llm/src/types/cache.rs::CacheControl, crates/aos-llm/src/types/cache.rs::CacheTtl, crates/aos-llm/src/sse.rs::SseParser, crates/aos-llm/src/sse.rs::events, crates/aos-llm/src/model.rs::Model, crates/aos-llm/src/config.rs::GenerationConfig, crates/aos-llm/src/schema.rs::json_schema_for, crates/aos-llm/src/tools.rs::ToolChoice, crates/aos-llm/src/api_error.rs::ResponseMeta, crates/aos-llm/src/api_error.rs::api_error, crates/aos-llm/src/retry.rs::RetryPolicy, tasks/T-0001.json, tasks/T-0002.json, tasks/T-0003.json, tasks/T-0004.json, tasks/T-0005.json, tasks/T-0006.json, tasks/T-0017.json, tasks/T-0018.json]
+related: [adr-0003-own-anthropic-client, adr-0006-structured-output-over-forced-tools, api-forced-tool-choice-rejected, api-thinking-config-per-model, aos-llm-wire, api-advisor-pairing]
+sources: [crates/aos-llm/src/lib.rs, crates/aos-llm/src/advisor.rs, crates/aos-llm/src/advisor.rs::validate_pair, crates/aos-llm/src/advisor.rs::AdvisorTool, crates/aos-llm/src/advisor.rs::advice_is_encrypted, tasks/T-0007.json, claude-code-bundle-tool-use-concepts, crates/aos-llm/src/error.rs, crates/aos-llm/src/error.rs::DecodeCategory, crates/aos-llm/src/error.rs::Error::decode, crates/aos-llm/Cargo.toml, crates/aos-llm/src/types/content.rs::ContentBlock, crates/aos-llm/src/types/response.rs::Usage, crates/aos-llm/src/types/cache.rs::CacheControl, crates/aos-llm/src/types/cache.rs::CacheTtl, crates/aos-llm/src/sse.rs::SseParser, crates/aos-llm/src/sse.rs::events, crates/aos-llm/src/model.rs::Model, crates/aos-llm/src/config.rs::GenerationConfig, crates/aos-llm/src/schema.rs::json_schema_for, crates/aos-llm/src/tools.rs::ToolChoice, crates/aos-llm/src/api_error.rs::ResponseMeta, crates/aos-llm/src/api_error.rs::api_error, crates/aos-llm/src/retry.rs::RetryPolicy, tasks/T-0001.json, tasks/T-0002.json, tasks/T-0003.json, tasks/T-0004.json, tasks/T-0005.json, tasks/T-0006.json, tasks/T-0017.json, tasks/T-0018.json]
 status: active
 confidence: verified
-last_verified: 2026-11-30@45a0af9
+last_verified: 2026-11-30@3ddbf30
 ---
 # aos-llm
 
@@ -97,16 +97,20 @@ Seam: the model seam is `aos_model::ModelProvider` (ADR-0009, crates/aos-model/s
 - Open: no code routes SSE `error` events through `api_error(None, ..)` yet; that wiring belongs to
   the stream or transport card.
 
+## Advisor tool (T-0007, verified by unit tests)
+- `advisor.rs::validate_pair` checks the pair against `PAIRINGS` before any request; an executor absent from the table is rejected. Rules: gotcha `api-advisor-pairing`. Test: `advisor::tests::unknown_executor_rejected`.
+- `advisor.rs::AdvisorTool` serializes as `{"type":"advisor_20260301","name":"advisor","model":...}`; `max_uses`, `max_tokens`, `caching` are omitted when None. Wire key `caching` is verified against the Anthropic API reference bundled with Claude Code (`shared/tool-use-concepts.md`): `"caching": {"type": "ephemeral", "ttl": "5m"}`. Test: `advisor::tests::advisor_tool_serializes_wire_shape`.
+- Deserialization checks only `type` and `name`, not the pair; re-run `validate_pair` before sending a deserialized tool.
+- `advice_is_encrypted` covers opus-5-5/5, sonnet-5-5, haiku-5-5, fable-5*, mythos-5*. Advice is opaque: `advisor_redacted_result` round-trips as `ContentBlock::Unknown`; test: `advisor::tests::advisor_redacted_result_round_trips_opaque`.
+
 ## Invariants
 - API key only from ANTHROPIC_API_KEY, never logged (I1) (check: M1 card)
 - Unknown fields/variants deserialize (I3) (check: M1 cards, fixture tests)
 - No real API calls in tests (I2) (check: wiremock fixtures, M1)
 
 ## Status
-M0: trait + placeholder MessageRequest/MessageResponse (raw JSON). T-0001 (done 2026-11-29): deps,
-module skeleton (19 empty `//!` files), error vocabulary. Placeholders still in lib.rs until T-0014.
-T-0002: wire types (see aos-llm-wire). T-0003 (2026-11-29): SSE parser and byte-stream adapter (see SSE section).
-T-0005 (2026-11-29): API error mapping and retry policy (see section above). T-0017 (2026-11-29): forward-compat fixes (see aos-llm-wire). T-0006 (2026-11-30, committed with its card): tool definitions and tool_choice auto/none (see aos-llm-wire). T-0018 (2026-11-30): Decode holds category and position only (see Error vocabulary). Transport (T-0011) not yet wired.
+Done: T-0001, T-0002, T-0003, T-0005, T-0006, T-0007 (2026-11-30, advisor), T-0017, T-0018 (see sections above).
+Placeholders in lib.rs remain until T-0014. Transport (T-0011) not yet wired.
 
 ## Decisions (cheap to reverse)
 - 2026-11-29: crate-local `Error` is `#[non_exhaustive]` with an M0 `Unimplemented` variant; T-0014 removes it.
