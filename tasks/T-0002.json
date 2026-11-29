@@ -1,7 +1,7 @@
 {
   "id": "T-0002",
   "title": "Wire types: content blocks, messages, response, usage, cache",
-  "status": "todo",
+  "status": "done",
   "milestone": "M1",
   "kind": "types",
   "goal": "Implement the Messages API wire types in three files. src/types/cache.rs: `CacheControl { type: ephemeral, ttl: Option<CacheTtl> }`, `CacheTtl { FiveMinutes => \"5m\", OneHour => \"1h\" }` (ttl omitted when None). src/types/content.rs: `Role { User, Assistant, System /* mid-conversation system message */, #[serde(other)] Unknown }`; `Message { role, content: Vec<ContentBlock> }` (deserializes content given as a plain string into one Text block; always serializes an array); `#[non_exhaustive] enum ContentBlock` with typed variants Text { text, citations: Option<Vec<Value>>, cache_control }, Image { source: Value /* placeholder, not modelled */, cache_control }, ToolUse { id, name, input: Value, cache_control }, ToolResult { tool_use_id, content: ToolResultContent /* string or Vec<ContentBlock> */, is_error: Option<bool>, cache_control } - each typed struct keeps unknown fields in `#[serde(flatten)] extra: serde_json::Map` so they round-trip - and raw variants Thinking(RawBlock), RedactedThinking(RawBlock), Unknown(RawBlock), where `RawBlock(serde_json::Value)` is serialized exactly as received (accessors: `block_type()`, and for thinking `thinking_text()`). Deserialize ContentBlock via Value: read `type`, dispatch; unknown types (server_tool_use, advisor_tool_result, web_search_tool_result, ...) become Unknown(RawBlock). Helpers: `ContentBlock::text(s)`, `cache_control_mut()` (None for raw blocks). src/types/response.rs: `MessageResponse { id, role, model: String, content: Vec<ContentBlock>, stop_reason: Option<StopReason>, stop_sequence: Option<String>, stop_details: Option<Value>, usage: Usage }` ignoring unknown top-level fields; `#[non_exhaustive] StopReason { EndTurn, MaxTokens, StopSequence, ToolUse, PauseTurn, Refusal, ModelContextWindowExceeded, #[serde(other)] Unknown }`; `Usage { input_tokens, output_tokens, cache_creation_input_tokens, cache_read_input_tokens: u64 (default 0), cache_creation: Option<CacheCreation { ephemeral_5m_input_tokens, ephemeral_1h_input_tokens }>, service_tier: Option<String>, server_tool_use: Option<Value> }` with `prompt_tokens()` = input + cache_creation + cache_read. Hand-written fixtures in tests/fixtures/messages/: response_text.json, response_tool_use.json, response_thinking.json (thinking + redacted_thinking + signature), response_refusal.json (stop_reason refusal, stop_details), response_unknown.json (unknown block type, unknown stop_reason, unknown top-level and block fields). Unit tests load them with include_str!.",
@@ -13,17 +13,34 @@
     "`cargo clippy -p aos-llm --all-targets -- -D warnings` passes; no `deny_unknown_fields` in crates/aos-llm/src/types/"
   ],
   "scope": {
-    "read": [".claude/rules/rust.md", "crates/aos-llm/src/lib.rs", "crates/aos-llm/src/error.rs", "crates/aos-llm/src/types/mod.rs", "crates/aos-core/src/event.rs"],
-    "write": ["crates/aos-llm/src/types/cache.rs", "crates/aos-llm/src/types/content.rs", "crates/aos-llm/src/types/response.rs", "crates/aos-llm/tests/fixtures/messages/**"]
+    "read": [
+      ".claude/rules/rust.md",
+      "crates/aos-llm/src/lib.rs",
+      "crates/aos-llm/src/error.rs",
+      "crates/aos-llm/src/types/mod.rs",
+      "crates/aos-core/src/event.rs"
+    ],
+    "write": [
+      "crates/aos-llm/src/types/cache.rs",
+      "crates/aos-llm/src/types/content.rs",
+      "crates/aos-llm/src/types/response.rs",
+      "crates/aos-llm/tests/fixtures/messages/**"
+    ]
   },
-  "deps": ["T-0001"],
+  "deps": [
+    "T-0001"
+  ],
   "complexity": 3,
   "risk": "medium",
   "tier": "sonnet",
   "effort": "medium",
   "advisor": false,
   "context_budget_tokens": 45000,
-  "kb_refs": ["forward-compatible-serde", "api-thinking-blocks-model-bound", "adr-0003-own-anthropic-client"],
+  "kb_refs": [
+    "forward-compatible-serde",
+    "api-thinking-blocks-model-bound",
+    "adr-0003-own-anthropic-client"
+  ],
   "verify": [
     "cargo fmt --all --check",
     "test \"$(cargo test -q -p aos-llm --lib -- --list 2>/dev/null | grep -cE '^types::[a-z_]+::tests::(text_block_round_trips|tool_use_and_tool_result_round_trip|thinking_blocks_round_trip_unchanged|unknown_block_kept_as_raw_value|unknown_fields_on_typed_block_preserved|string_content_becomes_text_block|response_fixtures_deserialize|stop_reason_refusal_and_unknown|usage_cache_creation_breakdown|cache_ttl_serializes_5m_1h): test$')\" -eq 10",
@@ -32,5 +49,16 @@
     "! grep -rn deny_unknown_fields crates/aos-llm/src/types/",
     "cargo clippy -p aos-llm --all-targets -- -D warnings"
   ],
-  "attempts": []
+  "attempts": [
+    {
+      "n": 1,
+      "tier": "sonnet",
+      "effort": "medium",
+      "advisor": false,
+      "result": "pass",
+      "reason": "10 tests, verify and check.sh pass; follow-ups: CacheTtl lacks Unknown, malformed known block errors",
+      "date": "2026-11-29",
+      "report": "tasks/reports/T-0002.md"
+    }
+  ]
 }

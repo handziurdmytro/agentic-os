@@ -1,1 +1,2 @@
 {"id":"T-0001","kind":"scaffold","complexity":3,"tier":"sonnet","effort":"medium","advisor":false,"result":"pass","attempts":1,"cost_usd":null,"date":"2026-11-29"}
+{"id":"T-0002","kind":"types","complexity":3,"tier":"sonnet","effort":"medium","advisor":false,"result":"pass","attempts":1,"cost_usd":null,"date":"2026-11-29"}

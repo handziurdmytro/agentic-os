@@ -5,10 +5,10 @@ title: Forward-compatible serde for wire and log types
 summary: Wire and persisted types must survive unknown fields and enum variants - serde(other) Unknown variants, raw Value passthrough, never deny_unknown_fields.
 tags: [pattern, serde, api, aos-llm, compatibility]
 related: [invariants, adr-0003-own-anthropic-client, adr-0002-event-log-source-of-truth]
-sources: [crates/aos-core/src/event.rs::EventKind, .claude/rules/rust.md]
+sources: [crates/aos-core/src/event.rs::EventKind, crates/aos-llm/src/types/content.rs::ContentBlock, crates/aos-llm/src/types/cache.rs::CacheKind, .claude/rules/rust.md, tasks/T-0002.json]
 status: active
 confidence: verified
-last_verified: 2026-11-29@0000000
+last_verified: 2026-11-29@ce58cf7
 ---
 # Forward-compatible serde for wire and log types
 
@@ -24,6 +24,9 @@ Any type deserialized from the Anthropic API, MCP, or the event log (written by 
   e.g. thinking or advisor blocks), do not use `serde(other)`: deserialize the block to
   `serde_json::Value` first, match on `type`, and keep unknown blocks as `Value` so they are sent
   back byte-for-byte (thinking blocks must be returned unchanged: `api-thinking-blocks-model-bound`).
+- Hybrid case (T-0002, `aos-llm` content blocks): typed structs for block types we use, raw `Value`
+  for the rest. Typed variants do not fall back to raw on malformed fields; see gotcha
+  `api-known-block-malformed-fails-message`.
 - Mark public enums `#[non_exhaustive]` so adding variants is not a breaking change.
 - Numbers from the API that may grow (token counts) are `u64`.
 
