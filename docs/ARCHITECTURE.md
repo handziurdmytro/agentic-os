@@ -78,7 +78,8 @@ a node conversation. Batch API for anything no human is waiting on (KB reindexin
 | claude-haiku-5-5 (>100k prompt) | 0.50 | 0.05 | 2.50 | medium |
 
 All: 1M context, ≤128k output, adaptive thinking controlled by `output_config.effort`. Opus 5.5 and
-Sonnet 5.5 reject `thinking: {type: "disabled"}` and forced `tool_choice` (`any`/`tool`). Batch API:
+Sonnet 5.5 reject `thinking: {type: "disabled"}` and forced `tool_choice` (`any`/`tool`); roles that
+need JSON (planner, intake, judge) use `output_config.format`, never forced tool use (ADR-0006). Batch API:
 −50%. Advisor tool: `advisor_20260301`, beta `advisor-tool-2026-03-01`. Newer tokenizer: budget
 with `count_tokens`. See kb/gotchas/ for details and corrections.
 
@@ -102,7 +103,9 @@ with `count_tokens`. See kb/gotchas/ for details and corrections.
 | aos-api | axum HTTP + WebSocket | binary |
 | aos-cli | ratatui terminal UI | binary |
 
-Preferred libraries: tokio, axum, reqwest + reqwest-eventsource, serde, schemars (tool JSON schemas
+Async seams are `Send + Sync` traits returning `aos_core::BoxFuture`, used as `Arc<dyn Trait>` (ADR-0007).
+
+Preferred libraries: tokio, axum, reqwest (own SSE parser, ADR-0008), serde, schemars (tool JSON schemas
 from Rust types), thiserror, tracing + opentelemetry, sqlx, async-nats, tantivy, tree-sitter, gix,
 landlock, wiremock.
 

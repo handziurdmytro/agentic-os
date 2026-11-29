@@ -17,7 +17,7 @@ last_verified: 2026-11-29@0000000
 `auto` with `disable_parallel_tool_use` still work.
 
 **Fix:** `tool_choice: auto` + `strict: true` on the tool + an instruction naming the tool; for
-JSON-only results use `output_config.format` (ADR-0006, proposed).
+JSON-only results use `output_config.format` (ADR-0006).
 
 **Detect earlier:** aos-llm's typed tool_choice should make forced modes unrepresentable for these
 models; a unit test asserts the serialized request never contains them.

@@ -25,7 +25,7 @@ Seam: `Verifier` (verify) — `crates/aos-verify/src/lib.rs`.
 - The judge never sees the executor transcript (check: review)
 
 ## Status
-M0: trait + Verdict. M3: implementation. Judge output via structured outputs (ADR-0006, proposed).
+M0: trait + Verdict. M3: implementation. Judge output via structured outputs (ADR-0006).
 
 ## Decisions (cheap to reverse)
 - 2026-11-29: crate-local `Error` is `#[non_exhaustive]` with an M0 `Unimplemented` variant; replace it as real errors appear.

@@ -6,21 +6,21 @@ summary: Async trait seams return aos_core::BoxFuture (Pin<Box<dyn Future + Send
 tags: [decision, rust, async, traits]
 related: [adr-0001-modular-monolith, aos-core]
 sources: [crates/aos-core/src/future.rs, crates/aos-store/src/lib.rs]
-status: draft
+status: active
 confidence: verified
 last_verified: 2026-11-29@0000000
-decision: proposed
+decision: accepted
 ---
 # ADR-0007: Dyn-compatible async seams via BoxFuture
 
-Date: 2026-11-29 · Decision: proposed (needs the owner) · Deciders: owner
+Date: 2026-11-29 · Decision: accepted by the owner on 2026-11-29 · Deciders: owner
 
 ## Context
 Seams (EventLog, Bus, ModelProvider, ...) are used as `Arc<dyn Trait>` so implementations can be
 swapped at runtime (SQLite vs Postgres, fake vs real). Native `async fn` in traits is not
 dyn-compatible. Options: the async-trait macro, trait-variant, or a hand-written boxed future.
 
-## Decision (proposed; applied in M0 as the most conservative option)
+## Decision
 Trait methods return `aos_core::BoxFuture<'a, Result<T>>` =
 `Pin<Box<dyn Future<Output = T> + Send + 'a>>`. No macro dependency; aos-core stays runtime-free;
 one allocation per call, negligible next to network or disk I/O.

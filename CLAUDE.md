@@ -57,7 +57,7 @@ scripts/             check.sh, task.sh, kb-index.sh, kb-lint.sh, test-hooks.sh
 - Deterministic before probabilistic: if rustfmt, rg, cargo or a script can do it, no model does it.
 - Switch models only at task-node boundaries; never change tools or top-level effort inside a node.
 - Budget tokens with count_tokens, never character counts.
-- An expensive-to-reverse decision not covered by an ADR: write an ADR with `status: proposed`,
+- An expensive-to-reverse decision not covered by an ADR: write an ADR with `decision: proposed`,
   take the most conservative option, tell the owner.
 
 Path-scoped details: `.claude/rules/rust.md` (**/*.rs), `.claude/rules/kb.md` (kb/**),

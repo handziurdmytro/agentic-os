@@ -17,7 +17,7 @@ A component may move behind a network boundary later (ADR-0001), or tests above 
 
 ## How
 - Trait is `Send + Sync`; async methods return `aos_core::BoxFuture<'a, Result<T>>` with the crate's
-  own `Result` (ADR-0007, proposed). Canonical: `crates/aos-store/src/lib.rs::EventLog`.
+  own `Result` (ADR-0007). Canonical: `crates/aos-store/src/lib.rs::EventLog`.
 - Borrowed arguments share the future's lifetime: `fn read<'a>(&'a self, s: &'a SessionId, ...) -> BoxFuture<'a, ...>`.
 - Implement with `Box::pin(async move { ... })`.
 - Argument and return types are `Serialize + Deserialize` with an invariant doc comment (I5).
