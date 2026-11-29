@@ -4,7 +4,7 @@ type: module
 title: aos-llm
 summary: Typed Anthropic Messages client: SSE, tools, cache control, effort, advisor, batch, count_tokens, retries, typed errors, cost accounting. Seam: ModelProvider.
 tags: [module, llm]
-related: [adr-0003-own-anthropic-client, aos-llm-transport, adr-0006-structured-output-over-forced-tools, api-forced-tool-choice-rejected, api-thinking-config-per-model, aos-llm-wire, api-advisor-pairing, aos-llm-request]
+related: [adr-0003-own-anthropic-client, aos-llm-transport, adr-0006-structured-output-over-forced-tools, api-forced-tool-choice-rejected, api-thinking-config-per-model, aos-llm-wire, api-advisor-pairing, aos-llm-request, aos-llm-stream]
 sources: [crates/aos-llm/src/lib.rs, crates/aos-llm/src/advisor.rs, crates/aos-llm/src/advisor.rs::validate_pair, crates/aos-llm/src/advisor.rs::AdvisorTool, crates/aos-llm/src/advisor.rs::advice_is_encrypted, tasks/T-0007.json, claude-code-bundle-tool-use-concepts, crates/aos-llm/src/error.rs, crates/aos-llm/src/error.rs::DecodeCategory, crates/aos-llm/src/error.rs::Error::decode, crates/aos-llm/Cargo.toml, crates/aos-llm/src/types/content.rs::ContentBlock, crates/aos-llm/src/types/response.rs::Usage, crates/aos-llm/src/types/cache.rs::CacheControl, crates/aos-llm/src/types/cache.rs::CacheTtl, crates/aos-llm/src/sse.rs::SseParser, crates/aos-llm/src/sse.rs::events, crates/aos-llm/src/model.rs::Model, crates/aos-llm/src/config.rs::GenerationConfig, crates/aos-llm/src/schema.rs::json_schema_for, crates/aos-llm/src/tools.rs::ToolChoice, crates/aos-llm/src/api_error.rs::ResponseMeta, crates/aos-llm/src/api_error.rs::api_error, crates/aos-llm/src/retry.rs::RetryPolicy, tasks/T-0001.json, tasks/T-0002.json, tasks/T-0003.json, tasks/T-0004.json, tasks/T-0005.json, tasks/T-0006.json, tasks/T-0017.json, tasks/T-0018.json, crates/aos-llm/src/cost.rs::cost, crates/aos-llm/src/cost.rs::spend, docs/ARCHITECTURE.md, tasks/T-0008.json, crates/aos-llm/src/types/request.rs::MessagesRequest, tasks/T-0009.json]
 status: active
 confidence: verified
@@ -94,8 +94,7 @@ Seam: the model seam is `aos_model::ModelProvider` (ADR-0009, crates/aos-model/s
   inclusive, using an injected `fastrand::Rng`. Overflow clamps to `max_delay`. Tests:
   `retry::tests::full_jitter_bounded_by_exponential_cap`, `seeded_rng_is_deterministic`.
 - Defaults: `max_retries` 2, `base_delay` 500 ms, `max_delay` 30 s, `max_retry_after` 60 s.
-- Open: no code routes SSE `error` events through `api_error(None, ..)` yet; that wiring belongs to
-  the stream or transport card.
+- SSE `error` events go through `api_error(None, ..)` in [aos-llm-stream](aos-llm-stream.md) (T-0010).
 
 ## Advisor tool (T-0007, verified by unit tests)
 - `advisor.rs::validate_pair` checks the pair against `PAIRINGS` before any request; an executor absent from the table is rejected. Rules: gotcha `api-advisor-pairing`. Test: `advisor::tests::unknown_executor_rejected`.
@@ -111,7 +110,7 @@ Seam: the model seam is `aos_model::ModelProvider` (ADR-0009, crates/aos-model/s
 - Unknown model id gives `Error::UnknownPrice(id)`. Results saturate at `u64::MAX` instead of wrapping (budget safety). Test: `unknown_model_is_unknown_price`.
 
 ## Status
-Done: T-0001, T-0002, T-0003, T-0005, T-0006, T-0007 (2026-11-30, advisor), T-0008 (2026-11-30, cost), T-0009 (2026-11-30, request validation: [aos-llm-request](aos-llm-request.md)), T-0017, T-0018 (see sections above). Invariants I1-I3 live in kb/architecture/invariants.md.
+Done: T-0001, T-0002, T-0003, T-0005, T-0006, T-0007 (2026-11-30, advisor), T-0008 (2026-11-30, cost), T-0009 (2026-11-30, request validation: [aos-llm-request](aos-llm-request.md)), T-0010 (2026-11-30, stream: [aos-llm-stream](aos-llm-stream.md)), T-0017, T-0018 (see sections above). Invariants I1-I3 live in kb/architecture/invariants.md.
 Placeholders in lib.rs remain until T-0014. Transport (T-0011, verified) is in [aos-llm-transport](aos-llm-transport.md).
 
 ## Decisions (cheap to reverse)

@@ -1,7 +1,7 @@
 {
   "id": "T-0010",
   "title": "Typed stream events and stream-to-message accumulation",
-  "status": "todo",
+  "status": "done",
   "milestone": "M1",
   "kind": "parser",
   "goal": "Implement src/stream.rs. `#[non_exhaustive] enum StreamEvent { MessageStart { message: MessageResponse }, ContentBlockStart { index: usize, content_block: ContentBlock }, ContentBlockDelta { index, delta: Delta }, ContentBlockStop { index }, MessageDelta { stop_reason: Option<StopReason>, stop_sequence: Option<String>, stop_details: Option<Value>, usage: Value }, MessageStop, Ping, Error(crate::Error /* via api_error::api_error(None, data, default meta) */), Unknown { event: String, data: Value } }` decoded by `StreamEvent::from_sse(&SseEvent) -> Result<StreamEvent>` (dispatch on the JSON `type`; malformed JSON -> Error::Decode). `#[non_exhaustive] enum Delta { Text { text }, InputJson { partial_json }, Thinking { thinking }, Signature { signature }, Citations { citation: Value }, Unknown(Value) }`. `Accumulator::push(&mut self, ev) -> Result<()>` and `finish(self) -> Result<MessageResponse>`: text deltas append; citations deltas push onto citations; thinking/signature deltas append/set the `thinking`/`signature` fields of the raw block Value; input_json deltas are buffered per index and parsed in finish() into the block's `input` (ToolUse or a raw block such as server_tool_use; empty buffer -> `{}`; invalid JSON -> Error::Stream naming the index); unknown blocks stay as received; unknown deltas are ignored with tracing::warn and counted (`ignored_deltas()`); message_delta usage fields present in the event overwrite the corresponding fields of the message_start usage (they are cumulative); an Error event returns that error from push(); finish() without MessageStop -> Error::Stream(\"incomplete stream\"). `pub fn accumulate(events: impl Stream<Item = Result<SseEvent>>) -> Result<MessageResponse>` helper. SSE transcripts in tests/fixtures/sse/: text.sse, tool_use.sse (input_json_delta split mid-token), thinking.sse (thinking + signature deltas, redacted_thinking block), error_overloaded.sse (error event after some text), unknown_events.sse (unknown event type, unknown block type, unknown delta type, ping), each with an expected `<name>.expected.json` where applicable. tests/stream_fixtures.rs feeds each transcript through sse::SseParser whole, byte by byte, and in 7-byte chunks, asserting identical results.",
@@ -55,5 +55,16 @@
     "for f in text tool_use thinking error_overloaded unknown_events; do test -f crates/aos-llm/tests/fixtures/sse/$f.sse || exit 1; done",
     "cargo clippy -p aos-llm --all-targets -- -D warnings"
   ],
-  "attempts": []
+  "attempts": [
+    {
+      "n": 1,
+      "tier": "sonnet",
+      "effort": "medium",
+      "advisor": false,
+      "result": "pass",
+      "reason": "11 stream + 5 fixture tests; chunking-invariant accumulation",
+      "date": "2026-11-29",
+      "report": "tasks/reports/T-0010.md"
+    }
+  ]
 }
