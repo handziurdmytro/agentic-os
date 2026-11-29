@@ -72,6 +72,7 @@ a node conversation. Batch API for anything no human is waiting on (KB reindexin
 | Model | Input | Cache read | Output (USD / 1M tokens) | Default effort |
 |---|---|---|---|---|
 | claude-fable-5-2 | 8 | 0.20 | 40 | high |
+| claude-mythos-5-2 (verified orgs only; same model as Fable 5.2) | 8 | 0.20 | 40 | high |
 | claude-opus-5-5 | 4 | 0.20 | 20 | medium |
 | claude-sonnet-5-5 | 2 | 0.10 | 10 | high |
 | claude-haiku-5-5 (≤100k prompt) | 0.10 | 0.01 | 0.50 | medium |
