@@ -31,9 +31,6 @@ pub enum Error {
     /// No price-table entry for this model id.
     #[error("no price for model {0}")]
     UnknownPrice(String),
-    /// M0 leftover, removed by T-0014.
-    #[error("not implemented yet: {0}")]
-    Unimplemented(&'static str),
 }
 
 /// Result alias for aos-llm.

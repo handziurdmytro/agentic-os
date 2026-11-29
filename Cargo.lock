@@ -102,6 +102,7 @@ name = "aos-llm"
 version = "0.0.1"
 dependencies = [
  "aos-core",
+ "aos-model",
  "bytes",
  "fastrand",
  "futures-util",

@@ -48,6 +48,9 @@ The code was reviewed PASS but not committed when this card was written (HEAD fa
   `pub` (`transport.rs`). A caller holding a client can post an unvalidated body with its own
   betas, which breaks the "validate before I/O" invariant. Untested. Follow-up: make the field
   private (or the transport methods `pub(crate)`) and add a test.
+- Confirmed relevant by T-0014 (2026-11-30): `AnthropicProvider.messages` is also `pub`
+  (`provider.rs`), so the same bypass also skips the provider's capability check and the
+  `aos_model` validation. See [aos-llm-provider](aos-llm-provider.md) (open items).
 - `MessagesClient::new(http)` was added by T-0012; there is no other constructor.
 
 ## Decisions (cheap to reverse)

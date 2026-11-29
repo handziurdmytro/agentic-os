@@ -17,7 +17,7 @@ Responsibility: the provider-neutral model seam; adapters live in their own crat
 ## Depends on / used by
 - aos-core: `ProviderId`, `ModelRef` (provider-qualified model identity), `Effort`, `MicroUsd`, `BoxFuture`.
 - Used by aos-harness, aos-planner, aos-verify. They depend on this crate and never on an adapter, so their tests run against `FakeProvider`.
-- aos-llm will implement the seam as the Anthropic adapter (T-0014). Until then aos-llm keeps its own placeholder trait.
+- Implemented by the Anthropic adapter `aos_llm::AnthropicProvider` (T-0014, working tree; see [aos-llm](aos-llm.md)). The OpenAI-compatible adapter is not written yet.
 
 ## Invariants
 - `send` runs `ChatRequest::validate` and `ModelCapabilities::check` before any I/O. A hinted feature the model lacks is `Error::Unsupported`, never dropped. test: crates/aos-model/tests/seam.rs::unsupported_hint_rejected_before_send
@@ -34,4 +34,4 @@ Responsibility: the provider-neutral model seam; adapters live in their own crat
 - 2026-11-29: the fake sits here behind feature `fake`, so consumer tests never depend on a vendor.
 
 ## Status
-T-0016 (2026-11-29): seam trait, chat types, capabilities, `FakeProvider` and five seam tests are real. No adapter exists yet. Mapping ladder rungs to `ModelRef` is M2 (ADR-0009).
+T-0016 (2026-11-29): seam trait, chat types, capabilities, `FakeProvider` and five seam tests are real. T-0014 (2026-11-30, working tree) added the first adapter in aos-llm; this crate still has no adapter code. Mapping ladder rungs to `ModelRef` is M2 (ADR-0009).

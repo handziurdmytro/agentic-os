@@ -5,11 +5,15 @@
 //! the advisor tool, the Batch API, count_tokens, retries honoring `retry-after`, typed errors and
 //! cost accounting from a price table (kb/decisions/ADR-0003).
 //!
+//! Adapter role (ADR-0009): [`AnthropicProvider`] implements `aos_model::ModelProvider`, mapping
+//! neutral chat types to the Anthropic wire types; consumers depend on aos-model only.
+//!
 //! Invariants: the API key is read only here, only from `ANTHROPIC_API_KEY`, and is never logged;
 //! unknown response fields and enum variants deserialize; tests use wiremock fixtures, never the
-//! real API. M0: the [`ModelProvider`] seam and placeholder types; M1 (T-0001..) fills them in.
+//! real API. Status: M1, the client surface and the provider adapter are implemented.
 #![forbid(unsafe_code)]
 
+mod convert;
 mod error;
 pub use error::{ApiError, ApiErrorKind, Error, Result};
 
@@ -29,28 +33,17 @@ pub mod tools;
 pub mod transport;
 pub mod types;
 
-use aos_core::BoxFuture;
-use serde::{Deserialize, Serialize};
-
-/// Placeholder for the typed Messages request (replaced in M1).
-/// Invariant: `body` is a JSON object accepted by `POST /v1/messages`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct MessageRequest {
-    pub body: serde_json::Value,
-}
-
-/// Placeholder for the typed Messages response (replaced in M1).
-/// Invariant: `body` is the JSON object returned by the API, unmodified.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct MessageResponse {
-    pub body: serde_json::Value,
-}
-
-/// A source of model completions. The only seam through which AOS talks to a model; a fake
-/// implementation backs every test above aos-llm.
-pub trait ModelProvider: Send + Sync {
-    /// Sends one Messages request and returns the complete response.
-    fn send(&self, request: MessageRequest) -> BoxFuture<'_, Result<MessageResponse>>;
-    /// Counts the input tokens `request` would use (`POST /v1/messages/count_tokens`).
-    fn count_tokens(&self, request: MessageRequest) -> BoxFuture<'_, Result<u64>>;
-}
+pub use advisor::AdvisorTool;
+pub use batch::BatchClient;
+pub use config::{GenerationConfig, OutputFormat, ThinkingMode};
+pub use cost::{PricingMode, cost, spend};
+pub use messages::MessagesClient;
+pub use model::Model;
+pub use provider::AnthropicProvider;
+pub use stream::StreamEvent;
+pub use tools::{ToolChoice, ToolDefinition};
+pub use transport::{ApiKey, ClientConfig};
+pub use types::cache::{CacheControl, CacheTtl};
+pub use types::content::{ContentBlock, Message, Role};
+pub use types::request::{MessagesRequest, Tool};
+pub use types::response::{MessageResponse, StopReason, Usage};

@@ -9,6 +9,7 @@ description = "AOS typed Anthropic Messages API client."
 
 [dependencies]
 aos-core = { workspace = true }
+aos-model = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
