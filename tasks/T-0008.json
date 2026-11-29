@@ -1,7 +1,7 @@
 {
   "id": "T-0008",
   "title": "Cost accounting from a versioned price table (MicroUsd)",
-  "status": "todo",
+  "status": "done",
   "milestone": "M1",
   "kind": "cost",
   "goal": "Implement src/cost.rs. `pub const PRICE_TABLE_VERSION: &str = \"2026-11-29\";` A static table of `Prices { input, cache_read, output }` in integer micro-USD per million tokens (1 USD = 1_000_000 uUSD): claude-fable-5-2 and claude-mythos-5-2 {8_000_000, 200_000, 40_000_000}; claude-opus-5-5 {4_000_000, 200_000, 20_000_000}; claude-sonnet-5-5 {2_000_000, 100_000, 10_000_000}; claude-haiku-5-5 two rate cards: prompt <= 100_000 tokens {100_000, 10_000, 500_000}, prompt > 100_000 {500_000, 50_000, 2_500_000}, where prompt = usage.prompt_tokens() (input + cache creation + cache read) and the chosen card applies to all token kinds. Cache writes are derived from input: 5-minute TTL x 5/4, 1-hour TTL x 2; split cache_creation_input_tokens using usage.cache_creation (ephemeral_5m / ephemeral_1h), treating all of it as 5m when the breakdown is absent. `enum PricingMode { Standard, Batch /* 50% of everything */ }`. `pub fn cost(model: &Model, usage: &Usage, mode: PricingMode) -> Result<MicroUsd>`: sum tokens x rate in u128 (units uUSD*tokens/1M), apply batch as /2, then ceil-divide by 1_000_000 exactly once; Error::UnknownPrice(model id) for models without an entry. `pub fn spend(model, usage, mode) -> Result<aos_core::Spend>` fills cost and the four token counters (cache_write = cache_creation_input_tokens). No floating point anywhere.",
@@ -13,17 +13,33 @@
     "`cargo clippy -p aos-llm --all-targets -- -D warnings` passes"
   ],
   "scope": {
-    "read": [".claude/rules/rust.md", "docs/ARCHITECTURE.md", "crates/aos-llm/src/lib.rs", "crates/aos-llm/src/error.rs", "crates/aos-llm/src/model.rs", "crates/aos-llm/src/types/response.rs", "crates/aos-core/src/budget.rs"],
-    "write": ["crates/aos-llm/src/cost.rs"]
+    "read": [
+      ".claude/rules/rust.md",
+      "docs/ARCHITECTURE.md",
+      "crates/aos-llm/src/lib.rs",
+      "crates/aos-llm/src/error.rs",
+      "crates/aos-llm/src/model.rs",
+      "crates/aos-llm/src/types/response.rs",
+      "crates/aos-core/src/budget.rs"
+    ],
+    "write": [
+      "crates/aos-llm/src/cost.rs"
+    ]
   },
-  "deps": ["T-0002", "T-0004"],
+  "deps": [
+    "T-0002",
+    "T-0004"
+  ],
   "complexity": 2,
   "risk": "medium",
   "tier": "haiku",
   "effort": "high",
   "advisor": false,
   "context_budget_tokens": 30000,
-  "kb_refs": ["invariants", "aos-core"],
+  "kb_refs": [
+    "invariants",
+    "aos-core"
+  ],
   "verify": [
     "cargo fmt --all --check",
     "test \"$(cargo test -q -p aos-llm --lib -- --list 2>/dev/null | grep -cE '^cost::tests::(opus_input_output_exact|cache_write_5m_and_1h_multipliers|cache_creation_without_breakdown_is_5m|cache_read_price|haiku_switches_card_above_100k_prompt|haiku_exactly_100k_uses_low_card|batch_halves_cost|ceil_rounding_applied_once|unknown_model_is_unknown_price|spend_fills_token_counters): test$')\" -eq 10",
@@ -31,5 +47,16 @@
     "! grep -nE 'f32|f64' crates/aos-llm/src/cost.rs",
     "cargo clippy -p aos-llm --all-targets -- -D warnings"
   ],
-  "attempts": []
+  "attempts": [
+    {
+      "n": 1,
+      "tier": "haiku",
+      "effort": "high",
+      "advisor": false,
+      "result": "pass",
+      "reason": "10 cost tests; prices match ARCHITECTURE.md",
+      "date": "2026-11-29",
+      "report": "tasks/reports/T-0008.md"
+    }
+  ]
 }

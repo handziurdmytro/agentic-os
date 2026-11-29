@@ -5,10 +5,10 @@ title: aos-llm
 summary: Typed Anthropic Messages client: SSE, tools, cache control, effort, advisor, batch, count_tokens, retries, typed errors, cost accounting. Seam: ModelProvider.
 tags: [module, llm]
 related: [adr-0003-own-anthropic-client, adr-0006-structured-output-over-forced-tools, api-forced-tool-choice-rejected, api-thinking-config-per-model, aos-llm-wire, api-advisor-pairing]
-sources: [crates/aos-llm/src/lib.rs, crates/aos-llm/src/advisor.rs, crates/aos-llm/src/advisor.rs::validate_pair, crates/aos-llm/src/advisor.rs::AdvisorTool, crates/aos-llm/src/advisor.rs::advice_is_encrypted, tasks/T-0007.json, claude-code-bundle-tool-use-concepts, crates/aos-llm/src/error.rs, crates/aos-llm/src/error.rs::DecodeCategory, crates/aos-llm/src/error.rs::Error::decode, crates/aos-llm/Cargo.toml, crates/aos-llm/src/types/content.rs::ContentBlock, crates/aos-llm/src/types/response.rs::Usage, crates/aos-llm/src/types/cache.rs::CacheControl, crates/aos-llm/src/types/cache.rs::CacheTtl, crates/aos-llm/src/sse.rs::SseParser, crates/aos-llm/src/sse.rs::events, crates/aos-llm/src/model.rs::Model, crates/aos-llm/src/config.rs::GenerationConfig, crates/aos-llm/src/schema.rs::json_schema_for, crates/aos-llm/src/tools.rs::ToolChoice, crates/aos-llm/src/api_error.rs::ResponseMeta, crates/aos-llm/src/api_error.rs::api_error, crates/aos-llm/src/retry.rs::RetryPolicy, tasks/T-0001.json, tasks/T-0002.json, tasks/T-0003.json, tasks/T-0004.json, tasks/T-0005.json, tasks/T-0006.json, tasks/T-0017.json, tasks/T-0018.json]
+sources: [crates/aos-llm/src/lib.rs, crates/aos-llm/src/advisor.rs, crates/aos-llm/src/advisor.rs::validate_pair, crates/aos-llm/src/advisor.rs::AdvisorTool, crates/aos-llm/src/advisor.rs::advice_is_encrypted, tasks/T-0007.json, claude-code-bundle-tool-use-concepts, crates/aos-llm/src/error.rs, crates/aos-llm/src/error.rs::DecodeCategory, crates/aos-llm/src/error.rs::Error::decode, crates/aos-llm/Cargo.toml, crates/aos-llm/src/types/content.rs::ContentBlock, crates/aos-llm/src/types/response.rs::Usage, crates/aos-llm/src/types/cache.rs::CacheControl, crates/aos-llm/src/types/cache.rs::CacheTtl, crates/aos-llm/src/sse.rs::SseParser, crates/aos-llm/src/sse.rs::events, crates/aos-llm/src/model.rs::Model, crates/aos-llm/src/config.rs::GenerationConfig, crates/aos-llm/src/schema.rs::json_schema_for, crates/aos-llm/src/tools.rs::ToolChoice, crates/aos-llm/src/api_error.rs::ResponseMeta, crates/aos-llm/src/api_error.rs::api_error, crates/aos-llm/src/retry.rs::RetryPolicy, tasks/T-0001.json, tasks/T-0002.json, tasks/T-0003.json, tasks/T-0004.json, tasks/T-0005.json, tasks/T-0006.json, tasks/T-0017.json, tasks/T-0018.json, crates/aos-llm/src/cost.rs::cost, crates/aos-llm/src/cost.rs::spend, docs/ARCHITECTURE.md, tasks/T-0008.json]
 status: active
 confidence: verified
-last_verified: 2026-11-30@3ddbf30
+last_verified: 2026-11-30@ff38860
 ---
 # aos-llm
 
@@ -103,13 +103,15 @@ Seam: the model seam is `aos_model::ModelProvider` (ADR-0009, crates/aos-model/s
 - Deserialization checks only `type` and `name`, not the pair; re-run `validate_pair` before sending a deserialized tool.
 - `advice_is_encrypted` covers opus-5-5/5, sonnet-5-5, haiku-5-5, fable-5*, mythos-5*. Advice is opaque: `advisor_redacted_result` round-trips as `ContentBlock::Unknown`; test: `advisor::tests::advisor_redacted_result_round_trips_opaque`.
 
-## Invariants
-- API key only from ANTHROPIC_API_KEY, never logged (I1) (check: M1 card)
-- Unknown fields/variants deserialize (I3) (check: M1 cards, fixture tests)
-- No real API calls in tests (I2) (check: wiremock fixtures, M1)
+## Cost accounting (T-0008, verified by unit tests)
+- `cost.rs::cost(model, usage, mode)` returns `MicroUsd`; `spend(...)` returns `aos_core::Spend` with the four token counters (`cache_write_tokens` = `cache_creation_input_tokens`). Rates are uUSD per 1M tokens in `cost.rs::PRICE_TABLE`, `PRICE_TABLE_VERSION = "2026-11-29"`; figures match docs/ARCHITECTURE.md L70-78 (reviewer-confirmed). claude-mythos-5-2 = fable-5-2 rates (inferred from the Anthropic models reference, no Mythos row in ARCHITECTURE.md yet).
+- Integer only (I10): tokens x rate summed in u128, batch = exactly half, one ceil-division by 1_000_000 at the end. Tests: `cost::tests::ceil_rounding_applied_once`, `batch_halves_cost`.
+- Cache writes: 5m = input x 5/4, 1h = input x 2. `1h = min(ephemeral_1h, cache_creation_input_tokens)`; the rest bills at 5m, all of it when the breakdown is absent. `ephemeral_5m` is never read. Tests: `cache_write_5m_and_1h_multipliers`, `cache_creation_without_breakdown_is_5m`.
+- Haiku: `Usage::prompt_tokens()` <= 100_000 selects the low card, above it the high card; the card applies to all token kinds (I12, price side). Tests: `haiku_switches_card_above_100k_prompt`, `haiku_exactly_100k_uses_low_card`.
+- Unknown model id gives `Error::UnknownPrice(id)`. Results saturate at `u64::MAX` instead of wrapping (budget safety). Test: `unknown_model_is_unknown_price`.
 
 ## Status
-Done: T-0001, T-0002, T-0003, T-0005, T-0006, T-0007 (2026-11-30, advisor), T-0017, T-0018 (see sections above).
+Done: T-0001, T-0002, T-0003, T-0005, T-0006, T-0007 (2026-11-30, advisor), T-0008 (2026-11-30, cost), T-0017, T-0018 (see sections above). Invariants I1-I3 live in kb/architecture/invariants.md.
 Placeholders in lib.rs remain until T-0014. Transport (T-0011) not yet wired.
 
 ## Decisions (cheap to reverse)
