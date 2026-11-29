@@ -10,20 +10,27 @@
 //! real API. M0: the [`ModelProvider`] seam and placeholder types; M1 (T-0001..) fills them in.
 #![forbid(unsafe_code)]
 
+mod error;
+pub use error::{ApiError, ApiErrorKind, Error, Result};
+
+pub mod advisor;
+pub mod api_error;
+pub mod batch;
+pub mod config;
+pub mod cost;
+pub mod messages;
+pub mod model;
+pub mod provider;
+pub mod retry;
+pub mod schema;
+pub mod sse;
+pub mod stream;
+pub mod tools;
+pub mod transport;
+pub mod types;
+
 use aos_core::BoxFuture;
 use serde::{Deserialize, Serialize};
-
-/// Errors of aos-llm.
-#[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
-pub enum Error {
-    /// The operation is not implemented yet (M0 stub).
-    #[error("not implemented yet: {0}")]
-    Unimplemented(&'static str),
-}
-
-/// Result alias for aos-llm.
-pub type Result<T> = std::result::Result<T, Error>;
 
 /// Placeholder for the typed Messages request (replaced in M1).
 /// Invariant: `body` is a JSON object accepted by `POST /v1/messages`.

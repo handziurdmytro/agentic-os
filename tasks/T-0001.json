@@ -1,7 +1,7 @@
 {
   "id": "T-0001",
   "title": "aos-llm foundation: deps, module skeleton, typed Error",
-  "status": "todo",
+  "status": "done",
   "milestone": "M1",
   "kind": "scaffold",
   "goal": "Prepare aos-llm so every later M1 card only writes its own module file. (1) Root Cargo.toml [workspace.dependencies]: add, with exact versions of the latest releases cargo resolves: reqwest (default-features = false, features: json, stream and the rustls TLS feature under its name for that version), tokio (features [\"time\"]), futures-util, bytes, schemars (1.x), tracing, fastrand, wiremock. (2) crates/aos-llm/Cargo.toml: [dependencies] reqwest, tokio, futures-util, bytes, schemars, tracing, fastrand (all workspace = true); [dev-dependencies] wiremock, tokio with features [\"macros\", \"rt-multi-thread\", \"time\"]. Update Cargo.lock. (3) Create these module files, each containing only a `//!` doc comment stating the module's single responsibility (one line each, e.g. `//! Incremental SSE parser.`):src/model.rs, src/config.rs, src/schema.rs, src/types/mod.rs (declares `pub mod cache; pub mod content; pub mod request; pub mod response;`), src/types/cache.rs, src/types/content.rs, src/types/request.rs, src/types/response.rs, src/sse.rs, src/stream.rs, src/tools.rs, src/advisor.rs, src/cost.rs, src/api_error.rs, src/retry.rs, src/transport.rs, src/messages.rs, src/batch.rs, src/provider.rs. (4) src/error.rs: move `Error`/`Result` out of lib.rs and define the crate's complete error vocabulary: `#[non_exhaustive] enum Error { MissingApiKey, InvalidRequest(String) /* client-side validation, request never sent */, Api(ApiError) /* HTTP error status or SSE error event */, Transport(#[source] reqwest::Error), Decode { context: &'static str, #[source] source: serde_json::Error }, Stream(String) /* malformed or incomplete SSE/JSONL */, UnknownPrice(String) /* no price-table entry for a model id */, Unimplemented(&'static str) /* M0 leftover, removed by T-0014 */ }`; `pub struct ApiError { pub status: Option<u16>, pub kind: ApiErrorKind, pub message: String, pub request_id: Option<String>, pub retry_after: Option<std::time::Duration>, pub should_retry: Option<bool> }`; `#[non_exhaustive] enum ApiErrorKind { InvalidRequest, Authentication, Permission, NotFound, RequestTooLarge, RateLimit, Api, Overloaded, Other(String) }` with `from_type(&str)` / `as_str()` mapping the API's error `type` strings (invalid_request_error, authentication_error, permission_error, not_found_error, request_too_large, rate_limit_error, api_error, overloaded_error; anything else -> Other(raw string), passed through unchanged). `Error::is_retryable()`: Api -> `should_retry` if Some, else true for kinds RateLimit/Overloaded/Api or status 408, 409, 429, >= 500 (529 included); Transport -> timeout or connect errors; everything else false. Display never includes request headers. (5) lib.rs: `mod error; pub use error::{ApiError, ApiErrorKind, Error, Result};`, `pub mod` for every module above, keep the M0 placeholder MessageRequest/MessageResponse and ModelProvider unchanged (T-0014 replaces them).",
@@ -13,8 +13,41 @@
     "`cargo clippy -p aos-llm --all-targets -- -D warnings` passes"
   ],
   "scope": {
-    "read": ["CLAUDE.md", ".claude/rules/rust.md", "Cargo.toml", "crates/aos-llm/Cargo.toml", "crates/aos-llm/src/lib.rs", "crates/aos-core/src/lib.rs", "crates/aos-core/src/error.rs"],
-    "write": ["Cargo.toml", "Cargo.lock", "crates/aos-llm/Cargo.toml", "crates/aos-llm/src/lib.rs", "crates/aos-llm/src/error.rs", "crates/aos-llm/src/model.rs", "crates/aos-llm/src/config.rs", "crates/aos-llm/src/schema.rs", "crates/aos-llm/src/types/mod.rs", "crates/aos-llm/src/types/cache.rs", "crates/aos-llm/src/types/content.rs", "crates/aos-llm/src/types/request.rs", "crates/aos-llm/src/types/response.rs", "crates/aos-llm/src/sse.rs", "crates/aos-llm/src/stream.rs", "crates/aos-llm/src/tools.rs", "crates/aos-llm/src/advisor.rs", "crates/aos-llm/src/cost.rs", "crates/aos-llm/src/api_error.rs", "crates/aos-llm/src/retry.rs", "crates/aos-llm/src/transport.rs", "crates/aos-llm/src/messages.rs", "crates/aos-llm/src/batch.rs", "crates/aos-llm/src/provider.rs"]
+    "read": [
+      "CLAUDE.md",
+      ".claude/rules/rust.md",
+      "Cargo.toml",
+      "crates/aos-llm/Cargo.toml",
+      "crates/aos-llm/src/lib.rs",
+      "crates/aos-core/src/lib.rs",
+      "crates/aos-core/src/error.rs"
+    ],
+    "write": [
+      "Cargo.toml",
+      "Cargo.lock",
+      "crates/aos-llm/Cargo.toml",
+      "crates/aos-llm/src/lib.rs",
+      "crates/aos-llm/src/error.rs",
+      "crates/aos-llm/src/model.rs",
+      "crates/aos-llm/src/config.rs",
+      "crates/aos-llm/src/schema.rs",
+      "crates/aos-llm/src/types/mod.rs",
+      "crates/aos-llm/src/types/cache.rs",
+      "crates/aos-llm/src/types/content.rs",
+      "crates/aos-llm/src/types/request.rs",
+      "crates/aos-llm/src/types/response.rs",
+      "crates/aos-llm/src/sse.rs",
+      "crates/aos-llm/src/stream.rs",
+      "crates/aos-llm/src/tools.rs",
+      "crates/aos-llm/src/advisor.rs",
+      "crates/aos-llm/src/cost.rs",
+      "crates/aos-llm/src/api_error.rs",
+      "crates/aos-llm/src/retry.rs",
+      "crates/aos-llm/src/transport.rs",
+      "crates/aos-llm/src/messages.rs",
+      "crates/aos-llm/src/batch.rs",
+      "crates/aos-llm/src/provider.rs"
+    ]
   },
   "deps": [],
   "complexity": 3,
@@ -23,7 +56,12 @@
   "effort": "medium",
   "advisor": false,
   "context_budget_tokens": 40000,
-  "kb_refs": ["adr-0003-own-anthropic-client", "aos-llm", "invariants", "scope-glob-star-crosses-slash"],
+  "kb_refs": [
+    "adr-0003-own-anthropic-client",
+    "aos-llm",
+    "invariants",
+    "scope-glob-star-crosses-slash"
+  ],
   "verify": [
     "cargo fmt --all --check",
     "cargo check -p aos-llm --all-targets",
@@ -33,5 +71,16 @@
     "cargo test -p aos-llm --lib error::",
     "cargo clippy -p aos-llm --all-targets -- -D warnings"
   ],
-  "attempts": []
+  "attempts": [
+    {
+      "n": 1,
+      "tier": "sonnet",
+      "effort": "medium",
+      "advisor": false,
+      "result": "pass",
+      "reason": "all verify commands and check.sh pass; scope clean",
+      "date": "2026-11-29",
+      "report": "tasks/reports/T-0001.md"
+    }
+  ]
 }
