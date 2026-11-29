@@ -5,7 +5,7 @@
   "milestone": "M1",
   "kind": "parser",
   "goal": "Implement src/stream.rs. `#[non_exhaustive] enum StreamEvent { MessageStart { message: MessageResponse }, ContentBlockStart { index: usize, content_block: ContentBlock }, ContentBlockDelta { index, delta: Delta }, ContentBlockStop { index }, MessageDelta { stop_reason: Option<StopReason>, stop_sequence: Option<String>, stop_details: Option<Value>, usage: Value }, MessageStop, Ping, Error(crate::Error /* via api_error::api_error(None, data, default meta) */), Unknown { event: String, data: Value } }` decoded by `StreamEvent::from_sse(&SseEvent) -> Result<StreamEvent>` (dispatch on the JSON `type`; malformed JSON -> Error::Decode). `#[non_exhaustive] enum Delta { Text { text }, InputJson { partial_json }, Thinking { thinking }, Signature { signature }, Citations { citation: Value }, Unknown(Value) }`. `Accumulator::push(&mut self, ev) -> Result<()>` and `finish(self) -> Result<MessageResponse>`: text deltas append; citations deltas push onto citations; thinking/signature deltas append/set the `thinking`/`signature` fields of the raw block Value; input_json deltas are buffered per index and parsed in finish() into the block's `input` (ToolUse or a raw block such as server_tool_use; empty buffer -> `{}`; invalid JSON -> Error::Stream naming the index); unknown blocks stay as received; unknown deltas are ignored with tracing::warn and counted (`ignored_deltas()`); message_delta usage fields present in the event overwrite the corresponding fields of the message_start usage (they are cumulative); an Error event returns that error from push(); finish() without MessageStop -> Error::Stream(\"incomplete stream\"). `pub fn accumulate(events: impl Stream<Item = Result<SseEvent>>) -> Result<MessageResponse>` helper. SSE transcripts in tests/fixtures/sse/: text.sse, tool_use.sse (input_json_delta split mid-token), thinking.sse (thinking + signature deltas, redacted_thinking block), error_overloaded.sse (error event after some text), unknown_events.sse (unknown event type, unknown block type, unknown delta type, ping), each with an expected `<name>.expected.json` where applicable. tests/stream_fixtures.rs feeds each transcript through sse::SseParser whole, byte by byte, and in 7-byte chunks, asserting identical results.",
-  "why": "The harness (M2) streams every call to avoid HTTP timeouts on long outputs, so the accumulated message must equal what the non-streaming endpoint would return - including thinking blocks that are later sent back unchanged (api-thinking-blocks-model-bound) and unknown blocks (I3). Ignoring unknown deltas rather than failing keeps a new API feature from crashing AOS; the counter makes it visible. These fixtures are hand-written to the documented wire shape; T-0015 can replace them with recordings.",
+  "why": "The harness (M2) streams every call to avoid HTTP timeouts on long outputs, so the accumulated message must equal what the non-streaming endpoint would return - including thinking blocks that are later sent back unchanged (api-thinking-blocks-model-bound) and unknown blocks (I3). Ignoring unknown deltas rather than failing keeps a new API feature from crashing AOS; the counter makes it visible. These fixtures are hand-written to the documented wire shape; T-0015 can replace them with recordings. Decode errors are built with `Error::decode(context, &err)` (T-0018) and never carry serde_json text.",
   "acceptance": [
     "`cargo test -p aos-llm --lib stream::` passes and includes text_deltas_accumulate, input_json_parsed_at_finish, empty_input_json_is_empty_object, invalid_tool_json_is_stream_error, thinking_and_signature_deltas_applied, message_delta_usage_overwrites",
     "The same run includes unknown_event_and_block_kept, unknown_delta_ignored_and_counted, error_event_returns_api_error, missing_message_stop_is_incomplete",
@@ -13,17 +13,39 @@
     "`cargo clippy -p aos-llm --all-targets -- -D warnings` passes"
   ],
   "scope": {
-    "read": [".claude/rules/rust.md", "crates/aos-llm/src/lib.rs", "crates/aos-llm/src/error.rs", "crates/aos-llm/src/api_error.rs", "crates/aos-llm/src/sse.rs", "crates/aos-llm/src/types/content.rs", "crates/aos-llm/src/types/response.rs", "crates/aos-llm/tests/fixtures/messages/**"],
-    "write": ["crates/aos-llm/src/stream.rs", "crates/aos-llm/tests/stream_fixtures.rs", "crates/aos-llm/tests/fixtures/sse/**"]
+    "read": [
+      ".claude/rules/rust.md",
+      "crates/aos-llm/src/lib.rs",
+      "crates/aos-llm/src/error.rs",
+      "crates/aos-llm/src/api_error.rs",
+      "crates/aos-llm/src/sse.rs",
+      "crates/aos-llm/src/types/content.rs",
+      "crates/aos-llm/src/types/response.rs",
+      "crates/aos-llm/tests/fixtures/messages/**"
+    ],
+    "write": [
+      "crates/aos-llm/src/stream.rs",
+      "crates/aos-llm/tests/stream_fixtures.rs",
+      "crates/aos-llm/tests/fixtures/sse/**"
+    ]
   },
-  "deps": ["T-0002", "T-0003", "T-0005"],
+  "deps": [
+    "T-0002",
+    "T-0003",
+    "T-0005",
+    "T-0018"
+  ],
   "complexity": 3,
   "risk": "medium",
   "tier": "sonnet",
   "effort": "medium",
   "advisor": false,
   "context_budget_tokens": 55000,
-  "kb_refs": ["forward-compatible-serde", "api-thinking-blocks-model-bound", "adr-0003-own-anthropic-client"],
+  "kb_refs": [
+    "forward-compatible-serde",
+    "api-thinking-blocks-model-bound",
+    "adr-0003-own-anthropic-client"
+  ],
   "verify": [
     "cargo fmt --all --check",
     "test \"$(cargo test -q -p aos-llm --lib -- --list 2>/dev/null | grep -cE '^stream::tests::(text_deltas_accumulate|input_json_parsed_at_finish|empty_input_json_is_empty_object|invalid_tool_json_is_stream_error|thinking_and_signature_deltas_applied|message_delta_usage_overwrites|unknown_event_and_block_kept|unknown_delta_ignored_and_counted|error_event_returns_api_error|missing_message_stop_is_incomplete): test$')\" -eq 10",
