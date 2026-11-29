@@ -1,0 +1,5 @@
+/target
+.aos/
+.claude/settings.local.json
+*.swp
+.env

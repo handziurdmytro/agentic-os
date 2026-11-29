@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "aos/tasks/schema.json",
+  "title": "AOS task card",
+  "description": "One independently verifiable unit of work. Validated by scripts/task.sh validate (jq implementation of the rules below).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "title", "status", "milestone", "kind", "goal", "why", "acceptance", "scope", "deps", "complexity", "risk", "tier", "effort", "advisor", "context_budget_tokens", "kb_refs", "verify", "attempts"],
+  "properties": {
+    "id": { "type": "string", "pattern": "^T-[0-9]{4}$", "description": "Must equal the file name without .json." },
+    "title": { "type": "string", "minLength": 5, "maxLength": 80 },
+    "status": { "enum": ["todo", "in_progress", "review", "done", "blocked"] },
+    "milestone": { "type": "string", "pattern": "^M[0-9]+$" },
+    "kind": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]*$",
+      "description": "Node kind for routing statistics, e.g. types, parser, client, errors, fixtures, docs, refactor, test."
+    },
+    "goal": { "type": "string", "minLength": 10 },
+    "why": { "type": "string", "minLength": 10 },
+    "acceptance": {
+      "type": "array", "minItems": 1, "maxItems": 5,
+      "items": { "type": "string", "minLength": 5 },
+      "description": "Each item is checkable by a command or by a specific file."
+    },
+    "scope": {
+      "type": "object", "additionalProperties": false, "required": ["read", "write"],
+      "properties": {
+        "read": { "type": "array", "items": { "type": "string" } },
+        "write": { "type": "array", "minItems": 1, "items": { "type": "string" } }
+      },
+      "description": "Bash globs relative to the repo root. tasks/** and kb/** are always writable by the hook."
+    },
+    "deps": { "type": "array", "items": { "type": "string", "pattern": "^T-[0-9]{4}$" }, "uniqueItems": true },
+    "complexity": { "type": "integer", "minimum": 1, "maximum": 5 },
+    "risk": { "enum": ["low", "medium", "high"] },
+    "tier": { "enum": ["haiku", "sonnet", "opus", "fable"] },
+    "effort": { "enum": ["low", "medium", "high", "xhigh", "max"] },
+    "advisor": { "type": "boolean" },
+    "context_budget_tokens": { "type": "integer", "minimum": 1000, "maximum": 200000 },
+    "kb_refs": { "type": "array", "items": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" } },
+    "verify": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+    "attempts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["n", "tier", "effort", "advisor", "result", "reason", "date"],
+        "properties": {
+          "n": { "type": "integer", "minimum": 1 },
+          "tier": { "enum": ["haiku", "sonnet", "opus", "fable"] },
+          "effort": { "enum": ["low", "medium", "high", "xhigh", "max"] },
+          "advisor": { "type": "boolean" },
+          "result": { "enum": ["pass", "fail", "blocked"] },
+          "reason": { "type": "string" },
+          "report": { "type": "string" },
+          "date": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" }
+        }
+      }
+    }
+  }
+}

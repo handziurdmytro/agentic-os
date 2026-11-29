@@ -1,0 +1,20 @@
+[package]
+name = "aos-harness"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "AOS stateless agent loop: model call, tool dispatch, events."
+
+[dependencies]
+aos-core = { workspace = true }
+aos-llm = { workspace = true }
+aos-tools = { workspace = true }
+aos-store = { workspace = true }
+aos-context = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+
+[lints]
+workspace = true

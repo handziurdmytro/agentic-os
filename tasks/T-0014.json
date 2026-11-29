@@ -1,0 +1,39 @@
+{
+  "id": "T-0014",
+  "title": "Real ModelProvider: AnthropicProvider, fake, public API",
+  "status": "todo",
+  "milestone": "M1",
+  "kind": "client",
+  "goal": "Replace the M0 placeholders and wire the crate. lib.rs: delete placeholder MessageRequest/MessageResponse; the seam becomes `pub trait ModelProvider: Send + Sync { fn send(&self, request: MessagesRequest) -> BoxFuture<'_, Result<MessageResponse>>; fn count_tokens(&self, request: MessagesRequest) -> BoxFuture<'_, Result<u64>>; }` with doc comments stating each method's contract (send validates, never retries after a stream began, returns content verbatim; count_tokens has no side effects); re-export the public API at the crate root (MessagesRequest, Message, Role, ContentBlock, MessageResponse, StopReason, Usage, CacheControl, CacheTtl, ToolDefinition, ToolChoice, Tool, AdvisorTool, Model, GenerationConfig, ThinkingMode, OutputFormat, StreamEvent, ApiKey, ClientConfig, MessagesClient, BatchClient, PricingMode, cost, spend) keeping the `pub mod` paths; update the crate doc comment (M1 status). src/provider.rs: `AnthropicProvider { messages: MessagesClient, streaming: bool /* default true */ }` with `AnthropicProvider::from_env(config: ClientConfig) -> Result<Self>` (ApiKey::from_env) and `new(config, key)`; send uses stream_to_message when streaming else create. Behind a new crate feature `fake` (crates/aos-llm/Cargo.toml `[features] fake = []`): `FakeProvider` replaying a scripted queue of `Result<MessageResponse>` and fixed token counts, recording received requests (for consumer crates' tests, trait-seam pattern). error.rs: remove the Unimplemented variant. tests/provider.rs (wiremock): provider_is_dyn_compatible (`fn _assert(_: &dyn ModelProvider)` plus Arc<dyn ModelProvider>), send_streams_and_accumulates, send_non_streaming_mode, count_tokens_via_provider, response_cost_computed_with_cost_fn; plus `#[cfg(feature = \"fake\")]` fake_provider_replays_scripted_responses.",
+  "why": "ModelProvider is the only seam through which AOS talks to a model; harness, verifier and planner (M2-M3) depend on it, so its signature is public API and should be settled with care (trait-seam pattern, ADR-0007). Streaming by default avoids HTTP timeouts on long outputs. Cost stays a free function over (model, usage) rather than a trait method so fakes need no price logic. Other workspace crates already depend on aos-llm, hence the workspace-wide check.",
+  "acceptance": [
+    "`grep -nE 'struct MessageRequest|Unimplemented' crates/aos-llm/src/` finds nothing",
+    "`cargo test -p aos-llm --test provider` passes with provider_is_dyn_compatible, send_streams_and_accumulates, send_non_streaming_mode, count_tokens_via_provider, response_cost_computed_with_cost_fn",
+    "`cargo test -p aos-llm --features fake --test provider fake_provider_replays_scripted_responses` runs exactly that test and passes",
+    "`scripts/check.sh` passes (fmt, workspace clippy -D warnings, workspace tests)"
+  ],
+  "scope": {
+    "read": [".claude/rules/rust.md", "crates/aos-store/src/lib.rs", "crates/aos-core/src/future.rs", "crates/aos-llm/src/**", "crates/aos-llm/tests/messages.rs", "crates/aos-llm/tests/fixtures/**"],
+    "write": ["crates/aos-llm/src/lib.rs", "crates/aos-llm/src/error.rs", "crates/aos-llm/src/provider.rs", "crates/aos-llm/Cargo.toml", "crates/aos-llm/tests/provider.rs"]
+  },
+  "deps": ["T-0008", "T-0012", "T-0013"],
+  "complexity": 4,
+  "risk": "medium",
+  "tier": "sonnet",
+  "effort": "medium",
+  "advisor": true,
+  "context_budget_tokens": 70000,
+  "kb_refs": ["trait-seam", "adr-0007-boxfuture-trait-seams", "adr-0001-modular-monolith", "aos-llm", "invariants"],
+  "verify": [
+    "cargo fmt --all --check",
+    "! grep -rnE 'struct MessageRequest|Unimplemented' crates/aos-llm/src/",
+    "test \"$(cargo test -q -p aos-llm --test provider -- --list 2>/dev/null | grep -cE '^(provider_is_dyn_compatible|send_streams_and_accumulates|send_non_streaming_mode|count_tokens_via_provider|response_cost_computed_with_cost_fn): test$')\" -eq 5",
+    "cargo test -p aos-llm --test provider",
+    "test \"$(cargo test -q -p aos-llm --features fake --test provider -- --list 2>/dev/null | grep -c '^fake_provider_replays_scripted_responses: test$')\" -eq 1",
+    "cargo test -p aos-llm --features fake --test provider",
+    "cargo clippy -p aos-llm --all-targets --features fake -- -D warnings",
+    "cargo clippy -p aos-llm --all-targets -- -D warnings",
+    "scripts/check.sh"
+  ],
+  "attempts": []
+}

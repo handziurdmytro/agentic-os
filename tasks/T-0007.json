@@ -1,0 +1,33 @@
+{
+  "id": "T-0007",
+  "title": "Advisor tool type and executor/advisor pairing validation",
+  "status": "todo",
+  "milestone": "M1",
+  "kind": "types",
+  "goal": "Implement src/advisor.rs. `pub const ADVISOR_BETA: &str = \"advisor-tool-2026-03-01\";` `AdvisorTool { model: Model, max_uses: Option<u32>, max_tokens: Option<u32>, caching: Option<CacheControl> }` serialized as `{\"type\":\"advisor_20260301\",\"name\":\"advisor\",\"model\":...,\"max_uses\":...}` (None fields omitted), built by `AdvisorTool::new(executor: &Model, advisor: Model) -> Result<Self>` which calls `validate_pair`. `pub fn validate_pair(executor: &Model, advisor: &Model) -> Result<()>` (Error::InvalidRequest naming both ids) using this allow table keyed by executor id string (Anthropic API reference, cached 2026-11-03): claude-sonnet-5-5 -> {mythos-5-2, fable-5-2, mythos-5-1, fable-5-1, mythos-5, fable-5, opus-5-5, opus-5, sonnet-5-5}; claude-fable-5-2 and claude-mythos-5-2 -> {mythos-5-2, fable-5-2}; claude-fable-5-1 / claude-mythos-5-1 -> {mythos-5-2, fable-5-2, mythos-5-1, fable-5-1}; claude-opus-5-5 / claude-opus-5 / claude-fable-5 / claude-mythos-5 -> {mythos-5-2, fable-5-2, mythos-5-1, fable-5-1, mythos-5, fable-5, opus-5-5, opus-5}; claude-sonnet-5 / claude-haiku-5-5 -> {mythos-5-2, fable-5-2, mythos-5-1, fable-5-1, mythos-5, fable-5, opus-5-5, opus-5, opus-4-8, opus-4-7, sonnet-5-5, sonnet-5, haiku-5-5} (all ids prefixed `claude-`). An executor not in the table is rejected (conservative). `pub fn advice_is_encrypted(advisor: &Model) -> bool` (true for opus-5-5, opus-5, fable-5*, mythos-5*, sonnet-5-5, haiku-5-5). Advisor results are never parsed: add a test that an `advisor_tool_result` block with an `advisor_redacted_result` content (encrypted_content) deserializes as ContentBlock::Unknown and serializes back equal.",
+  "why": "An invalid executor/advisor pair is a 400 that burns a node attempt (api-advisor-pairing); checking before sending is free. The kb gotcha is a summary - the table in this card is the fuller reference and the source of truth until the librarian updates the gotcha. The only ladder rung with an advisor (sonnet/medium + opus-5-5, ADR-0004) must pass. Encrypted advice is opaque and must be replayed verbatim, so this module never models its content.",
+  "acceptance": [
+    "`cargo test -p aos-llm --lib advisor::` passes and includes advisor_tool_serializes_wire_shape, sonnet_55_accepts_opus_55, sonnet_55_rejects_opus_48_and_sonnet_5, fable_52_accepts_only_fable_mythos_52, unknown_executor_rejected",
+    "The same run includes ladder_advisor_rung_is_valid, encrypted_advice_models, advisor_redacted_result_round_trips_opaque, beta_constant_value",
+    "`cargo clippy -p aos-llm --all-targets -- -D warnings` passes"
+  ],
+  "scope": {
+    "read": [".claude/rules/rust.md", "crates/aos-llm/src/lib.rs", "crates/aos-llm/src/error.rs", "crates/aos-llm/src/model.rs", "crates/aos-llm/src/types/cache.rs", "crates/aos-llm/src/types/content.rs"],
+    "write": ["crates/aos-llm/src/advisor.rs"]
+  },
+  "deps": ["T-0002", "T-0004"],
+  "complexity": 2,
+  "risk": "low",
+  "tier": "haiku",
+  "effort": "high",
+  "advisor": false,
+  "context_budget_tokens": 30000,
+  "kb_refs": ["api-advisor-pairing", "adr-0004-routing-ladder", "forward-compatible-serde"],
+  "verify": [
+    "cargo fmt --all --check",
+    "test \"$(cargo test -q -p aos-llm --lib -- --list 2>/dev/null | grep -cE '^advisor::tests::(advisor_tool_serializes_wire_shape|sonnet_55_accepts_opus_55|sonnet_55_rejects_opus_48_and_sonnet_5|fable_52_accepts_only_fable_mythos_52|unknown_executor_rejected|ladder_advisor_rung_is_valid|encrypted_advice_models|advisor_redacted_result_round_trips_opaque|beta_constant_value): test$')\" -eq 9",
+    "cargo test -p aos-llm --lib advisor::",
+    "cargo clippy -p aos-llm --all-targets -- -D warnings"
+  ],
+  "attempts": []
+}

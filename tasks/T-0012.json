@@ -1,0 +1,34 @@
+{
+  "id": "T-0012",
+  "title": "Messages endpoints: create, stream, count_tokens",
+  "status": "todo",
+  "milestone": "M1",
+  "kind": "client",
+  "goal": "Implement src/messages.rs. `MessagesClient { http: HttpClient }` with: `create(&self, req: &MessagesRequest) -> Result<MessageResponse>` (POST /v1/messages with `stream` forced off); `stream(&self, req) -> Result<impl Stream<Item = Result<StreamEvent>>>` (stream forced on; bytes -> sse::events -> StreamEvent::from_sse); `stream_to_message(&self, req) -> Result<MessageResponse>` (stream + stream::Accumulator; an `error` event mid-stream returns that Error::Api); `count_tokens(&self, req) -> Result<u64>` (POST /v1/messages/count_tokens with the request's JSON minus `max_tokens`, `stream` and `metadata`, response `{\"input_tokens\": n}`). Every method calls `req.validate()` first (an invalid request never reaches the network) and passes `req.required_betas()` to the transport. Serialization of the request body is deterministic (serde_json::to_vec of the typed request). tests/messages.rs uses wiremock with the fixtures from tests/fixtures/messages/ and tests/fixtures/sse/ (read-only) plus its own tests/fixtures/count_tokens/response.json.",
+  "why": "These are the three calls the harness, the context assembler (count_tokens budgets, never character counts) and the provider need. Validation before sending turns predictable 400s into free errors, and the betas must come from the request so the advisor header can never be forgotten (api-advisor-pairing). count_tokens rejects forced tool_choice too (api-forced-tool-choice-rejected), which the typed request already prevents.",
+  "acceptance": [
+    "`cargo test -p aos-llm --test messages` passes with create_non_streaming_returns_response, stream_to_message_accumulates_fixture, stream_error_event_is_api_error, count_tokens_returns_input_tokens, count_tokens_body_has_no_max_tokens_or_stream, invalid_request_never_sent, advisor_request_sends_beta_header",
+    "crates/aos-llm/tests/fixtures/count_tokens/response.json exists",
+    "`cargo clippy -p aos-llm --all-targets -- -D warnings` passes"
+  ],
+  "scope": {
+    "read": [".claude/rules/rust.md", "crates/aos-llm/src/lib.rs", "crates/aos-llm/src/error.rs", "crates/aos-llm/src/transport.rs", "crates/aos-llm/src/sse.rs", "crates/aos-llm/src/stream.rs", "crates/aos-llm/src/types/request.rs", "crates/aos-llm/src/types/response.rs", "crates/aos-llm/src/advisor.rs", "crates/aos-llm/tests/transport.rs", "crates/aos-llm/tests/fixtures/**"],
+    "write": ["crates/aos-llm/src/messages.rs", "crates/aos-llm/tests/messages.rs", "crates/aos-llm/tests/fixtures/count_tokens/**"]
+  },
+  "deps": ["T-0009", "T-0010", "T-0011"],
+  "complexity": 3,
+  "risk": "medium",
+  "tier": "sonnet",
+  "effort": "medium",
+  "advisor": false,
+  "context_budget_tokens": 55000,
+  "kb_refs": ["adr-0003-own-anthropic-client", "api-advisor-pairing", "api-forced-tool-choice-rejected", "invariants"],
+  "verify": [
+    "cargo fmt --all --check",
+    "test \"$(cargo test -q -p aos-llm --test messages -- --list 2>/dev/null | grep -cE '^(create_non_streaming_returns_response|stream_to_message_accumulates_fixture|stream_error_event_is_api_error|count_tokens_returns_input_tokens|count_tokens_body_has_no_max_tokens_or_stream|invalid_request_never_sent|advisor_request_sends_beta_header): test$')\" -eq 7",
+    "cargo test -p aos-llm --test messages",
+    "test -f crates/aos-llm/tests/fixtures/count_tokens/response.json",
+    "cargo clippy -p aos-llm --all-targets -- -D warnings"
+  ],
+  "attempts": []
+}

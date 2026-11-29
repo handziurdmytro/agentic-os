@@ -1,0 +1,16 @@
+[package]
+name = "aos-store"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "AOS append-only event log (SQLite now, Postgres later)."
+
+[dependencies]
+aos-core = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+
+[lints]
+workspace = true

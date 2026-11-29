@@ -1,0 +1,23 @@
+[package]
+name = "aos-kernel"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "AOS kernel: DAG scheduling, concurrency, budgets, escalation, retries."
+
+[dependencies]
+aos-core = { workspace = true }
+aos-store = { workspace = true }
+aos-bus = { workspace = true }
+aos-router = { workspace = true }
+aos-context = { workspace = true }
+aos-harness = { workspace = true }
+aos-verify = { workspace = true }
+aos-planner = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+
+[lints]
+workspace = true

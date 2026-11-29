@@ -1,0 +1,37 @@
+{
+  "id": "T-0013",
+  "title": "Message Batches client with JSONL results keyed by custom_id",
+  "status": "todo",
+  "milestone": "M1",
+  "kind": "client",
+  "goal": "Implement src/batch.rs. `BatchRequest { custom_id: String, params: MessagesRequest }`. `BatchClient { http: HttpClient }` with: `create(&self, requests: &[BatchRequest]) -> Result<MessageBatch>` (POST /v1/messages/batches `{\"requests\":[...]}`; before sending: non-empty, every custom_id matches ^[a-zA-Z0-9_-]{1,64}$ and is unique, every params passes validate() and has `stream` unset; union of required_betas sent); `retrieve(&self, id) -> Result<MessageBatch>` (GET /v1/messages/batches/{id}); `results(&self, id) -> Result<impl Stream<Item = Result<BatchResultLine>>>` (GET /v1/messages/batches/{id}/results built from base_url - the `results_url` field is never followed, so the key is never sent to another host) parsed incrementally as JSONL: lines split across chunks, CRLF, a final line without newline, blank lines skipped, malformed line -> Error::Decode; `results_by_custom_id(&self, id) -> Result<HashMap<String, BatchResult>>` (duplicate custom_id -> Error::Stream). Types: `MessageBatch { id, processing_status: ProcessingStatus { InProgress, Canceling, Ended, #[serde(other)] Unknown }, request_counts: RequestCounts { processing, succeeded, errored, canceled, expired: u64 }, results_url: Option<String>, created_at, ended_at, expires_at: Option<String> }` ignoring unknown fields; `BatchResultLine { custom_id, result: BatchResult }`; `#[non_exhaustive] enum BatchResult { Succeeded { message: MessageResponse }, Errored { error: Value }, Canceled, Expired, Unknown(Value) }`. Fixtures in tests/fixtures/batch/: created.json, ended.json (with an unknown status variant test in unit tests), results.jsonl (results in non-request order, one errored, one unknown result type). tests/batch.rs uses wiremock.",
+  "why": "The Batch API halves cost for work no human waits on (KB reindexing, audits, evals), so it is a core cost lever; cost.rs prices these results with PricingMode::Batch. Results come back in any order, hence keyed by custom_id. Building the results path from base_url instead of following results_url keeps the API key on the configured host (I1).",
+  "acceptance": [
+    "`cargo test -p aos-llm --lib batch::` passes and includes jsonl_line_split_across_chunks, jsonl_crlf_and_final_line_without_newline, result_variants_and_unknown, unknown_processing_status, duplicate_custom_id_rejected_before_send, invalid_custom_id_rejected",
+    "`cargo test -p aos-llm --test batch` passes with create_posts_requests_with_custom_ids, retrieve_parses_status_and_counts, results_keyed_by_custom_id, results_path_ignores_results_url_host",
+    "created.json, ended.json and results.jsonl exist under crates/aos-llm/tests/fixtures/batch/",
+    "`cargo clippy -p aos-llm --all-targets -- -D warnings` passes"
+  ],
+  "scope": {
+    "read": [".claude/rules/rust.md", "crates/aos-llm/src/lib.rs", "crates/aos-llm/src/error.rs", "crates/aos-llm/src/transport.rs", "crates/aos-llm/src/types/request.rs", "crates/aos-llm/src/types/response.rs", "crates/aos-llm/tests/transport.rs", "crates/aos-llm/tests/fixtures/messages/**"],
+    "write": ["crates/aos-llm/src/batch.rs", "crates/aos-llm/tests/batch.rs", "crates/aos-llm/tests/fixtures/batch/**"]
+  },
+  "deps": ["T-0009", "T-0011"],
+  "complexity": 3,
+  "risk": "medium",
+  "tier": "sonnet",
+  "effort": "medium",
+  "advisor": false,
+  "context_budget_tokens": 50000,
+  "kb_refs": ["forward-compatible-serde", "invariants", "adr-0003-own-anthropic-client"],
+  "verify": [
+    "cargo fmt --all --check",
+    "test \"$(cargo test -q -p aos-llm --lib -- --list 2>/dev/null | grep -cE '^batch::tests::(jsonl_line_split_across_chunks|jsonl_crlf_and_final_line_without_newline|result_variants_and_unknown|unknown_processing_status|duplicate_custom_id_rejected_before_send|invalid_custom_id_rejected): test$')\" -eq 6",
+    "cargo test -p aos-llm --lib batch::",
+    "test \"$(cargo test -q -p aos-llm --test batch -- --list 2>/dev/null | grep -cE '^(create_posts_requests_with_custom_ids|retrieve_parses_status_and_counts|results_keyed_by_custom_id|results_path_ignores_results_url_host): test$')\" -eq 4",
+    "cargo test -p aos-llm --test batch",
+    "for f in created.json ended.json results.jsonl; do test -f crates/aos-llm/tests/fixtures/batch/$f || exit 1; done",
+    "cargo clippy -p aos-llm --all-targets -- -D warnings"
+  ],
+  "attempts": []
+}

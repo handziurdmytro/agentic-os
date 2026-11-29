@@ -1,0 +1,36 @@
+---
+id: forward-compatible-serde
+type: pattern
+title: Forward-compatible serde for wire and log types
+summary: Wire and persisted types must survive unknown fields and enum variants - serde(other) Unknown variants, raw Value passthrough, never deny_unknown_fields.
+tags: [pattern, serde, api, aos-llm, compatibility]
+related: [invariants, adr-0003-own-anthropic-client, adr-0002-event-log-source-of-truth]
+sources: [crates/aos-core/src/event.rs::EventKind, .claude/rules/rust.md]
+status: active
+confidence: verified
+last_verified: 2026-11-29@0000000
+---
+# Forward-compatible serde for wire and log types
+
+## When
+Any type deserialized from the Anthropic API, MCP, or the event log (written by a possibly newer AOS).
+
+## How
+- Unknown **fields**: default serde behaviour ignores them; never add `#[serde(deny_unknown_fields)]`.
+  Where the content matters (e.g. a content block we do not model), keep it as `serde_json::Value`.
+- Unknown **variants** of internally tagged enums: a unit variant `#[serde(other)] Unknown`
+  (canonical example: `crates/aos-core/src/event.rs::EventKind::Unknown`). The payload is dropped.
+- When the payload of an unknown variant must round-trip (content blocks sent back to the API,
+  e.g. thinking or advisor blocks), do not use `serde(other)`: deserialize the block to
+  `serde_json::Value` first, match on `type`, and keep unknown blocks as `Value` so they are sent
+  back byte-for-byte (thinking blocks must be returned unchanged: `api-thinking-blocks-model-bound`).
+- Mark public enums `#[non_exhaustive]` so adding variants is not a breaking change.
+- Numbers from the API that may grow (token counts) are `u64`.
+
+## Why
+The API changes monthly; a new field or block type must never crash AOS (invariant I3). Logs outlive
+the binary that wrote them (ADR-0002).
+
+## Check
+Each wire type has a fixture test with an extra unknown field and an unknown variant
+(e.g. `crates/aos-core/src/event.rs::tests::unknown_event_kind_deserializes`).

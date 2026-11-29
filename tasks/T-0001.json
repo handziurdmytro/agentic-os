@@ -1,0 +1,37 @@
+{
+  "id": "T-0001",
+  "title": "aos-llm foundation: deps, module skeleton, typed Error",
+  "status": "todo",
+  "milestone": "M1",
+  "kind": "scaffold",
+  "goal": "Prepare aos-llm so every later M1 card only writes its own module file. (1) Root Cargo.toml [workspace.dependencies]: add, with exact versions of the latest releases cargo resolves: reqwest (default-features = false, features: json, stream and the rustls TLS feature under its name for that version), tokio (features [\"time\"]), futures-util, bytes, schemars (1.x), tracing, fastrand, wiremock. (2) crates/aos-llm/Cargo.toml: [dependencies] reqwest, tokio, futures-util, bytes, schemars, tracing, fastrand (all workspace = true); [dev-dependencies] wiremock, tokio with features [\"macros\", \"rt-multi-thread\", \"time\"]. Update Cargo.lock. (3) Create these module files, each containing only a `//!` doc comment stating the module's single responsibility (one line each, e.g. `//! Incremental SSE parser.`):src/model.rs, src/config.rs, src/schema.rs, src/types/mod.rs (declares `pub mod cache; pub mod content; pub mod request; pub mod response;`), src/types/cache.rs, src/types/content.rs, src/types/request.rs, src/types/response.rs, src/sse.rs, src/stream.rs, src/tools.rs, src/advisor.rs, src/cost.rs, src/api_error.rs, src/retry.rs, src/transport.rs, src/messages.rs, src/batch.rs, src/provider.rs. (4) src/error.rs: move `Error`/`Result` out of lib.rs and define the crate's complete error vocabulary: `#[non_exhaustive] enum Error { MissingApiKey, InvalidRequest(String) /* client-side validation, request never sent */, Api(ApiError) /* HTTP error status or SSE error event */, Transport(#[source] reqwest::Error), Decode { context: &'static str, #[source] source: serde_json::Error }, Stream(String) /* malformed or incomplete SSE/JSONL */, UnknownPrice(String) /* no price-table entry for a model id */, Unimplemented(&'static str) /* M0 leftover, removed by T-0014 */ }`; `pub struct ApiError { pub status: Option<u16>, pub kind: ApiErrorKind, pub message: String, pub request_id: Option<String>, pub retry_after: Option<std::time::Duration>, pub should_retry: Option<bool> }`; `#[non_exhaustive] enum ApiErrorKind { InvalidRequest, Authentication, Permission, NotFound, RequestTooLarge, RateLimit, Api, Overloaded, Other(String) }` with `from_type(&str)` / `as_str()` mapping the API's error `type` strings (invalid_request_error, authentication_error, permission_error, not_found_error, request_too_large, rate_limit_error, api_error, overloaded_error; anything else -> Other(raw string), passed through unchanged). `Error::is_retryable()`: Api -> `should_retry` if Some, else true for kinds RateLimit/Overloaded/Api or status 408, 409, 429, >= 500 (529 included); Transport -> timeout or connect errors; everything else false. Display never includes request headers. (5) lib.rs: `mod error; pub use error::{ApiError, ApiErrorKind, Error, Result};`, `pub mod` for every module above, keep the M0 placeholder MessageRequest/MessageResponse and ModelProvider unchanged (T-0014 replaces them).",
+  "why": "Fourteen later cards run partly in parallel; they can only avoid write conflicts if lib.rs, Cargo.toml, Cargo.lock and the error enum are settled once, here. The error enum is shared vocabulary: getting retryable vs not right (ADR-0003) matters more than adding variants later, and later cards may not edit error.rs (only T-0014 may, to remove Unimplemented). Do not implement any module beyond its doc comment. If crates.io is unreachable, stop and report blocked rather than guessing versions.",
+  "acceptance": [
+    "`cargo check -p aos-llm --all-targets` passes and every listed module file exists with a `//!` doc comment",
+    "Root Cargo.toml [workspace.dependencies] lists reqwest, tokio, futures-util, bytes, schemars, tracing, fastrand, wiremock with exact versions; crates/aos-llm/Cargo.toml uses them with `workspace = true`",
+    "`cargo test -p aos-llm --lib error::` passes and includes rate_limit_429_is_retryable, overloaded_529_is_retryable, invalid_request_400_not_retryable, auth_401_403_not_retryable, should_retry_overrides_status, unknown_error_type_passes_through",
+    "`cargo clippy -p aos-llm --all-targets -- -D warnings` passes"
+  ],
+  "scope": {
+    "read": ["CLAUDE.md", ".claude/rules/rust.md", "Cargo.toml", "crates/aos-llm/Cargo.toml", "crates/aos-llm/src/lib.rs", "crates/aos-core/src/lib.rs", "crates/aos-core/src/error.rs"],
+    "write": ["Cargo.toml", "Cargo.lock", "crates/aos-llm/Cargo.toml", "crates/aos-llm/src/lib.rs", "crates/aos-llm/src/error.rs", "crates/aos-llm/src/model.rs", "crates/aos-llm/src/config.rs", "crates/aos-llm/src/schema.rs", "crates/aos-llm/src/types/mod.rs", "crates/aos-llm/src/types/cache.rs", "crates/aos-llm/src/types/content.rs", "crates/aos-llm/src/types/request.rs", "crates/aos-llm/src/types/response.rs", "crates/aos-llm/src/sse.rs", "crates/aos-llm/src/stream.rs", "crates/aos-llm/src/tools.rs", "crates/aos-llm/src/advisor.rs", "crates/aos-llm/src/cost.rs", "crates/aos-llm/src/api_error.rs", "crates/aos-llm/src/retry.rs", "crates/aos-llm/src/transport.rs", "crates/aos-llm/src/messages.rs", "crates/aos-llm/src/batch.rs", "crates/aos-llm/src/provider.rs"]
+  },
+  "deps": [],
+  "complexity": 3,
+  "risk": "medium",
+  "tier": "sonnet",
+  "effort": "medium",
+  "advisor": false,
+  "context_budget_tokens": 40000,
+  "kb_refs": ["adr-0003-own-anthropic-client", "aos-llm", "invariants", "scope-glob-star-crosses-slash"],
+  "verify": [
+    "cargo fmt --all --check",
+    "cargo check -p aos-llm --all-targets",
+    "for f in model config schema types/mod types/cache types/content types/request types/response sse stream tools advisor cost api_error retry transport messages batch provider error; do grep -q '^//!' crates/aos-llm/src/$f.rs || exit 1; done",
+    "for d in reqwest tokio futures-util bytes schemars tracing fastrand wiremock; do grep -qE \"^$d = \" Cargo.toml || exit 1; done",
+    "test \"$(cargo test -q -p aos-llm --lib -- --list 2>/dev/null | grep -cE '^error::tests::(rate_limit_429_is_retryable|overloaded_529_is_retryable|invalid_request_400_not_retryable|auth_401_403_not_retryable|should_retry_overrides_status|unknown_error_type_passes_through): test$')\" -eq 6",
+    "cargo test -p aos-llm --lib error::",
+    "cargo clippy -p aos-llm --all-targets -- -D warnings"
+  ],
+  "attempts": []
+}

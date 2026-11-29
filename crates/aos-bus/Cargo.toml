@@ -1,0 +1,16 @@
+[package]
+name = "aos-bus"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "AOS message bus (in-process now, NATS JetStream later)."
+
+[dependencies]
+aos-core = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+
+[lints]
+workspace = true

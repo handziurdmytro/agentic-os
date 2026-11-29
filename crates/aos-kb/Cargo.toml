@@ -1,0 +1,16 @@
+[package]
+name = "aos-kb"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "AOS knowledge base: markdown + frontmatter, tantivy index."
+
+[dependencies]
+aos-core = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+
+[lints]
+workspace = true

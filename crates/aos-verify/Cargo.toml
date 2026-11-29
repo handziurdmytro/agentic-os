@@ -1,0 +1,18 @@
+[package]
+name = "aos-verify"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "AOS verifier: command checks, then an LLM judge."
+
+[dependencies]
+aos-core = { workspace = true }
+aos-llm = { workspace = true }
+aos-sandbox = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,0 +1,33 @@
+---
+id: invariants
+type: architecture
+title: System invariants
+summary: What must always hold in AOS (secrets, tests offline, serde forward-compat, errors, deps, event log, model switching, scopes, money) and how each is checked.
+tags: [invariants, security, architecture]
+related: [overview, adr-0002-event-log-source-of-truth, adr-0003-own-anthropic-client, adr-0004-routing-ladder]
+sources: [CLAUDE.md, Cargo.toml, crates/aos-core/src/event.rs, crates/aos-core/src/budget.rs, .claude/hooks/scope-guard.sh, .claude/hooks/impl-stop.sh, scripts/check.sh]
+status: active
+confidence: verified
+last_verified: 2026-11-29@0000000
+---
+# System invariants
+
+Each invariant names how it is checked today. "review" means only aos-reviewer checks it — a
+candidate for automation.
+
+| # | Invariant | Check |
+|---|---|---|
+| I1 | The API key is read only from `ANTHROPIC_API_KEY`, only in aos-llm, and never appears in code, logs, tests, kb/, commits or sandboxes. | review; M1 adds a test that the client's Debug output redacts it |
+| I2 | Tests never call the real API: wiremock + recorded fixtures. Live calls only in `examples/` behind an explicit flag. | review; M1 fixtures card |
+| I3 | Unknown API fields and enum variants deserialize (`#[serde(other)]` or raw `Value`); `deny_unknown_fields` is forbidden on wire types. | unit tests per wire type; events: `crates/aos-core/src/event.rs::tests::unknown_event_kind_deserializes` |
+| I4 | No `unwrap`/`expect`/`panic!` outside tests and binaries; typed `thiserror` errors. | `clippy::{unwrap_used, expect_used, panic}` = deny in root `Cargo.toml` |
+| I5 | Public cross-crate types are `Serialize + Deserialize` and carry an invariant doc comment (error enums exempt). | `missing_docs` warn → error under `-D warnings`; serde derives by review |
+| I6 | Dependencies point toward aos-core; no cycles; aos-core has no I/O and no async runtime. | cargo rejects cycles; aos-core deps are serde, serde_json, thiserror only |
+| I7 | The event log is append-only, `seq` gap-free per session; all state is a projection of it. | `crates/aos-store/src/lib.rs::EventLog` contract; tests from M2 |
+| I8 | A node conversation runs on one model with fixed tools and fixed top-level effort; escalation = fresh session with the failure reason. | `crates/aos-core/src/model.rs::ModelChoice` contract; harness tests from M2 |
+| I9 | Deterministic before probabilistic: a check that can be a command is a command. | verifier runs commands before any judge (aos-verify); review |
+| I10 | Money is integer micro-USD (`aos_core::MicroUsd`), never floating point. | type system |
+| I11 | Writes stay inside the active card's scope (dev harness). | `.claude/hooks/scope-guard.sh`, `.claude/hooks/impl-stop.sh`; `scripts/test-hooks.sh` |
+| I12 | Haiku prompts stay ≤90k tokens (price ×5 above 100k); budgets use count_tokens, not characters. | aos-context (M5), router (M4) |
+| I13 | No `unsafe` without an ADR. | `unsafe_code = "forbid"` in `[workspace.lints.rust]` |
+| I14 | `scripts/check.sh` passes on every commit. | `scripts/check.sh`; implementer Stop hook runs the card's verify |

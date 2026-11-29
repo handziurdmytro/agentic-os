@@ -1,0 +1,33 @@
+{
+  "id": "T-0009",
+  "title": "MessagesRequest type, builder and pre-send validation",
+  "status": "todo",
+  "milestone": "M1",
+  "kind": "types",
+  "goal": "Implement src/types/request.rs. `#[non_exhaustive] enum Tool { Custom(ToolDefinition), Advisor(AdvisorTool), Raw(Value) /* other server tools, sent as given */ }` (untagged serialization in that order of preference; Advisor recognised by type advisor_20260301 on deserialize). `SystemBlock { text, cache_control: Option<CacheControl> }` serialized as `{\"type\":\"text\",...}`. `MessagesRequest { model: Model, max_tokens: u32, system: Vec<SystemBlock>, messages: Vec<Message>, tools: Vec<Tool>, tool_choice: Option<ToolChoice>, thinking: Option<ThinkingParam>, output_config: Option<OutputConfig>, cache_control: Option<CacheControl> /* top-level automatic caching */, metadata: Option<Value>, stream: Option<bool> }` - empty vecs and None omitted; Serialize + Deserialize; field order fixed (tools, system, messages render order matters for caching). Builder: `MessagesRequest::builder(model, max_tokens)` with `.system()`, `.message()`, `.tool()`, `.tool_choice()`, `.generation(GenerationConfig)` (sets thinking + output_config.effort), `.output_format(OutputFormat)`, `.auto_cache(CacheControl)`, `.build() -> Result<MessagesRequest>` which calls `validate()`. `pub fn validate(&self) -> Result<()>` (Error::InvalidRequest with a reason): messages non-empty; last message is not an assistant turn whose last block is Text (prefill is rejected by every current model); at most 4 cache breakpoints in total across tools, system blocks, message content blocks (including blocks nested in tool_result content) and the top-level cache_control; TTL ordering - in render order tools -> system -> messages -> top-level, no 1h breakpoint after a 5m one; tool_choice, if set, is sendable; every Advisor tool passes `advisor::validate_pair(&self.model, ..)`; tool names unique. `pub fn required_betas(&self) -> Vec<&'static str>` - sorted, deduplicated; contains ADVISOR_BETA when an Advisor tool is present or any message contains an advisor_tool_result block. There are no temperature/top_p/top_k/budget_tokens fields.",
+  "why": "This is the single typed request every caller builds, so client-side validation here turns predictable 400s (prefill, >4 breakpoints, TTL order, bad advisor pair, forced tool_choice) into free typed errors (api-sampling-and-prefill-removed, api-forced-tool-choice-rejected, api-advisor-pairing). Deterministic field order and sorted betas keep the cached prefix byte-stable (api-cache-invalidators). The prefill rule only rejects a trailing assistant text block, because resending an assistant turn after pause_turn (server tools) is legitimate.",
+  "acceptance": [
+    "`cargo test -p aos-llm --lib types::request::` passes and includes serialized_request_has_no_sampling_fields, four_breakpoints_accepted, five_breakpoints_rejected, nested_tool_result_breakpoint_counted, ttl_1h_after_5m_rejected",
+    "The same run includes assistant_text_prefill_rejected, advisor_pair_validated_on_build, required_betas_include_advisor, unknown_tool_choice_rejected, request_round_trips_serde",
+    "`cargo clippy -p aos-llm --all-targets -- -D warnings` passes"
+  ],
+  "scope": {
+    "read": [".claude/rules/rust.md", "crates/aos-llm/src/lib.rs", "crates/aos-llm/src/error.rs", "crates/aos-llm/src/model.rs", "crates/aos-llm/src/config.rs", "crates/aos-llm/src/tools.rs", "crates/aos-llm/src/advisor.rs", "crates/aos-llm/src/types/cache.rs", "crates/aos-llm/src/types/content.rs"],
+    "write": ["crates/aos-llm/src/types/request.rs"]
+  },
+  "deps": ["T-0002", "T-0004", "T-0006", "T-0007"],
+  "complexity": 3,
+  "risk": "medium",
+  "tier": "sonnet",
+  "effort": "medium",
+  "advisor": false,
+  "context_budget_tokens": 50000,
+  "kb_refs": ["api-sampling-and-prefill-removed", "api-forced-tool-choice-rejected", "api-cache-invalidators", "api-advisor-pairing", "forward-compatible-serde"],
+  "verify": [
+    "cargo fmt --all --check",
+    "test \"$(cargo test -q -p aos-llm --lib -- --list 2>/dev/null | grep -cE '^types::request::tests::(serialized_request_has_no_sampling_fields|four_breakpoints_accepted|five_breakpoints_rejected|nested_tool_result_breakpoint_counted|ttl_1h_after_5m_rejected|assistant_text_prefill_rejected|advisor_pair_validated_on_build|required_betas_include_advisor|unknown_tool_choice_rejected|request_round_trips_serde): test$')\" -eq 10",
+    "cargo test -p aos-llm --lib types::request::",
+    "cargo clippy -p aos-llm --all-targets -- -D warnings"
+  ],
+  "attempts": []
+}

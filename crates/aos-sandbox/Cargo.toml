@@ -1,0 +1,16 @@
+[package]
+name = "aos-sandbox"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "AOS disposable sandboxes: git worktrees, landlock/bubblewrap, resource limits."
+
+[dependencies]
+aos-core = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+
+[lints]
+workspace = true

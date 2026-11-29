@@ -1,0 +1,34 @@
+---
+id: trait-seam
+type: pattern
+title: How to add or implement a trait seam
+summary: Seams are Send + Sync traits returning aos_core::BoxFuture with a crate Error; callers hold Arc<dyn Trait>; tests above the seam use an in-memory fake.
+tags: [pattern, rust, async, traits, testing]
+related: [adr-0001-modular-monolith, adr-0007-boxfuture-trait-seams, aos-core]
+sources: [crates/aos-core/src/future.rs, crates/aos-store/src/lib.rs::EventLog, crates/aos-llm/src/lib.rs::ModelProvider]
+status: active
+confidence: verified
+last_verified: 2026-11-29@0000000
+---
+# How to add or implement a trait seam
+
+## When
+A component may move behind a network boundary later (ADR-0001), or tests above it need a fake.
+
+## How
+- Trait is `Send + Sync`; async methods return `aos_core::BoxFuture<'a, Result<T>>` with the crate's
+  own `Result` (ADR-0007, proposed). Canonical: `crates/aos-store/src/lib.rs::EventLog`.
+- Borrowed arguments share the future's lifetime: `fn read<'a>(&'a self, s: &'a SessionId, ...) -> BoxFuture<'a, ...>`.
+- Implement with `Box::pin(async move { ... })`.
+- Argument and return types are `Serialize + Deserialize` with an invariant doc comment (I5).
+- The doc comment of each method states its contract (atomicity, idempotency, ordering).
+- Provide an in-memory fake (in the crate behind a `fake` feature or in the consumer's tests) and
+  test consumers against it; only the real implementation's own tests touch I/O.
+- Callers hold `Arc<dyn Trait>`; the kernel is the composition root that picks implementations.
+
+## Why
+Swapping SQLite→Postgres or in-process→JetStream must not change callers; dyn-compatibility keeps
+the kernel free of generic parameters.
+
+## Check
+`cargo check --workspace`; a `fn _assert_dyn(_: &dyn Trait) {}` compiles for every seam.

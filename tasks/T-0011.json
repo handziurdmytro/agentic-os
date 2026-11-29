@@ -1,0 +1,37 @@
+{
+  "id": "T-0011",
+  "title": "HTTP transport: API key, headers, retries, typed errors",
+  "status": "todo",
+  "milestone": "M1",
+  "kind": "client",
+  "goal": "Implement src/transport.rs. `pub const ANTHROPIC_VERSION: &str = \"2026-10-21\";` `pub const API_KEY_ENV: &str = \"ANTHROPIC_API_KEY\";` `ApiKey` (no Serialize/Deserialize, no Clone into logs): constructed only by `ApiKey::from_env()` = `ApiKey::from_lookup(|name| std::env::var(name).ok())` and `pub fn from_lookup(f: impl FnOnce(&str) -> Option<String>) -> Result<ApiKey>`, which always looks up exactly API_KEY_ENV (empty or missing -> Error::MissingApiKey); `Debug` prints `ApiKey(<redacted>)`. `ClientConfig { base_url: String /* default https://api.anthropic.com */, timeout: Duration /* 10 min */, retry: RetryPolicy }` (Debug-safe, has no key). `HttpClient::new(config, key) -> Result<Self>` (custom Debug omitting the key). Methods: `post_json<B: Serialize, T: DeserializeOwned>(&self, path, body, betas: &[&str]) -> Result<T>`, `get_json<T>(&self, path, betas) -> Result<T>`, `post_stream(&self, path, body, betas) -> Result<impl Stream<Item = Result<Bytes>>>`, `get_stream(&self, path, betas) -> Result<impl Stream<Item = Result<Bytes>>>`. Every request sends `x-api-key` (HeaderValue marked sensitive, never a reqwest default header), `anthropic-version: ANTHROPIC_VERSION`, `content-type: application/json` on POST, and, when `betas` is non-empty, one `anthropic-beta` header with the betas sorted, deduplicated and comma-joined. Non-2xx responses become `api_error::api_error(Some(status), body, ResponseMeta::from_headers(..))`; transport failures become Error::Transport. Retries: loop with `RetryPolicy::next_delay` and `tokio::time::sleep`, using one fastrand::Rng per client; streams are retried only until the response status is received, never after the body started. Never log headers or bodies; tracing events carry method, path, status, attempt and request-id only. tests/transport.rs uses wiremock (localhost only) with `RetryPolicy { base_delay: 1ms, .. }` and `retry-after: 0` so tests do not sleep.",
+  "why": "This is the only place the API key exists in AOS (I1): it must come only from ANTHROPIC_API_KEY, never appear in Debug, Display, logs or errors, and never be sent to a host other than base_url. from_lookup exists because edition 2024 makes std::env::set_var unsafe (forbidden here), so tests inject the lookup instead of mutating the environment. Retrying 429/529/5xx with server-provided delays and failing fast on 400/401/403 is the cost-relevant behaviour (ADR-0003). The version constant 2026-10-21 is the API version on which sampling parameters are rejected - request types already never send them.",
+  "acceptance": [
+    "`cargo test -p aos-llm --lib transport::` passes and includes api_key_debug_is_redacted, api_key_only_from_anthropic_api_key, empty_or_missing_key_is_error, client_debug_has_no_key",
+    "`cargo test -p aos-llm --test transport` passes with sends_key_version_and_content_type_headers, beta_header_sorted_deduplicated, retries_429_then_succeeds, retries_529_overloaded, does_not_retry_400, auth_401_typed_not_retried, exhausted_retries_return_last_error, should_retry_false_stops, error_display_never_contains_key",
+    "`grep -rn 'set_var' crates/aos-llm/` finds nothing",
+    "`cargo clippy -p aos-llm --all-targets -- -D warnings` passes"
+  ],
+  "scope": {
+    "read": [".claude/rules/rust.md", "CLAUDE.md", "crates/aos-llm/src/lib.rs", "crates/aos-llm/src/error.rs", "crates/aos-llm/src/api_error.rs", "crates/aos-llm/src/retry.rs"],
+    "write": ["crates/aos-llm/src/transport.rs", "crates/aos-llm/tests/transport.rs"]
+  },
+  "deps": ["T-0005"],
+  "complexity": 4,
+  "risk": "high",
+  "tier": "sonnet",
+  "effort": "medium",
+  "advisor": true,
+  "context_budget_tokens": 50000,
+  "kb_refs": ["invariants", "adr-0003-own-anthropic-client", "api-sampling-and-prefill-removed"],
+  "verify": [
+    "cargo fmt --all --check",
+    "test \"$(cargo test -q -p aos-llm --lib -- --list 2>/dev/null | grep -cE '^transport::tests::(api_key_debug_is_redacted|api_key_only_from_anthropic_api_key|empty_or_missing_key_is_error|client_debug_has_no_key): test$')\" -eq 4",
+    "cargo test -p aos-llm --lib transport::",
+    "test \"$(cargo test -q -p aos-llm --test transport -- --list 2>/dev/null | grep -cE '^(sends_key_version_and_content_type_headers|beta_header_sorted_deduplicated|retries_429_then_succeeds|retries_529_overloaded|does_not_retry_400|auth_401_typed_not_retried|exhausted_retries_return_last_error|should_retry_false_stops|error_display_never_contains_key): test$')\" -eq 9",
+    "cargo test -p aos-llm --test transport",
+    "! grep -rn 'set_var' crates/aos-llm/",
+    "cargo clippy -p aos-llm --all-targets -- -D warnings"
+  ],
+  "attempts": []
+}

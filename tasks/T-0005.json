@@ -1,0 +1,34 @@
+{
+  "id": "T-0005",
+  "title": "API error mapping and retry backoff policy",
+  "status": "todo",
+  "milestone": "M1",
+  "kind": "errors",
+  "goal": "Two pure modules (no I/O). src/api_error.rs: `ResponseMeta { request_id: Option<String>, retry_after: Option<Duration>, should_retry: Option<bool> }` with `ResponseMeta::from_headers(&reqwest::header::HeaderMap)` reading `request-id`, `retry-after-ms` (milliseconds, preferred), `retry-after` (integer or fractional seconds; an HTTP-date is ignored) and `x-should-retry` (true/false); `pub fn api_error(status: Option<u16>, body: &[u8], meta: ResponseMeta) -> crate::Error` parsing the API error body `{\"type\":\"error\",\"error\":{\"type\":...,\"message\":...}}` into `Error::Api(ApiError)` with `ApiErrorKind::from_type` (unknown type strings pass through as Other); a non-JSON or unexpected body falls back to a kind derived from the status (400 InvalidRequest, 401 Authentication, 403 Permission, 404 NotFound, 413 RequestTooLarge, 429 RateLimit, 529 Overloaded, other 5xx Api, else Other(\"http_<status>\")) with the body (truncated to 512 bytes, lossy UTF-8) as message. The same function serves SSE `error` events (status None). src/retry.rs: `RetryPolicy { max_retries: u32 /* default 2 */, base_delay: Duration /* 500ms */, max_delay: Duration /* 30s */, max_retry_after: Duration /* 60s */ }` and `fn next_delay(&self, attempt: u32 /* 0-based retry number */, err: &Error, rng: &mut fastrand::Rng) -> Option<Duration>`: None when !err.is_retryable() or attempt >= max_retries or the server's retry-after exceeds max_retry_after; otherwise the server's retry-after if present, else full jitter: uniform in [0, min(max_delay, base_delay * 2^attempt)].",
+  "why": "Transport (T-0011) must decide retry vs fail from typed errors and honor the server's retry-after (ADR-0003). Keeping header parsing and the delay formula pure makes them testable without sleeping; the jitter source is injected so tests are deterministic with a seeded fastrand::Rng. A retry-after beyond our cap means the caller (router/kernel) should decide, not a blocked worker.",
+  "acceptance": [
+    "`cargo test -p aos-llm --lib api_error::` passes and includes parses_error_body_type_and_message, unknown_error_type_passes_through, non_json_body_falls_back_to_status, headers_request_id_retry_after_should_retry, retry_after_ms_preferred_over_seconds",
+    "`cargo test -p aos-llm --lib retry::` passes and includes full_jitter_bounded_by_exponential_cap, server_retry_after_honored, retry_after_above_cap_stops, max_retries_respected, non_retryable_error_stops, seeded_rng_is_deterministic",
+    "`cargo clippy -p aos-llm --all-targets -- -D warnings` passes"
+  ],
+  "scope": {
+    "read": [".claude/rules/rust.md", "crates/aos-llm/src/lib.rs", "crates/aos-llm/src/error.rs"],
+    "write": ["crates/aos-llm/src/api_error.rs", "crates/aos-llm/src/retry.rs"]
+  },
+  "deps": ["T-0001"],
+  "complexity": 2,
+  "risk": "low",
+  "tier": "haiku",
+  "effort": "high",
+  "advisor": false,
+  "context_budget_tokens": 25000,
+  "kb_refs": ["adr-0003-own-anthropic-client"],
+  "verify": [
+    "cargo fmt --all --check",
+    "test \"$(cargo test -q -p aos-llm --lib -- --list 2>/dev/null | grep -cE '^(api_error|retry)::tests::(parses_error_body_type_and_message|unknown_error_type_passes_through|non_json_body_falls_back_to_status|headers_request_id_retry_after_should_retry|retry_after_ms_preferred_over_seconds|full_jitter_bounded_by_exponential_cap|server_retry_after_honored|retry_after_above_cap_stops|max_retries_respected|non_retryable_error_stops|seeded_rng_is_deterministic): test$')\" -eq 11",
+    "cargo test -p aos-llm --lib api_error::",
+    "cargo test -p aos-llm --lib retry::",
+    "cargo clippy -p aos-llm --all-targets -- -D warnings"
+  ],
+  "attempts": []
+}

@@ -1,0 +1,38 @@
+{
+  "id": "T-0015",
+  "title": "Live fixture-recording example behind an explicit flag",
+  "status": "todo",
+  "milestone": "M1",
+  "kind": "fixtures",
+  "goal": "Write crates/aos-llm/examples/record_fixtures.rs: a tool for a human to refresh the hand-written fixtures from real API traffic. It does nothing unless BOTH the `--live` argument is given AND the env var `AOS_LLM_LIVE=1` is set; otherwise it prints `live recording disabled: pass --live and set AOS_LLM_LIVE=1` and exits 0 without touching the network or reading the key. When enabled it uses AnthropicProvider/MessagesClient with ApiKey::from_env() on claude-haiku-5-5 at low effort with small max_tokens, records (a) a plain text response, (b) a streamed text response as raw SSE bytes, (c) a streamed tool_use response, (d) a count_tokens response, and writes them to `--out <dir>` (default `target/fixture-recordings/`), never directly into tests/fixtures/. Recorded files contain bodies only: no request or response headers. A `redact(&str) -> String` function replaces any occurrence of the API key and of `request-id`/`msg_`/`toolu_` ids with stable placeholders; it has unit tests inside the example (`#[cfg(test)]`). The file's doc comment explains how to run it, its approximate cost (< $0.01), and that a human reviews and copies outputs into crates/aos-llm/tests/fixtures/.",
+  "why": "Tests never call the real API (I2), but hand-written fixtures can drift from the real wire format; a gated recorder lets the owner refresh them deliberately. Two independent switches prevent an accidental billed run (e.g. `cargo run --example` in CI or by an agent). Writing to target/ and requiring human review keeps keys and ids out of git (I1).",
+  "acceptance": [
+    "crates/aos-llm/examples/record_fixtures.rs exists and `cargo build -p aos-llm --examples` passes",
+    "Run without the flags and without ANTHROPIC_API_KEY, the example prints `live recording disabled` and exits 0",
+    "`cargo test -p aos-llm --example record_fixtures` passes with redact_removes_api_key and redact_replaces_ids",
+    "`cargo clippy -p aos-llm --all-targets -- -D warnings` passes"
+  ],
+  "scope": {
+    "read": [".claude/rules/rust.md", "CLAUDE.md", "crates/aos-llm/src/lib.rs", "crates/aos-llm/src/provider.rs", "crates/aos-llm/src/messages.rs", "crates/aos-llm/src/transport.rs", "crates/aos-llm/src/types/request.rs"],
+    "write": ["crates/aos-llm/examples/record_fixtures.rs"]
+  },
+  "deps": ["T-0014"],
+  "complexity": 2,
+  "risk": "medium",
+  "tier": "haiku",
+  "effort": "high",
+  "advisor": false,
+  "context_budget_tokens": 35000,
+  "kb_refs": ["invariants", "adr-0003-own-anthropic-client"],
+  "verify": [
+    "cargo fmt --all --check",
+    "test -f crates/aos-llm/examples/record_fixtures.rs",
+    "cargo build -p aos-llm --examples",
+    "env -u ANTHROPIC_API_KEY -u AOS_LLM_LIVE cargo run -q -p aos-llm --example record_fixtures | grep -q 'live recording disabled'",
+    "env -u ANTHROPIC_API_KEY -u AOS_LLM_LIVE cargo run -q -p aos-llm --example record_fixtures -- --live | grep -q 'live recording disabled'",
+    "test \"$(cargo test -q -p aos-llm --example record_fixtures -- --list 2>/dev/null | grep -cE '^tests::(redact_removes_api_key|redact_replaces_ids): test$')\" -eq 2",
+    "cargo test -p aos-llm --example record_fixtures",
+    "cargo clippy -p aos-llm --all-targets -- -D warnings"
+  ],
+  "attempts": []
+}

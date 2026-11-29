@@ -1,0 +1,17 @@
+[package]
+name = "aos-context"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "AOS context assembler: ContextPack under a hard token budget."
+
+[dependencies]
+aos-core = { workspace = true }
+aos-kb = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+
+[lints]
+workspace = true
