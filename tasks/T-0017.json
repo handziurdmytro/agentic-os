@@ -4,7 +4,7 @@
   "status": "todo",
   "milestone": "M1",
   "kind": "types",
-  "goal": "Two fixes found in review of T-0002. (1) src/types/cache.rs: add `#[serde(other)] Unknown` to `CacheTtl` and `pub fn is_sendable(&self) -> bool` (false for Unknown); same `is_sendable` on `CacheControl` (false when kind or ttl is Unknown). Unit tests: cache_ttl_unknown_deserializes (`{\"type\":\"ephemeral\",\"ttl\":\"24h\"}` -> ttl Some(Unknown)), cache_control_unknown_not_sendable. (2) src/types/content.rs `ContentBlock::deserialize`: when a known type (text, image, tool_use, tool_result) fails to deserialize into its typed struct, return `ContentBlock::Unknown(RawBlock(original value))` and emit `tracing::warn!` with the block type and the serde error message only (never the block content), instead of failing the whole message. Unit tests: malformed_text_block_falls_back_to_raw (`{\"type\":\"text\"}` without `text` -> Unknown, serializes back equal as Value), malformed_tool_use_falls_back_to_raw (`input` missing), and a response-level test that a MessageResponse containing one malformed block and one valid text block deserializes with both blocks present.",
+  "goal": "Two fixes found in review of T-0002. (1) src/types/cache.rs: add `#[serde(other)] Unknown` to `CacheTtl` and `pub fn is_sendable(&self) -> bool` (false for Unknown); same `is_sendable` on `CacheControl` (false when kind or ttl is Unknown). Unit tests: cache_ttl_unknown_deserializes (`{\"type\":\"ephemeral\",\"ttl\":\"24h\"}` -> ttl Some(Unknown)), cache_control_unknown_not_sendable. (2) src/types/content.rs `ContentBlock::deserialize`: when a known type (text, image, tool_use, tool_result) fails to deserialize into its typed struct, return `ContentBlock::Unknown(RawBlock(original value))` and emit `tracing::warn!` with the block type and the serde error message only (never the block content), instead of failing the whole message. Unit tests: malformed_text_block_falls_back_to_raw (`{\"type\":\"text\"}` without `text` -> Unknown, serializes back equal as Value), malformed_tool_use_falls_back_to_raw (`input` missing), and a response-level test that a MessageResponse containing one malformed block and one valid text block deserializes with both blocks present. (3) src/sse.rs crate-level doc: the no-reconnect reference must be kb/decisions/ADR-0008, not ADR-0003.",
   "why": "Hard rule: unknown API fields and enum variants must deserialize (invariant I3, forward-compatible-serde). A new TTL value inside an echoed cache_control would otherwise fail the block, and one malformed known block fails the whole response (kb gotcha api-known-block-malformed-fails-message). Falling back to the raw block keeps it round-tripping verbatim. Outgoing requests must still never contain Unknown values, hence is_sendable for T-0009's validate().",
   "acceptance": [
     "`cargo test -p aos-llm --lib types::` passes including cache_ttl_unknown_deserializes, cache_control_unknown_not_sendable, malformed_text_block_falls_back_to_raw, malformed_tool_use_falls_back_to_raw, malformed_block_does_not_fail_response",
@@ -12,19 +12,36 @@
     "`scripts/check.sh` passes"
   ],
   "scope": {
-    "read": [".claude/rules/rust.md", "kb/patterns/forward-compatible-serde.md", "kb/gotchas/api-known-block-malformed-fails-message.md", "crates/aos-llm/src/types/**"],
-    "write": ["crates/aos-llm/src/types/cache.rs", "crates/aos-llm/src/types/content.rs", "crates/aos-llm/src/types/response.rs"]
+    "read": [
+      ".claude/rules/rust.md",
+      "kb/patterns/forward-compatible-serde.md",
+      "kb/gotchas/api-known-block-malformed-fails-message.md",
+      "crates/aos-llm/src/types/**"
+    ],
+    "write": [
+      "crates/aos-llm/src/types/cache.rs",
+      "crates/aos-llm/src/types/content.rs",
+      "crates/aos-llm/src/types/response.rs",
+      "crates/aos-llm/src/sse.rs"
+    ]
   },
-  "deps": ["T-0002"],
+  "deps": [
+    "T-0002"
+  ],
   "complexity": 2,
   "risk": "low",
   "tier": "haiku",
   "effort": "high",
   "advisor": false,
   "context_budget_tokens": 30000,
-  "kb_refs": ["forward-compatible-serde", "api-known-block-malformed-fails-message", "invariants"],
+  "kb_refs": [
+    "forward-compatible-serde",
+    "api-known-block-malformed-fails-message",
+    "invariants"
+  ],
   "verify": [
     "cargo fmt --all --check",
+    "grep -q 'ADR-0008' crates/aos-llm/src/sse.rs && ! grep -q 'ADR-0003' crates/aos-llm/src/sse.rs",
     "test \"$(cargo test -q -p aos-llm --lib types:: -- --list 2>/dev/null | grep -cE '(cache_ttl_unknown_deserializes|cache_control_unknown_not_sendable|malformed_text_block_falls_back_to_raw|malformed_tool_use_falls_back_to_raw|malformed_block_does_not_fail_response): test$')\" -eq 5",
     "cargo test -p aos-llm --lib types::",
     "cargo clippy -p aos-llm --all-targets -- -D warnings",
