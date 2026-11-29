@@ -1,1 +1,283 @@
-//! HTTP transport over reqwest.
+//! HTTP transport over reqwest: the only place the API key exists (kb/invariants I1).
+
+use std::sync::Mutex;
+use std::time::Duration;
+
+use bytes::Bytes;
+use futures_util::{Stream, StreamExt};
+use reqwest::Method;
+use reqwest::header::{CONTENT_TYPE, HeaderName, HeaderValue};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+
+use crate::api_error::{ResponseMeta, api_error};
+use crate::retry::RetryPolicy;
+use crate::{Error, Result};
+
+/// The API version header value; on this version sampling parameters are rejected.
+pub const ANTHROPIC_VERSION: &str = "2026-10-21";
+/// The only environment variable the key is read from.
+pub const API_KEY_ENV: &str = "ANTHROPIC_API_KEY";
+
+/// The Anthropic API key. Invariant: non-empty; never serialized, cloned, displayed or
+/// debug-printed (`Debug` is `ApiKey(<redacted>)`); built only from [`API_KEY_ENV`].
+pub struct ApiKey(String);
+
+impl ApiKey {
+    /// Reads `ANTHROPIC_API_KEY` from the process environment.
+    pub fn from_env() -> Result<ApiKey> {
+        ApiKey::from_lookup(|name| std::env::var(name).ok())
+    }
+
+    /// Calls `f` with exactly [`API_KEY_ENV`]; an empty or missing value is
+    /// [`Error::MissingApiKey`].
+    pub fn from_lookup(f: impl FnOnce(&str) -> Option<String>) -> Result<ApiKey> {
+        match f(API_KEY_ENV) {
+            Some(v) if !v.trim().is_empty() => Ok(ApiKey(v)),
+            _ => Err(Error::MissingApiKey),
+        }
+    }
+}
+
+impl std::fmt::Debug for ApiKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ApiKey(<redacted>)")
+    }
+}
+
+/// Connection settings. Invariant: holds no secret, so `Debug` is safe.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientConfig {
+    /// Scheme and host (and optional port); the key is sent only here.
+    pub base_url: String,
+    /// Whole-request timeout.
+    pub timeout: Duration,
+    pub retry: RetryPolicy,
+}
+
+impl Default for ClientConfig {
+    fn default() -> Self {
+        Self {
+            base_url: "https://api.anthropic.com".to_owned(),
+            timeout: Duration::from_secs(600),
+            retry: RetryPolicy::default(),
+        }
+    }
+}
+
+/// HTTP client for the Anthropic API. Invariant: the key lives only in a sensitive
+/// `HeaderValue` attached per request to `base_url`; it is absent from `Debug` and tracing.
+pub struct HttpClient {
+    client: reqwest::Client,
+    base_url: String,
+    key: HeaderValue,
+    retry: RetryPolicy,
+    rng: Mutex<fastrand::Rng>,
+}
+
+impl std::fmt::Debug for HttpClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HttpClient")
+            .field("base_url", &self.base_url)
+            .field("retry", &self.retry)
+            .finish_non_exhaustive()
+    }
+}
+
+impl HttpClient {
+    pub fn new(config: ClientConfig, key: ApiKey) -> Result<Self> {
+        let mut value = HeaderValue::from_str(&key.0)
+            .map_err(|_| Error::InvalidRequest("API key is not a valid header value".into()))?;
+        value.set_sensitive(true);
+        let client = reqwest::Client::builder()
+            .timeout(config.timeout)
+            .build()
+            .map_err(Error::Transport)?;
+        Ok(Self {
+            client,
+            base_url: config.base_url.trim_end_matches('/').to_owned(),
+            key: value,
+            retry: config.retry,
+            rng: Mutex::new(fastrand::Rng::new()),
+        })
+    }
+
+    pub async fn post_json<B: Serialize, T: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: &B,
+        betas: &[&str],
+    ) -> Result<T> {
+        let resp = self
+            .send(Method::POST, path, Some(encode(body)?), betas)
+            .await?;
+        decode_response(resp).await
+    }
+
+    pub async fn get_json<T: DeserializeOwned>(&self, path: &str, betas: &[&str]) -> Result<T> {
+        let resp = self.send(Method::GET, path, None, betas).await?;
+        decode_response(resp).await
+    }
+
+    /// Retries happen only until the status is received; body errors surface in the stream.
+    pub async fn post_stream<B: Serialize>(
+        &self,
+        path: &str,
+        body: &B,
+        betas: &[&str],
+    ) -> Result<impl Stream<Item = Result<Bytes>> + use<B>> {
+        let resp = self
+            .send(Method::POST, path, Some(encode(body)?), betas)
+            .await?;
+        Ok(resp.bytes_stream().map(|r| r.map_err(Error::Transport)))
+    }
+
+    pub async fn get_stream(
+        &self,
+        path: &str,
+        betas: &[&str],
+    ) -> Result<impl Stream<Item = Result<Bytes>> + use<>> {
+        let resp = self.send(Method::GET, path, None, betas).await?;
+        Ok(resp.bytes_stream().map(|r| r.map_err(Error::Transport)))
+    }
+
+    /// Sends with retries; returns only a 2xx response.
+    async fn send(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Vec<u8>>,
+        betas: &[&str],
+    ) -> Result<reqwest::Response> {
+        let url = format!("{}{}", self.base_url, path);
+        let beta = beta_header(betas);
+        let mut attempt: u32 = 0;
+        loop {
+            let mut req = self
+                .client
+                .request(method.clone(), &url)
+                .header(HeaderName::from_static("x-api-key"), self.key.clone())
+                .header("anthropic-version", ANTHROPIC_VERSION);
+            if let Some(b) = &beta {
+                req = req.header("anthropic-beta", b.as_str());
+            }
+            if let Some(b) = &body {
+                req = req.header(CONTENT_TYPE, "application/json").body(b.clone());
+            }
+            let err = match req.send().await {
+                Ok(resp) if resp.status().is_success() => {
+                    tracing::debug!(%method, path, status = resp.status().as_u16(), attempt, "response");
+                    return Ok(resp);
+                }
+                Ok(resp) => {
+                    let status = resp.status().as_u16();
+                    let meta = ResponseMeta::from_headers(resp.headers());
+                    let request_id = meta.request_id.clone();
+                    tracing::debug!(%method, path, status, attempt, request_id = ?request_id, "error response");
+                    match resp.bytes().await {
+                        Ok(bytes) => api_error(Some(status), &bytes, meta),
+                        Err(e) => Error::Transport(e.without_url()),
+                    }
+                }
+                Err(e) => {
+                    tracing::debug!(%method, path, attempt, "transport failure");
+                    Error::Transport(e.without_url())
+                }
+            };
+            let delay = {
+                let mut rng = self
+                    .rng
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                self.retry.next_delay(attempt, &err, &mut rng)
+            };
+            match delay {
+                Some(d) => {
+                    tokio::time::sleep(d).await;
+                    attempt += 1;
+                }
+                None => return Err(err),
+            }
+        }
+    }
+}
+
+fn encode<B: Serialize>(body: &B) -> Result<Vec<u8>> {
+    serde_json::to_vec(body)
+        .map_err(|_| Error::InvalidRequest("request body is not serializable".into()))
+}
+
+async fn decode_response<T: DeserializeOwned>(resp: reqwest::Response) -> Result<T> {
+    let bytes = resp.bytes().await.map_err(Error::Transport)?;
+    serde_json::from_slice(&bytes).map_err(|e| Error::decode("response body", &e))
+}
+
+/// Sorted, deduplicated, comma-joined; None when empty.
+fn beta_header(betas: &[&str]) -> Option<String> {
+    let mut v: Vec<&str> = betas.iter().copied().filter(|b| !b.is_empty()).collect();
+    v.sort_unstable();
+    v.dedup();
+    (!v.is_empty()).then(|| v.join(","))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn api_key_debug_is_redacted() {
+        let key = ApiKey::from_lookup(|_| Some("sk-ant-SECRET".into())).unwrap();
+        assert_eq!(format!("{key:?}"), "ApiKey(<redacted>)");
+        assert_eq!(format!("{key:#?}"), "ApiKey(<redacted>)");
+    }
+
+    #[test]
+    fn api_key_only_from_anthropic_api_key() {
+        let mut asked = Vec::new();
+        let key = ApiKey::from_lookup(|name| {
+            asked.push(name.to_owned());
+            (name == "ANTHROPIC_API_KEY").then(|| "k".to_owned())
+        });
+        assert!(key.is_ok());
+        assert_eq!(asked, vec!["ANTHROPIC_API_KEY".to_owned()]);
+        assert_eq!(API_KEY_ENV, "ANTHROPIC_API_KEY");
+    }
+
+    #[test]
+    fn empty_or_missing_key_is_error() {
+        assert!(matches!(
+            ApiKey::from_lookup(|_| None),
+            Err(Error::MissingApiKey)
+        ));
+        assert!(matches!(
+            ApiKey::from_lookup(|_| Some(String::new())),
+            Err(Error::MissingApiKey)
+        ));
+    }
+
+    #[test]
+    fn client_debug_has_no_key() {
+        let key = ApiKey::from_lookup(|_| Some("sk-ant-SECRET".into())).unwrap();
+        let client = HttpClient::new(ClientConfig::default(), key).unwrap();
+        let s = format!("{client:?} {:?}", ClientConfig::default());
+        assert!(!s.contains("SECRET"), "{s}");
+    }
+
+    #[test]
+    fn client_config_serde_round_trip() {
+        let cfg = ClientConfig {
+            base_url: "http://127.0.0.1:1".into(),
+            timeout: Duration::from_millis(1500),
+            retry: RetryPolicy::default(),
+        };
+        let json = serde_json::to_string(&cfg).unwrap();
+        let back: ClientConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, cfg);
+    }
+
+    #[test]
+    fn beta_header_normalizes() {
+        assert_eq!(beta_header(&[]), None);
+        assert_eq!(beta_header(&["b", "a", "b"]).as_deref(), Some("a,b"));
+    }
+}

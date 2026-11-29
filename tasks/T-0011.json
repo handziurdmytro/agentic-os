@@ -1,7 +1,7 @@
 {
   "id": "T-0011",
   "title": "HTTP transport: API key, headers, retries, typed errors",
-  "status": "todo",
+  "status": "done",
   "milestone": "M1",
   "kind": "client",
   "goal": "Implement src/transport.rs. `pub const ANTHROPIC_VERSION: &str = \"2026-10-21\";` `pub const API_KEY_ENV: &str = \"ANTHROPIC_API_KEY\";` `ApiKey` (no Serialize/Deserialize, no Clone into logs): constructed only by `ApiKey::from_env()` = `ApiKey::from_lookup(|name| std::env::var(name).ok())` and `pub fn from_lookup(f: impl FnOnce(&str) -> Option<String>) -> Result<ApiKey>`, which always looks up exactly API_KEY_ENV (empty or missing -> Error::MissingApiKey); `Debug` prints `ApiKey(<redacted>)`. `ClientConfig { base_url: String /* default https://api.anthropic.com */, timeout: Duration /* 10 min */, retry: RetryPolicy }` (Debug-safe, has no key). `HttpClient::new(config, key) -> Result<Self>` (custom Debug omitting the key). Methods: `post_json<B: Serialize, T: DeserializeOwned>(&self, path, body, betas: &[&str]) -> Result<T>`, `get_json<T>(&self, path, betas) -> Result<T>`, `post_stream(&self, path, body, betas) -> Result<impl Stream<Item = Result<Bytes>>>`, `get_stream(&self, path, betas) -> Result<impl Stream<Item = Result<Bytes>>>`. Every request sends `x-api-key` (HeaderValue marked sensitive, never a reqwest default header), `anthropic-version: ANTHROPIC_VERSION`, `content-type: application/json` on POST, and, when `betas` is non-empty, one `anthropic-beta` header with the betas sorted, deduplicated and comma-joined. Non-2xx responses become `api_error::api_error(Some(status), body, ResponseMeta::from_headers(..))`; transport failures become Error::Transport. Retries: loop with `RetryPolicy::next_delay` and `tokio::time::sleep`, using one fastrand::Rng per client; streams are retried only until the response status is received, never after the body started. Never log headers or bodies; tracing events carry method, path, status, attempt and request-id only. tests/transport.rs uses wiremock (localhost only) with `RetryPolicy { base_delay: 1ms, .. }` and `retry-after: 0` so tests do not sleep.",
@@ -13,17 +13,33 @@
     "`cargo clippy -p aos-llm --all-targets -- -D warnings` passes"
   ],
   "scope": {
-    "read": [".claude/rules/rust.md", "CLAUDE.md", "crates/aos-llm/src/lib.rs", "crates/aos-llm/src/error.rs", "crates/aos-llm/src/api_error.rs", "crates/aos-llm/src/retry.rs"],
-    "write": ["crates/aos-llm/src/transport.rs", "crates/aos-llm/tests/transport.rs"]
+    "read": [
+      ".claude/rules/rust.md",
+      "CLAUDE.md",
+      "crates/aos-llm/src/lib.rs",
+      "crates/aos-llm/src/error.rs",
+      "crates/aos-llm/src/api_error.rs",
+      "crates/aos-llm/src/retry.rs"
+    ],
+    "write": [
+      "crates/aos-llm/src/transport.rs",
+      "crates/aos-llm/tests/transport.rs"
+    ]
   },
-  "deps": ["T-0005"],
+  "deps": [
+    "T-0005"
+  ],
   "complexity": 4,
   "risk": "high",
   "tier": "sonnet",
   "effort": "medium",
   "advisor": true,
   "context_budget_tokens": 50000,
-  "kb_refs": ["invariants", "adr-0003-own-anthropic-client", "api-sampling-and-prefill-removed"],
+  "kb_refs": [
+    "invariants",
+    "adr-0003-own-anthropic-client",
+    "api-sampling-and-prefill-removed"
+  ],
   "verify": [
     "cargo fmt --all --check",
     "test \"$(cargo test -q -p aos-llm --lib -- --list 2>/dev/null | grep -cE '^transport::tests::(api_key_debug_is_redacted|api_key_only_from_anthropic_api_key|empty_or_missing_key_is_error|client_debug_has_no_key): test$')\" -eq 4",
@@ -33,5 +49,26 @@
     "! grep -rn 'set_var' crates/aos-llm/",
     "cargo clippy -p aos-llm --all-targets -- -D warnings"
   ],
-  "attempts": []
+  "attempts": [
+    {
+      "n": 1,
+      "tier": "sonnet",
+      "effort": "medium",
+      "advisor": true,
+      "result": "fail",
+      "reason": "I5: ClientConfig lacks Serialize+Deserialize",
+      "date": "2026-11-29",
+      "report": "tasks/reports/T-0011.md"
+    },
+    {
+      "n": 2,
+      "tier": "opus",
+      "effort": "high",
+      "advisor": true,
+      "result": "pass",
+      "reason": "I5 fixed; 6 lib + 9 wiremock tests",
+      "date": "2026-11-29",
+      "report": "tasks/reports/T-0011.md"
+    }
+  ]
 }

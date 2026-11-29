@@ -4,11 +4,11 @@ type: architecture
 title: System invariants
 summary: What must always hold in AOS (secrets, tests offline, serde forward-compat, errors, deps, event log, model switching, scopes, money) and how each is checked.
 tags: [invariants, security, architecture]
-related: [overview, adr-0002-event-log-source-of-truth, adr-0003-own-anthropic-client, adr-0004-routing-ladder, adr-0009-provider-neutral-model-seam]
+related: [overview, aos-llm-transport, adr-0002-event-log-source-of-truth, adr-0003-own-anthropic-client, adr-0004-routing-ladder, adr-0009-provider-neutral-model-seam]
 sources: [CLAUDE.md, Cargo.toml, crates/aos-core/src/event.rs, crates/aos-core/src/budget.rs, .claude/hooks/scope-guard.sh, .claude/hooks/impl-stop.sh, scripts/check.sh]
 status: active
 confidence: verified
-last_verified: 2026-11-30@ff38860
+last_verified: 2026-11-30@35f8c15
 ---
 # System invariants
 
@@ -17,7 +17,7 @@ candidate for automation.
 
 | # | Invariant | Check |
 |---|---|---|
-| I1 | Each provider key is read only from its own env var (`ANTHROPIC_API_KEY` in aos-llm, others in their adapter, ADR-0009) and never appears in code, logs, tests, kb/, commits or sandboxes. | review; M1 adds a test that the client's Debug output redacts it |
+| I1 | Each provider key is read only from its own env var (`ANTHROPIC_API_KEY` in aos-llm, others in their adapter, ADR-0009) and never appears in code, logs, tests, kb/, commits or sandboxes. | review; tests `transport::tests::api_key_debug_is_redacted`, `client_debug_has_no_key`, `error_display_never_contains_key` (T-0011) |
 | I2 | Tests never call the real API: wiremock + recorded fixtures. Live calls only in `examples/` behind an explicit flag. | review; M1 fixtures card |
 | I3 | Unknown API fields and enum variants deserialize (`#[serde(other)]` or raw `Value`); `deny_unknown_fields` is forbidden on wire types. | unit tests per wire type; events: `crates/aos-core/src/event.rs::tests::unknown_event_kind_deserializes` |
 | I4 | No `unwrap`/`expect`/`panic!` outside tests and binaries; typed `thiserror` errors. | `clippy::{unwrap_used, expect_used, panic}` = deny in root `Cargo.toml` |
