@@ -1,7 +1,7 @@
 {
   "id": "T-0012",
   "title": "Messages endpoints: create, stream, count_tokens",
-  "status": "todo",
+  "status": "done",
   "milestone": "M1",
   "kind": "client",
   "goal": "Implement src/messages.rs. `MessagesClient { http: HttpClient }` with: `create(&self, req: &MessagesRequest) -> Result<MessageResponse>` (POST /v1/messages with `stream` forced off); `stream(&self, req) -> Result<impl Stream<Item = Result<StreamEvent>>>` (stream forced on; bytes -> sse::events -> StreamEvent::from_sse); `stream_to_message(&self, req) -> Result<MessageResponse>` (stream + stream::Accumulator; an `error` event mid-stream returns that Error::Api); `count_tokens(&self, req) -> Result<u64>` (POST /v1/messages/count_tokens with the request's JSON minus `max_tokens`, `stream` and `metadata`, response `{\"input_tokens\": n}`). Every method calls `req.validate()` first (an invalid request never reaches the network) and passes `req.required_betas()` to the transport. Serialization of the request body is deterministic (serde_json::to_vec of the typed request). tests/messages.rs uses wiremock with the fixtures from tests/fixtures/messages/ and tests/fixtures/sse/ (read-only) plus its own tests/fixtures/count_tokens/response.json.",
@@ -56,5 +56,16 @@
     "test -f crates/aos-llm/tests/fixtures/count_tokens/response.json",
     "cargo clippy -p aos-llm --all-targets -- -D warnings"
   ],
-  "attempts": []
+  "attempts": [
+    {
+      "n": 1,
+      "tier": "sonnet",
+      "effort": "medium",
+      "advisor": false,
+      "result": "pass",
+      "reason": "7 wiremock tests: create, stream_to_message, count_tokens",
+      "date": "2026-11-29",
+      "report": "tasks/reports/T-0012.md"
+    }
+  ]
 }
