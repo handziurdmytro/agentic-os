@@ -5,10 +5,10 @@ title: aos-llm wire types and tools
 summary: aos-llm Messages wire types (content blocks, usage, cache control) and tool definitions, tool_choice auto/none and tool-use helpers; forward-compat rules per type.
 tags: [module, llm, wire, tools]
 related: [aos-llm, api-forced-tool-choice-rejected, forward-compatible-serde, serde-error-text-quotes-values, api-known-block-malformed-fails-message, adr-0006-structured-output-over-forced-tools]
-sources: [crates/aos-llm/src/types/content.rs::ContentBlock, crates/aos-llm/src/types/response.rs::Usage, crates/aos-llm/src/types/cache.rs::CacheControl, crates/aos-llm/src/tools.rs::ToolDefinition, crates/aos-llm/src/tools.rs::ToolChoice, crates/aos-llm/src/tools.rs::parse_tool_input, crates/aos-llm/src/tools.rs::tool_result, tasks/T-0002.json, tasks/T-0006.json, tasks/T-0017.json]
+sources: [crates/aos-llm/src/types/content.rs::ContentBlock, crates/aos-llm/src/types/response.rs::Usage, crates/aos-llm/src/types/cache.rs::CacheControl, crates/aos-llm/src/tools.rs::ToolDefinition, crates/aos-llm/src/tools.rs::ToolChoice, crates/aos-llm/src/tools.rs::parse_tool_input, crates/aos-llm/src/tools.rs::tool_result, tasks/T-0002.json, tasks/T-0006.json, tasks/T-0017.json, tasks/T-0018.json]
 status: active
 confidence: verified
-last_verified: 2026-11-30@32a9661
+last_verified: 2026-11-30@45a0af9
 ---
 # aos-llm wire types and tools
 
@@ -46,8 +46,9 @@ Parent module: [aos-llm](aos-llm.md). Forward-compat rules for every type here: 
   variant breaks compilation there); `tools::tests::unknown_tool_choice_not_sendable`.
 - `parse_tool_input::<T>(&ContentBlock)` returns `Error::Decode { context: "tool input" }` when a
   tool_use input does not match `T`, and `Error::InvalidRequest` for any non-tool_use block. Test:
-  `tools::tests::parse_tool_input_mismatch_is_decode_error`. Its Decode Display quotes the input value
-  (`error.rs::Error::Decode` formats `{source}`): never log it, see `serde-error-text-quotes-values`.
+  `tools::tests::parse_tool_input_mismatch_is_decode_error`. The Decode error holds only category and
+  position (T-0018; built by `error.rs::Error::decode`), so its Display and Debug never show the input.
+  Test: `tools::tests::parse_tool_input_error_hides_input_value`. See `serde-error-text-quotes-values`.
 - `tool_result(id, content, is_error)` writes `is_error` only when true. Test:
   `tools::tests::tool_result_helper_sets_is_error`.
 - Open: no constructor for untyped schemas (`ToolDefinition::new(name, input_schema)`); callers with

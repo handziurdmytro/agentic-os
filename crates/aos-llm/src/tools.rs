@@ -88,14 +88,13 @@ impl ToolChoice {
 /// Deserializes the input of a `tool_use` block into `T`.
 ///
 /// Errors: `Error::InvalidRequest` when `block` is not a `ToolUse` block; `Error::Decode` when its
-/// input does not match `T`. The decode error's Display quotes the input value, so callers must
-/// not log it.
+/// input does not match `T`. The decode error holds only the category and position, never the
+/// input value.
 pub fn parse_tool_input<T: DeserializeOwned>(block: &ContentBlock) -> Result<T> {
     match block {
-        ContentBlock::ToolUse(t) => T::deserialize(&t.input).map_err(|source| Error::Decode {
-            context: "tool input",
-            source,
-        }),
+        ContentBlock::ToolUse(t) => {
+            T::deserialize(&t.input).map_err(|e| Error::decode("tool input", &e))
+        }
         _ => Err(Error::InvalidRequest(
             "parse_tool_input requires a tool_use block".into(),
         )),
@@ -268,6 +267,18 @@ mod tests {
         let text = ContentBlock::text("hello");
         let err = parse_tool_input::<Args>(&text).unwrap_err();
         assert!(matches!(err, Error::InvalidRequest(_)), "got {err:?}");
+    }
+
+    #[test]
+    fn parse_tool_input_error_hides_input_value() {
+        let block = tool_use(json!({"city": "Kyiv", "days": "SECRET"}));
+        let err = parse_tool_input::<Args>(&block).unwrap_err();
+        assert!(matches!(err, Error::Decode { .. }), "got {err:?}");
+        assert!(!err.to_string().contains("SECRET"), "Display leaked: {err}");
+        assert!(
+            !format!("{err:?}").contains("SECRET"),
+            "Debug leaked: {err:?}"
+        );
     }
 
     #[test]

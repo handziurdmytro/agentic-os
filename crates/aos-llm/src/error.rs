@@ -16,11 +16,14 @@ pub enum Error {
     Api(ApiError),
     #[error("transport error: {0}")]
     Transport(#[source] reqwest::Error),
-    #[error("failed to decode {context}: {source}")]
+    /// Deserialization failure. Invariant: carries no input value; only the serde category and
+    /// the position of the failure. Built by [`Error::decode`].
+    #[error("failed to decode {context}: {category} at line {line} column {column}")]
     Decode {
         context: &'static str,
-        #[source]
-        source: serde_json::Error,
+        category: DecodeCategory,
+        line: usize,
+        column: usize,
     },
     /// Malformed or incomplete SSE/JSONL.
     #[error("stream error: {0}")]
@@ -43,6 +46,54 @@ impl Error {
             Error::Api(e) => e.is_retryable(),
             Error::Transport(e) => e.is_timeout() || e.is_connect(),
             _ => false,
+        }
+    }
+
+    /// Builds a [`Error::Decode`] that keeps only the category and position of `err`; its message
+    /// is dropped because serde_json quotes the offending value in it.
+    pub fn decode(context: &'static str, err: &serde_json::Error) -> Self {
+        Error::Decode {
+            context,
+            category: err.classify().into(),
+            line: err.line(),
+            column: err.column(),
+        }
+    }
+}
+
+/// The kind of a deserialization failure. Invariant: mirrors `serde_json::error::Category`
+/// one-to-one; `Display` is the lowercase name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[non_exhaustive]
+pub enum DecodeCategory {
+    /// Malformed JSON.
+    Syntax,
+    /// Well-formed JSON that does not match the target type.
+    Data,
+    /// Input ended too early.
+    Eof,
+    /// The reader failed.
+    Io,
+}
+
+impl std::fmt::Display for DecodeCategory {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Syntax => "syntax",
+            Self::Data => "data",
+            Self::Eof => "eof",
+            Self::Io => "io",
+        })
+    }
+}
+
+impl From<serde_json::error::Category> for DecodeCategory {
+    fn from(c: serde_json::error::Category) -> Self {
+        match c {
+            serde_json::error::Category::Syntax => Self::Syntax,
+            serde_json::error::Category::Data => Self::Data,
+            serde_json::error::Category::Eof => Self::Eof,
+            serde_json::error::Category::Io => Self::Io,
         }
     }
 }
@@ -173,6 +224,80 @@ mod tests {
     fn should_retry_overrides_status() {
         assert!(!api(Some(529), "overloaded_error", Some(false)).is_retryable());
         assert!(api(Some(400), "invalid_request_error", Some(true)).is_retryable());
+    }
+
+    #[derive(Debug, serde::Deserialize)]
+    #[allow(dead_code)]
+    struct Narrow {
+        x: u32,
+    }
+
+    #[test]
+    fn decode_display_has_no_value() {
+        let serde_err = serde_json::from_str::<Narrow>(r#"{"x":"SECRET"}"#).unwrap_err();
+        assert!(serde_err.to_string().contains("SECRET"));
+        let e = Error::decode("tool input", &serde_err);
+        assert!(!e.to_string().contains("SECRET"), "Display leaked: {e}");
+        assert!(!format!("{e:?}").contains("SECRET"), "Debug leaked: {e:?}");
+    }
+
+    #[test]
+    fn decode_keeps_position() {
+        let serde_err = serde_json::from_str::<Narrow>("{\n\"x\":\"SECRET\"}").unwrap_err();
+        let e = Error::decode("tool input", &serde_err);
+        let Error::Decode {
+            context,
+            category,
+            line,
+            column,
+        } = &e
+        else {
+            panic!("not a Decode error: {e:?}")
+        };
+        assert_eq!(*context, "tool input");
+        assert_eq!(*category, DecodeCategory::Data);
+        assert_eq!(*line, serde_err.line());
+        assert_eq!(*column, serde_err.column());
+        assert_eq!(*line, 2);
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "failed to decode tool input: data at line {} column {}",
+                serde_err.line(),
+                serde_err.column()
+            )
+        );
+    }
+
+    #[test]
+    fn decode_category_maps() {
+        struct FailRead;
+        impl std::io::Read for FailRead {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("broken pipe"))
+            }
+        }
+
+        let cat = |err: serde_json::Error| match Error::decode("t", &err) {
+            Error::Decode { category, .. } => category,
+            other => panic!("not a Decode error: {other:?}"),
+        };
+        assert_eq!(
+            cat(serde_json::from_str::<Narrow>("{x}").unwrap_err()),
+            DecodeCategory::Syntax
+        );
+        assert_eq!(
+            cat(serde_json::from_str::<Narrow>(r#"{"x":"SECRET"}"#).unwrap_err()),
+            DecodeCategory::Data
+        );
+        assert_eq!(
+            cat(serde_json::from_str::<Narrow>("").unwrap_err()),
+            DecodeCategory::Eof
+        );
+        assert_eq!(
+            cat(serde_json::from_reader::<_, Narrow>(FailRead).unwrap_err()),
+            DecodeCategory::Io
+        );
     }
 
     #[test]

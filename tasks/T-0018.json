@@ -1,7 +1,7 @@
 {
   "id": "T-0018",
   "title": "Value-free Error::Decode: never carry serde_json error text",
-  "status": "todo",
+  "status": "done",
   "milestone": "M1",
   "kind": "errors",
   "goal": "src/error.rs: replace `Decode { context, #[source] source: serde_json::Error }` with `Decode { context: &'static str, category: DecodeCategory, line: usize, column: usize }` and Display `failed to decode {context}: {category} at line {line} column {column}`. `#[non_exhaustive] pub enum DecodeCategory { Syntax, Data, Eof, Io }` with Display in lowercase, built `From<serde_json::error::Category>`. Add `impl Error { pub fn decode(context: &'static str, err: &serde_json::Error) -> Self }` taking only `err.classify()`, `err.line()`, `err.column()`; the serde error itself is dropped. src/tools.rs: `parse_tool_input` uses `Error::decode(\"tool input\", &e)`. Unit tests in error.rs: decode_display_has_no_value (deserialize `{\"x\":\"SECRET\"}` into a struct with `x: u32`; assert the serde error text contains SECRET and both `Display` and `Debug` of `Error::decode(..)` do not), decode_keeps_position (line and column copied), decode_category_maps (Syntax for `{`, Data for a type mismatch, Eof for an empty input).",
@@ -13,17 +13,30 @@
     "`scripts/check.sh` passes"
   ],
   "scope": {
-    "read": [".claude/rules/rust.md", "kb/gotchas/serde-error-text-quotes-values.md", "crates/aos-llm/src/error.rs", "crates/aos-llm/src/tools.rs"],
-    "write": ["crates/aos-llm/src/error.rs", "crates/aos-llm/src/tools.rs"]
+    "read": [
+      ".claude/rules/rust.md",
+      "kb/gotchas/serde-error-text-quotes-values.md",
+      "crates/aos-llm/src/error.rs",
+      "crates/aos-llm/src/tools.rs"
+    ],
+    "write": [
+      "crates/aos-llm/src/error.rs",
+      "crates/aos-llm/src/tools.rs"
+    ]
   },
-  "deps": ["T-0006"],
+  "deps": [
+    "T-0006"
+  ],
   "complexity": 2,
   "risk": "medium",
   "tier": "haiku",
   "effort": "high",
   "advisor": false,
   "context_budget_tokens": 25000,
-  "kb_refs": ["serde-error-text-quotes-values", "invariants"],
+  "kb_refs": [
+    "serde-error-text-quotes-values",
+    "invariants"
+  ],
   "verify": [
     "cargo fmt --all --check",
     "test \"$(cargo test -q -p aos-llm --lib error:: -- --list 2>/dev/null | grep -cE '(decode_display_has_no_value|decode_keeps_position|decode_category_maps): test$')\" -eq 3",
@@ -33,5 +46,16 @@
     "cargo clippy -p aos-llm --all-targets -- -D warnings",
     "scripts/check.sh"
   ],
-  "attempts": []
+  "attempts": [
+    {
+      "n": 1,
+      "tier": "haiku",
+      "effort": "high",
+      "advisor": false,
+      "result": "pass",
+      "reason": "Decode holds only category/position; leak tests pass",
+      "date": "2026-11-29",
+      "report": "tasks/reports/T-0018.md"
+    }
+  ]
 }

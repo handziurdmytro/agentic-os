@@ -5,10 +5,10 @@ title: aos-llm
 summary: Typed Anthropic Messages client: SSE, tools, cache control, effort, advisor, batch, count_tokens, retries, typed errors, cost accounting. Seam: ModelProvider.
 tags: [module, llm]
 related: [adr-0003-own-anthropic-client, adr-0006-structured-output-over-forced-tools, api-forced-tool-choice-rejected, api-thinking-config-per-model, aos-llm-wire]
-sources: [crates/aos-llm/src/lib.rs, crates/aos-llm/src/error.rs, crates/aos-llm/Cargo.toml, crates/aos-llm/src/types/content.rs::ContentBlock, crates/aos-llm/src/types/response.rs::Usage, crates/aos-llm/src/types/cache.rs::CacheControl, crates/aos-llm/src/types/cache.rs::CacheTtl, crates/aos-llm/src/sse.rs::SseParser, crates/aos-llm/src/sse.rs::events, crates/aos-llm/src/model.rs::Model, crates/aos-llm/src/config.rs::GenerationConfig, crates/aos-llm/src/schema.rs::json_schema_for, crates/aos-llm/src/tools.rs::ToolChoice, crates/aos-llm/src/api_error.rs::ResponseMeta, crates/aos-llm/src/api_error.rs::api_error, crates/aos-llm/src/retry.rs::RetryPolicy, tasks/T-0001.json, tasks/T-0002.json, tasks/T-0003.json, tasks/T-0004.json, tasks/T-0005.json, tasks/T-0006.json, tasks/T-0017.json]
+sources: [crates/aos-llm/src/lib.rs, crates/aos-llm/src/error.rs, crates/aos-llm/src/error.rs::DecodeCategory, crates/aos-llm/src/error.rs::Error::decode, crates/aos-llm/Cargo.toml, crates/aos-llm/src/types/content.rs::ContentBlock, crates/aos-llm/src/types/response.rs::Usage, crates/aos-llm/src/types/cache.rs::CacheControl, crates/aos-llm/src/types/cache.rs::CacheTtl, crates/aos-llm/src/sse.rs::SseParser, crates/aos-llm/src/sse.rs::events, crates/aos-llm/src/model.rs::Model, crates/aos-llm/src/config.rs::GenerationConfig, crates/aos-llm/src/schema.rs::json_schema_for, crates/aos-llm/src/tools.rs::ToolChoice, crates/aos-llm/src/api_error.rs::ResponseMeta, crates/aos-llm/src/api_error.rs::api_error, crates/aos-llm/src/retry.rs::RetryPolicy, tasks/T-0001.json, tasks/T-0002.json, tasks/T-0003.json, tasks/T-0004.json, tasks/T-0005.json, tasks/T-0006.json, tasks/T-0017.json, tasks/T-0018.json]
 status: active
 confidence: verified
-last_verified: 2026-11-30@32a9661
+last_verified: 2026-11-30@45a0af9
 ---
 # aos-llm
 
@@ -29,6 +29,13 @@ Seam: the model seam is `aos_model::ModelProvider` (ADR-0009, crates/aos-model/s
 - Display of `ApiError` prints kind, status, message and request_id only (no headers, no key) — inferred
   from `error.rs::ApiError` Display impl; no test yet.
 - Error enums do not derive Serialize/Deserialize (they carry sources); see invariant I5.
+- `Error::Decode { context, category, line, column }` (T-0018, verified) holds no serde error and no
+  value; build it only with `Error::decode(context, &serde_json::Error)`. Test:
+  `error::tests::decode_display_has_no_value`. `error::DecodeCategory` (`#[non_exhaustive]`, lowercase
+  Display) mirrors `serde_json::error::Category`; its `From` has no wildcard arm, so a new serde_json
+  category breaks compilation. Test: `error::tests::decode_category_maps`.
+- serde_json reports a lone `{` as `Eof`, not `Syntax` (inferred from serde_json's error code; the
+  test uses `{x}` for Syntax). Write Syntax fixtures with a bad token, not a truncated input.
 
 ## Wire types and tools (T-0002, T-0006, T-0017)
 - Moved to [aos-llm-wire](aos-llm-wire.md): content blocks, usage, cache control, tool definitions,
@@ -99,7 +106,7 @@ Seam: the model seam is `aos_model::ModelProvider` (ADR-0009, crates/aos-model/s
 M0: trait + placeholder MessageRequest/MessageResponse (raw JSON). T-0001 (done 2026-11-29): deps,
 module skeleton (19 empty `//!` files), error vocabulary. Placeholders still in lib.rs until T-0014.
 T-0002: wire types (see aos-llm-wire). T-0003 (2026-11-29): SSE parser and byte-stream adapter (see SSE section).
-T-0005 (2026-11-29): API error mapping and retry policy (see section above). T-0017 (2026-11-29): forward-compat fixes (see aos-llm-wire). T-0006 (2026-11-30, committed with its card): tool definitions and tool_choice auto/none (see aos-llm-wire). Transport (T-0011) not yet wired.
+T-0005 (2026-11-29): API error mapping and retry policy (see section above). T-0017 (2026-11-29): forward-compat fixes (see aos-llm-wire). T-0006 (2026-11-30, committed with its card): tool definitions and tool_choice auto/none (see aos-llm-wire). T-0018 (2026-11-30): Decode holds category and position only (see Error vocabulary). Transport (T-0011) not yet wired.
 
 ## Decisions (cheap to reverse)
 - 2026-11-29: crate-local `Error` is `#[non_exhaustive]` with an M0 `Unimplemented` variant; T-0014 removes it.
