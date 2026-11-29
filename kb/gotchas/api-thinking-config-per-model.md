@@ -5,10 +5,10 @@ title: Thinking config differs per model
 summary: Opus/Sonnet 5.5 reject thinking disabled (Sonnet 5.5 has between_tools); budget_tokens is 400 everywhere current; Haiku 5.5 allows disabled only at effort <= high.
 tags: [gotcha, api, thinking, effort, aos-llm]
 related: [aos-llm, adr-0003-own-anthropic-client]
-sources: [anthropic-api-reference-2026-11-03, docs/ARCHITECTURE.md]
+sources: [anthropic-api-reference-2026-11-03, docs/ARCHITECTURE.md, crates/aos-llm/src/config.rs::GenerationConfig::new, tasks/T-0004.json]
 status: active
 confidence: inferred
-last_verified: 2026-11-29@0000000
+last_verified: 2026-11-29@e330ad5
 ---
 **Symptom:** 400 on requests that set `thinking` the way older models accepted.
 
@@ -20,6 +20,6 @@ last_verified: 2026-11-29@0000000
 - claude-fable-5-2: thinking always on — omit `thinking` or send adaptive. Default high.
 - Effort lives in `output_config.effort`, not top level. Display defaults to "omitted".
 
-**Fix:** model the thinking config as a per-model typed enum in aos-llm; send effort explicitly.
+**Fix:** model the thinking config as a per-model typed enum in aos-llm (implemented T-0004: `GenerationConfig::new`); send effort explicitly.
 
-**Detect earlier:** serialization tests per model in the effort/thinking M1 card.
+**Detect earlier:** per-model rule tests in `config::tests` (opus_rejects_thinking_off, sonnet_off_*, haiku_off_*, fable_default_omits_thinking).

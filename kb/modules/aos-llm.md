@@ -5,10 +5,10 @@ title: aos-llm
 summary: Typed Anthropic Messages client: SSE, tools, cache control, effort, advisor, batch, count_tokens, retries, typed errors, cost accounting. Seam: ModelProvider.
 tags: [module, llm]
 related: [adr-0003-own-anthropic-client, adr-0006-structured-output-over-forced-tools, api-forced-tool-choice-rejected, api-thinking-config-per-model]
-sources: [crates/aos-llm/src/lib.rs, crates/aos-llm/src/error.rs, crates/aos-llm/Cargo.toml, crates/aos-llm/src/types/content.rs::ContentBlock, crates/aos-llm/src/types/response.rs::Usage, crates/aos-llm/src/types/cache.rs::CacheControl, crates/aos-llm/src/sse.rs::SseParser, crates/aos-llm/src/sse.rs::events, tasks/T-0001.json, tasks/T-0002.json, tasks/T-0003.json]
+sources: [crates/aos-llm/src/lib.rs, crates/aos-llm/src/error.rs, crates/aos-llm/Cargo.toml, crates/aos-llm/src/types/content.rs::ContentBlock, crates/aos-llm/src/types/response.rs::Usage, crates/aos-llm/src/types/cache.rs::CacheControl, crates/aos-llm/src/sse.rs::SseParser, crates/aos-llm/src/sse.rs::events, crates/aos-llm/src/model.rs::Model, crates/aos-llm/src/config.rs::GenerationConfig, crates/aos-llm/src/schema.rs::json_schema_for, tasks/T-0001.json, tasks/T-0002.json, tasks/T-0003.json, tasks/T-0004.json]
 status: active
 confidence: verified
-last_verified: 2026-11-29@70a5181
+last_verified: 2026-11-29@e330ad5
 ---
 # aos-llm
 
@@ -67,6 +67,21 @@ Seam: `ModelProvider` (send, count_tokens) — `crates/aos-llm/src/lib.rs`.
 - `sse::events(stream)` adapts `Stream<Item = Result<Bytes>>`; it ends after the first error item
   (source: `sse.rs::events`, `done` flag). Test: `sse::tests::byte_stream_adapter_yields_events`.
 - No auto-reconnect anywhere in the parser (ADR-0008); a dropped stream is the caller's error to handle.
+
+## Model, request config, schema (T-0004, verified by unit tests)
+- `model.rs::Model` is `#[non_exhaustive]`, serialized as the id string; ids outside the five known
+  ones become `Other(String)` unchanged. `from(Tier)` maps the ladder (Haiku/Sonnet/Opus/Fable).
+  `default_effort()`: Opus and Haiku medium, Sonnet, Fable and Mythos high, Other none. Tests: `model::tests::*`.
+- `config.rs::GenerationConfig` has private fields and is built only by `new(&Model, Effort, ThinkingMode)`.
+  Per-model rules are in the gotcha `api-thinking-config-per-model`. It is `#[serde(try_from)]`, so an
+  invalid combination cannot be read back either. The deserialize check is only the rule common to all
+  models (BetweenTools and Disabled need effort <= High). Test: `config::tests::deserialize_rejects_invalid_combo`.
+- Effort is always sent explicitly (`effort_always_serialized`). `budget_tokens`, `temperature`, `top_p`
+  and `top_k` do not exist in the types (see `api-sampling-and-prefill-removed`).
+- Request-side enums (`OutputFormat`, `ThinkingParam`, `ThinkingMode`, `ThinkingDisplay`) are
+  `#[non_exhaustive]` with no `Unknown` variant, by design (pattern `forward-compatible-serde`).
+- `schema.rs::json_schema_for<T>` strips `$schema` and closes objects; shared with tools (T-0006).
+  See gotcha `schema-closing-skips-literal-values`.
 
 ## Invariants
 - API key only from ANTHROPIC_API_KEY, never logged (I1) (check: M1 card)

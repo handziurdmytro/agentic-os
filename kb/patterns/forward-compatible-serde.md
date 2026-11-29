@@ -5,10 +5,10 @@ title: Forward-compatible serde for wire and log types
 summary: Wire and persisted types must survive unknown fields and enum variants - serde(other) Unknown variants, raw Value passthrough, never deny_unknown_fields.
 tags: [pattern, serde, api, aos-llm, compatibility]
 related: [invariants, adr-0003-own-anthropic-client, adr-0002-event-log-source-of-truth]
-sources: [crates/aos-core/src/event.rs::EventKind, crates/aos-llm/src/types/content.rs::ContentBlock, crates/aos-llm/src/types/cache.rs::CacheKind, .claude/rules/rust.md, tasks/T-0002.json]
+sources: [crates/aos-core/src/event.rs::EventKind, crates/aos-llm/src/types/content.rs::ContentBlock, crates/aos-llm/src/types/cache.rs::CacheKind, crates/aos-llm/src/config.rs::ThinkingParam, .claude/rules/rust.md, tasks/T-0002.json, tasks/T-0004.json]
 status: active
 confidence: verified
-last_verified: 2026-11-29@ce58cf7
+last_verified: 2026-11-29@e330ad5
 ---
 # Forward-compatible serde for wire and log types
 
@@ -28,6 +28,13 @@ Any type deserialized from the Anthropic API, MCP, or the event log (written by 
   for the rest. Typed variants do not fall back to raw on malformed fields; see gotcha
   `api-known-block-malformed-fails-message`.
 - Mark public enums `#[non_exhaustive]` so adding variants is not a breaking change.
+- Received vs send-only types (T-0004, `aos-llm` config):
+  - Received (we deserialize what the API sends): unit variant `#[serde(other)] Unknown`.
+  - Send-only (we only serialize our own intent, e.g. `ThinkingParam`, `ThinkingMode`, `OutputFormat`,
+    `ThinkingDisplay`): `#[non_exhaustive]` and NO `Unknown` variant. An Unknown variant would let an
+    unvalidated value pass `GenerationConfig::new`, which is the validation point.
+  - `GenerationConfig` is the exception among send-only types: it is `#[serde(try_from)]`, so a
+    deserialized value goes through the same checks as `new`. Test: `config::tests::deserialize_rejects_invalid_combo`.
 - Numbers from the API that may grow (token counts) are `u64`.
 
 ## Why
