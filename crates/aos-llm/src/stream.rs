@@ -580,6 +580,40 @@ mod tests {
     }
 
     #[test]
+    fn citations_delta_appends_to_block() {
+        let c1 = json!({"type":"char_location","cited_text":"a","document_index":0});
+        let c2 = json!({"type":"char_location","cited_text":"b","document_index":1});
+        let mut evs = vec![start(), block(json!({"type":"text","text":""}))];
+        evs.push(delta(
+            0,
+            Delta::Citations {
+                citation: c1.clone(),
+            },
+        ));
+        evs.push(delta(
+            0,
+            Delta::Citations {
+                citation: c2.clone(),
+            },
+        ));
+        evs.extend(stop(json!({})));
+        let m = run(evs).unwrap();
+        let ContentBlock::Text(t) = &m.content[0] else {
+            panic!("not text")
+        };
+        assert_eq!(t.text, "");
+        assert_eq!(t.citations, Some(vec![c1, c2]));
+
+        let d = Delta::from_value(json!({"type":"citations_delta"}));
+        assert_eq!(d, Delta::Unknown(json!({"type":"citations_delta"})));
+        let mut acc = Accumulator::new();
+        acc.push(start()).unwrap();
+        acc.push(block(json!({"type":"text","text":""}))).unwrap();
+        acc.push(delta(0, d)).unwrap();
+        assert_eq!(acc.ignored_deltas(), 1);
+    }
+
+    #[test]
     fn error_event_returns_api_error() {
         let sse = SseEvent {
             event: "error".into(),

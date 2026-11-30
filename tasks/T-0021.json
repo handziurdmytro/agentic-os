@@ -1,7 +1,7 @@
 {
   "id": "T-0021",
   "title": "Stream tests: citations_delta and an unterminated final event",
-  "status": "todo",
+  "status": "done",
   "milestone": "M1",
   "kind": "test",
   "goal": "Tests only, no production change. (1) In the `#[cfg(test)] mod tests` of crates/aos-llm/src/stream.rs add citations_delta_appends_to_block: a text block start, a `citations_delta` whose `citation` is a JSON object, a second `citations_delta`, then message stop; the finished message's text block has a `citations` array holding both citation objects in order, unchanged; also check `Delta::from_value` of `{\"type\":\"citations_delta\"}` without `citation` becomes `Delta::Unknown` and is counted by `ignored_deltas()`. Use the existing helpers (`start`, `block`, `delta`, `stop`, `run`). (2) In crates/aos-llm/tests/stream_fixtures.rs add unterminated_final_event_is_incomplete: take the text.sse transcript with its trailing newline(s) trimmed so the last `message_stop` event has no terminating blank line; for all three chunkings of `run_all`, the result is `Err(Error::Stream(_))` (the parser's `finish()` drops the unterminated event, so the accumulator never sees message_stop). Assert that the untrimmed transcript still succeeds, so the test proves the trim is what fails it.",
@@ -41,5 +41,16 @@
     "cargo test -p aos-llm --test stream_fixtures",
     "cargo clippy -p aos-llm --all-targets -- -D warnings"
   ],
-  "attempts": []
+  "attempts": [
+    {
+      "n": 1,
+      "tier": "haiku",
+      "effort": "high",
+      "advisor": false,
+      "result": "pass",
+      "reason": "citations_delta and unterminated-final-event tests",
+      "date": "2026-11-30",
+      "report": "tasks/reports/T-0021.md"
+    }
+  ]
 }

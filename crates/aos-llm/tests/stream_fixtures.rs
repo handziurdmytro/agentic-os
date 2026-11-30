@@ -83,6 +83,16 @@ fn error_transcript_is_overloaded() {
 }
 
 #[test]
+fn unterminated_final_event_is_incomplete() {
+    let trimmed = TEXT.trim_end_matches('\n');
+    assert!(trimmed.ends_with(r#"data: {"type":"message_stop"}"#));
+    expect_ok(TEXT, include_str!("fixtures/sse/text.expected.json"));
+    for r in run_all(trimmed) {
+        assert!(matches!(r, Err(Error::Stream(_))), "{r:?}");
+    }
+}
+
+#[test]
 fn unknown_events_transcript() {
     let (_, ignored) = expect_ok(
         UNKNOWN,
