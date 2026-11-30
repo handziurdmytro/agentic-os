@@ -1,7 +1,7 @@
 {
   "id": "T-0049",
   "title": "aos-cli: terminal approver (default deny) and event/spend rendering",
-  "status": "todo",
+  "status": "done",
   "milestone": "M2",
   "kind": "cli",
   "goal": "In crates/aos-cli/src/lib.rs keep `Target` and add `pub mod approve; pub mod render;`. New src/approve.rs: `TerminalApprover` implements `aos_harness::approval::Approver`. It holds a boxed `BufRead + Send` input and a `Write + Send` output behind a Mutex, plus `interactive: bool`. `TerminalApprover::new(input, output, interactive)`. `TerminalApprover::stdio()` uses stdin and stderr, with interactive = stdin.is_terminal() && stderr.is_terminal() (std::io::IsTerminal). `approve`: when not interactive, it returns false without reading or printing a prompt. When interactive, it writes `irreversible tool call: <tool>`, the input as pretty JSON truncated to 2000 chars, then `Allow? [y/N] `, and reads one line. Only `y` or `yes` (trimmed, case-insensitive) is true; EOF or a read error is false. Blocking reads run in `tokio::task::spawn_blocking` or are documented as acceptable for a single agent. There is no auto-approve option. New src/render.rs, pure fns: `format_usd(MicroUsd) -> String` with integer math only, `$D.DDDDDD` (e.g. 12_345 gives `$0.012345`). `render_event(ev: &Event, remaining: MicroUsd) -> Option<String>`: ModelResponded gives `turn N: in I out O cache r R w W, cost $X, remaining $Y` (`cost unpriced` when !cost_known). ToolStarted gives `  -> <name> <compact input truncated to 200 chars>`. ToolApproval gives `  approval: allowed|denied`. ToolFinished with is_error gives `  tool error: <first line, 200 chars>`. RunEnded gives `run ended: <reason>[: detail]`. Other kinds give None. `render_outcome(&RunOutcome, remaining) -> String` gives reason, turns, total spend, remaining and final text. Unit tests: `approve::tests::{non_interactive_denies_without_reading, yes_allows, other_answers_deny, eof_denies}`, `render::tests::{usd_formats_with_integer_math, model_turn_line_shows_spend_and_remaining, unpriced_turn_says_unpriced}`.",
@@ -48,5 +48,16 @@
     "cargo test -p aos-cli",
     "cargo clippy -p aos-cli --all-targets -- -D warnings"
   ],
-  "attempts": []
+  "attempts": [
+    {
+      "n": 1,
+      "tier": "haiku",
+      "effort": "high",
+      "advisor": false,
+      "result": "pass",
+      "reason": "all verify green; default-deny TerminalApprover, integer USD render",
+      "date": "2026-11-30",
+      "report": "tasks/reports/T-0049.md"
+    }
+  ]
 }

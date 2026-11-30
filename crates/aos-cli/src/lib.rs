@@ -8,6 +8,9 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod approve;
+pub mod render;
+
 /// Where the CLI sends requests. Invariant: `Remote` holds a base URL of a running aos-api.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case")]
