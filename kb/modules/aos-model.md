@@ -5,10 +5,10 @@ title: aos-model
 summary: Provider-neutral model seam (ADR-0009): ModelProvider trait, neutral chat types, capabilities, FakeProvider, and the per-run SpendLedger cap and rate limit (ADR-0011). No adapter code.
 tags: [module, model, seam, budget]
 related: [adr-0009-provider-neutral-model-seam, adr-0011-per-run-spend-ledger, adr-0007-boxfuture-trait-seams, trait-seam, api-thinking-blocks-model-bound, invariants, aos-core, aos-llm, aos-harness, aos-planner, aos-verify]
-sources: [crates/aos-model/src/lib.rs, crates/aos-model/src/provider.rs::ModelProvider, crates/aos-model/src/chat.rs::ChatRequest, crates/aos-model/src/capabilities.rs::ModelCapabilities, crates/aos-model/src/fake.rs::FakeProvider, crates/aos-model/tests/seam.rs, crates/aos-model/src/spend.rs::SpendLedger, crates/aos-model/src/spend.rs::SpendLimit, crates/aos-model/src/spend.rs::Reservation, crates/aos-model/src/spend.rs::tests, crates/aos-model/src/error.rs::Error, crates/aos-core/src/model.rs::ProviderId, tasks/T-0016.json, tasks/reports/T-0016.md, tasks/T-0029.json, tasks/reports/T-0029.md]
+sources: [crates/aos-model/src/lib.rs, crates/aos-model/src/provider.rs::ModelProvider, crates/aos-model/src/chat.rs::ChatRequest, crates/aos-model/src/capabilities.rs::ModelCapabilities, crates/aos-model/src/fake.rs::FakeProvider, crates/aos-model/tests/seam.rs, crates/aos-model/src/spend.rs::SpendLedger, crates/aos-model/src/spend.rs::SpendLimit, crates/aos-model/src/spend.rs::Reservation, crates/aos-model/src/spend.rs::tests, crates/aos-model/src/error.rs::Error, crates/aos-core/src/model.rs::ProviderId, tasks/T-0016.json, tasks/reports/T-0016.md, tasks/T-0029.json, tasks/reports/T-0029.md, crates/aos-model/src/fake.rs::tests, tasks/T-0026.json, tasks/reports/T-0026.md]
 status: active
 confidence: verified
-last_verified: 2026-11-30@b12663d
+last_verified: 2026-11-30@7005f9a
 ---
 # aos-model
 
@@ -25,7 +25,9 @@ Responsibility: the provider-neutral model seam; adapters live in their own crat
 - Unknown part types deserialize and round-trip unchanged. test: crates/aos-model/tests/seam.rs::unknown_part_round_trips
 - The trait is dyn-compatible. test: crates/aos-model/tests/seam.rs::provider_is_dyn_compatible
 - Tool names are unique and cache hint indexes are in range. test: src/chat.rs::tests::rejects_duplicate_tools_and_bad_cache_index
-- `count_tokens` is exact or `Unsupported`, never estimated; the fake returns `Unsupported` when `exact_token_count` is false. test: untested (no fake unit test yet)
+- `count_tokens` is exact or `Unsupported`, never estimated; the fake returns `Unsupported` when `exact_token_count` is false. Neither outcome records the request nor consumes a scripted result. test: crates/aos-model/src/fake.rs::tests::count_tokens_neither_records_nor_consumes
+- The fake obeys the same admission rules as an adapter: a wrong-provider, empty, unknown-model or unsupported-hint request is rejected, not recorded, and leaves the script intact. test: crates/aos-model/src/fake.rs::tests::rejected_request_not_recorded_and_script_kept
+- The fake replays its script FIFO; an empty script returns `Error::Provider { retryable: false }` ("fake script exhausted"). test: fake.rs::tests::script_replays_in_order_then_exhausted. Verified by reading `send`: a request that passes admission is recorded before the script is popped, so it also counts in `requests()` when the script is exhausted. No test pins that count.
 - `ProviderId` and a non-empty `ModelRef.model` are checked on deserialization too. test: crates/aos-core/src/model.rs tests
 
 ## Spend ledger (T-0029, ADR-0011)
@@ -46,6 +48,7 @@ Responsibility: one shared per-run cap and request rate limit that every adapter
 - 2026-11-30: the ledger keeps one `charged` counter (settled plus outstanding); settle computes `charged - reserved + actual` saturating.
 - 2026-11-30: the budget check runs before the rate check, so a budget refusal never consumes a rate slot.
 - 2026-11-30: `retry_after_ms` is at least 1; a reservation exactly 60 s old is no longer counted.
+- 2026-11-30: the fake keeps recording a request that reaches an exhausted script (current behaviour, unpinned by tests); changing it is an open decision for the owner.
 
 ## Status
-T-0016 (2026-11-29): seam trait, chat types, capabilities, `FakeProvider` and five seam tests are real. T-0014 (2026-11-30, working tree) added the first adapter in aos-llm; this crate still has no adapter code. T-0029 (2026-11-30, review): SpendLedger, SpendLimit, Reservation and SpendError with nine `spend::tests`; `cargo test -p aos-model` passes. Mapping ladder rungs to `ModelRef` is M2 (ADR-0009).
+T-0016 (2026-11-29): seam trait, chat types, capabilities, `FakeProvider` and five seam tests are real. T-0014 (2026-11-30, working tree) added the first adapter in aos-llm; this crate still has no adapter code. T-0029 (2026-11-30, review): SpendLedger, SpendLimit, Reservation and SpendError with nine `spend::tests`; `cargo test -p aos-model` passes. T-0026 (2026-11-30, review): three `fake::tests` cover the FakeProvider contract; these run only with `--features fake`, which scripts/check.sh now runs as a separate step (see [feature-gated-tests-skipped-by-workspace](../gotchas/feature-gated-tests-skipped-by-workspace.md)). Mapping ladder rungs to `ModelRef` is M2 (ADR-0009).

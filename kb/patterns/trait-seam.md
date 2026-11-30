@@ -8,7 +8,7 @@ related: [adr-0001-modular-monolith, adr-0007-boxfuture-trait-seams, aos-core]
 sources: [crates/aos-core/src/future.rs, crates/aos-store/src/lib.rs::EventLog, crates/aos-model/src/provider.rs::ModelProvider, kb/decisions/ADR-0009-provider-neutral-model-seam.md]
 status: active
 confidence: verified
-last_verified: 2026-11-29@06c6a26
+last_verified: 2026-11-30@7005f9a
 ---
 # How to add or implement a trait seam
 
@@ -27,6 +27,9 @@ A component may move behind a network boundary later (ADR-0001), or tests above 
 - The doc comment of each method states its contract (atomicity, idempotency, ordering).
 - Provide an in-memory fake (in the crate behind a `fake` feature or in the consumer's tests) and
   test consumers against it; only the real implementation's own tests touch I/O.
+- Test the fake against the same admission rules as the real adapter (rejected calls are not
+  recorded and do not consume scripted results). Reference: crates/aos-model/src/fake.rs::tests.
+  A feature-gated fake needs its own check step ([feature-gated-tests-skipped-by-workspace](../gotchas/feature-gated-tests-skipped-by-workspace.md)).
 - Callers hold `Arc<dyn Trait>`; the kernel is the composition root that picks implementations.
 
 ## Why

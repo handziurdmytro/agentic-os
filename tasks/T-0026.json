@@ -1,7 +1,7 @@
 {
   "id": "T-0026",
   "title": "aos-model FakeProvider unit tests, run by the full gate",
-  "status": "todo",
+  "status": "done",
   "milestone": "M1",
   "kind": "test",
   "goal": "Add a `#[cfg(test)] mod tests` to crates/aos-model/src/fake.rs (the module only compiles with feature `fake`) with a std-only `block_on` (noop waker, as in tests/seam.rs; add no dependency) and three tests: rejected_request_not_recorded_and_script_kept (push one Ok response; a wrong-provider request, an invalid request with no messages, an unknown model and an unsupported hint on a bare-capability model each return their error; `requests()` is still empty; the next valid `send` returns the scripted response, proving nothing was consumed); count_tokens_neither_records_nor_consumes (with `exact_token_count` true it returns the configured count, with false `Error::Unsupported`; afterwards `requests()` is empty and a scripted response is still returned by `send`); script_replays_in_order_then_exhausted (push Ok(a), Err(Provider { retryable: true }), Ok(b); three sends return them in order and record three requests; a fourth returns `Error::Provider { retryable: false }`). Then add one line to scripts/check.sh after the workspace test step: `echo \"== cargo test aos-model fake\"; cargo test -p aos-model --features fake --locked --quiet`, because no workspace crate enables the `fake` feature, so `cargo test --workspace` never compiles these tests or the existing fake test in tests/seam.rs.",
@@ -46,5 +46,16 @@
     "cargo clippy -p aos-model --all-targets -- -D warnings",
     "scripts/check.sh"
   ],
-  "attempts": []
+  "attempts": [
+    {
+      "n": 1,
+      "tier": "haiku",
+      "effort": "high",
+      "advisor": false,
+      "result": "pass",
+      "reason": "3 FakeProvider contract tests; check.sh runs fake feature",
+      "date": "2026-11-30",
+      "report": "tasks/reports/T-0026.md"
+    }
+  ]
 }

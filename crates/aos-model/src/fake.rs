@@ -107,3 +107,172 @@ impl ModelProvider for FakeProvider {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chat::{ChatMessage, Cost, Part, Role, StopReason, Usage};
+    use aos_core::{Effort, ModelRef};
+    use std::future::Future;
+    use std::task::{Context, Poll, Waker};
+
+    fn block_on<F: Future>(fut: F) -> F::Output {
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut fut = std::pin::pin!(fut);
+        loop {
+            if let Poll::Ready(v) = fut.as_mut().poll(&mut cx) {
+                return v;
+            }
+        }
+    }
+
+    fn pid() -> ProviderId {
+        ProviderId::new("test").unwrap()
+    }
+
+    fn mref(m: &str) -> ModelRef {
+        ModelRef::new(pid(), m).unwrap()
+    }
+
+    fn caps(all: bool) -> ModelCapabilities {
+        ModelCapabilities {
+            context_window: 1000,
+            max_output: 100,
+            tool_use: all,
+            effort: all,
+            prompt_cache: all,
+            advisor: all,
+            structured_output: all,
+            exact_token_count: all,
+        }
+    }
+
+    /// Model "full" supports every hint and exact counting; model "bare" supports none.
+    fn scripted_fake() -> FakeProvider {
+        FakeProvider::new(pid(), 42)
+            .with_model("full", caps(true))
+            .with_model("bare", caps(false))
+    }
+
+    fn request(model: &str) -> ChatRequest {
+        ChatRequest {
+            model: mref(model),
+            system: vec![],
+            messages: vec![ChatMessage {
+                role: Role::User,
+                parts: vec![Part::Text { text: "hi".into() }],
+            }],
+            tools: vec![],
+            max_output_tokens: 16,
+            effort: None,
+            output_schema: None,
+            cache: vec![],
+            advisor: None,
+        }
+    }
+
+    fn response(model: &str, text: &str) -> ChatResponse {
+        ChatResponse {
+            model: mref(model),
+            parts: vec![Part::Text { text: text.into() }],
+            stop: StopReason::EndTurn,
+            usage: Usage::default(),
+            cost: Cost::Free,
+        }
+    }
+
+    #[test]
+    fn rejected_request_not_recorded_and_script_kept() {
+        let fake = scripted_fake();
+        let ok = response("full", "kept");
+        fake.push(Ok(ok.clone()));
+        let p: &dyn ModelProvider = &fake;
+
+        let mut wrong = request("full");
+        wrong.model = ModelRef::new(ProviderId::new("elsewhere").unwrap(), "full").unwrap();
+        assert!(matches!(
+            block_on(p.send(wrong)),
+            Err(Error::WrongProvider { .. })
+        ));
+
+        let mut empty = request("full");
+        empty.messages.clear();
+        assert!(matches!(
+            block_on(p.send(empty)),
+            Err(Error::InvalidRequest(_))
+        ));
+
+        assert!(matches!(
+            block_on(p.send(request("nope"))),
+            Err(Error::Unsupported {
+                feature: "model",
+                ..
+            })
+        ));
+
+        let mut hinted = request("bare");
+        hinted.effort = Some(Effort::Low);
+        assert!(matches!(
+            block_on(p.send(hinted)),
+            Err(Error::Unsupported {
+                feature: "effort",
+                ..
+            })
+        ));
+
+        assert!(fake.requests().is_empty());
+        assert_eq!(block_on(p.send(request("full"))).unwrap(), ok);
+        assert_eq!(fake.requests().len(), 1);
+    }
+
+    #[test]
+    fn count_tokens_neither_records_nor_consumes() {
+        let fake = scripted_fake();
+        let scripted = response("full", "after count");
+        fake.push(Ok(scripted.clone()));
+        let p: &dyn ModelProvider = &fake;
+
+        assert_eq!(block_on(p.count_tokens(request("full"))).unwrap(), 42);
+        assert!(matches!(
+            block_on(p.count_tokens(request("bare"))),
+            Err(Error::Unsupported {
+                feature: "count_tokens",
+                ..
+            })
+        ));
+        assert!(fake.requests().is_empty());
+        assert_eq!(block_on(p.send(request("full"))).unwrap(), scripted);
+    }
+
+    #[test]
+    fn script_replays_in_order_then_exhausted() {
+        let fake = scripted_fake();
+        let a = response("full", "a");
+        let b = response("full", "b");
+        fake.push(Ok(a.clone()));
+        fake.push(Err(Error::Provider {
+            retryable: true,
+            message: "transient".into(),
+        }));
+        fake.push(Ok(b.clone()));
+        let p: &dyn ModelProvider = &fake;
+
+        assert_eq!(block_on(p.send(request("full"))).unwrap(), a);
+        assert!(matches!(
+            block_on(p.send(request("full"))),
+            Err(Error::Provider {
+                retryable: true,
+                ..
+            })
+        ));
+        assert_eq!(block_on(p.send(request("full"))).unwrap(), b);
+        assert_eq!(fake.requests().len(), 3);
+        assert!(matches!(
+            block_on(p.send(request("full"))),
+            Err(Error::Provider {
+                retryable: false,
+                ..
+            })
+        ));
+    }
+}
