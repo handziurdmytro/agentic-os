@@ -1,6 +1,8 @@
 //! In-place local sandbox: runs commands as child processes inside a directory, with a
 //! cleared environment, output caps and a hard timeout that kills the whole process group.
+//! With `Confinement::Bubblewrap` every command is wrapped by `bwrap::bwrap_argv`.
 
+use crate::bwrap::{CHILD_PATH, bwrap_argv, probe};
 use crate::{Confinement, Error, ExecOutput, ExecRequest, Result, Sandbox, SandboxId, SandboxSpec};
 use aos_core::BoxFuture;
 use nix::sys::signal::{Signal, killpg};
@@ -18,21 +20,104 @@ use tokio::process::Command;
 const OUTPUT_CAP: usize = 64 * 1024;
 /// Time allowed to drain pipes after the process is gone.
 const DRAIN_GRACE: Duration = Duration::from_secs(2);
-const CHILD_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
+const DEFAULT_BWRAP: &str = "bwrap";
 
-/// Sandbox that runs commands in place in a registered directory, without filesystem
-/// confinement. Invariant: children see only the allowlisted environment (never parent secrets);
-/// `destroy` never deletes files.
-#[derive(Debug, Default)]
+/// Bubblewrap settings fixed at `create` for one sandbox.
+#[derive(Debug, Clone)]
+struct BwrapProfile {
+    program: PathBuf,
+    network: bool,
+    /// Canonical, absolute, UTF-8; none is `/`, the user's home or an ancestor of it.
+    extra_ro: Vec<PathBuf>,
+}
+
+/// A live sandbox. Invariant: `root` is canonical; `bwrap` is `Some` iff the spec asked for
+/// `Confinement::Bubblewrap` and the probe passed.
+#[derive(Debug, Clone)]
+struct Entry {
+    root: PathBuf,
+    bwrap: Option<BwrapProfile>,
+}
+
+/// Sandbox that runs commands in place in a registered directory. Invariant: children see only
+/// the allowlisted environment (never parent secrets); `destroy` never deletes files; a sandbox
+/// created with `Confinement::Bubblewrap` runs every command under bwrap and is never created
+/// unconfined (a failed probe is `Error::Unavailable`).
+#[derive(Debug)]
 pub struct LocalSandbox {
     next: AtomicU64,
-    roots: Mutex<HashMap<SandboxId, PathBuf>>,
+    roots: Mutex<HashMap<SandboxId, Entry>>,
+    bwrap_program: PathBuf,
+}
+
+impl Default for LocalSandbox {
+    fn default() -> Self {
+        Self {
+            next: AtomicU64::new(0),
+            roots: Mutex::new(HashMap::new()),
+            bwrap_program: PathBuf::from(DEFAULT_BWRAP),
+        }
+    }
 }
 
 impl LocalSandbox {
-    fn roots(&self) -> MutexGuard<'_, HashMap<SandboxId, PathBuf>> {
+    /// Sets the bubblewrap program used by later `create` calls (default `bwrap`, resolved via
+    /// the child PATH).
+    #[must_use]
+    pub fn with_bwrap_program(mut self, path: impl Into<PathBuf>) -> Self {
+        self.bwrap_program = path.into();
+        self
+    }
+
+    fn roots(&self) -> MutexGuard<'_, HashMap<SandboxId, Entry>> {
         self.roots.lock().unwrap_or_else(|e| e.into_inner())
     }
+}
+
+/// The user's home as seen by this process, canonical when possible.
+fn user_home() -> Option<PathBuf> {
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    if home.as_os_str().is_empty() {
+        return None;
+    }
+    Some(std::fs::canonicalize(&home).unwrap_or(home))
+}
+
+/// Rejects a bind source that is `/`, non-UTF-8, or the user's home or one of its ancestors.
+fn check_bind(path: &Path, home: Option<&Path>, what: &str) -> Result<()> {
+    let shown = path.display();
+    if path.to_str().is_none() {
+        return Err(Error::InvalidRequest(format!(
+            "{what} is not UTF-8: {shown}"
+        )));
+    }
+    if path == Path::new("/") || home.is_some_and(|h| h.starts_with(path)) {
+        return Err(Error::InvalidRequest(format!(
+            "{what} would expose / or the user's home: {shown}"
+        )));
+    }
+    Ok(())
+}
+
+/// Validates a bubblewrap request for `root` and returns the extra read-only paths, canonical.
+fn bwrap_paths(root: &Path, extra_ro_paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
+    let home = user_home();
+    check_bind(root, home.as_deref(), "sandbox root")?;
+    let mut out = Vec::with_capacity(extra_ro_paths.len());
+    for p in extra_ro_paths {
+        if !p.is_absolute() {
+            return Err(Error::InvalidRequest(format!(
+                "extra read-only path is not absolute: {}",
+                p.display()
+            )));
+        }
+        let c = std::fs::canonicalize(p).map_err(|e| {
+            Error::InvalidRequest(format!("extra read-only path {}: {e}", p.display()))
+        })?;
+        check_bind(&c, home.as_deref(), "extra read-only path")?;
+        out.push(c);
+    }
+    Ok(out)
 }
 
 #[derive(Default)]
@@ -89,12 +174,26 @@ fn resolve_cwd(root: &Path, cwd: &Path) -> Result<PathBuf> {
     }
 }
 
-async fn run(root: PathBuf, request: ExecRequest) -> Result<ExecOutput> {
-    let (program, args) = request
-        .argv
+async fn run(entry: Entry, request: ExecRequest) -> Result<ExecOutput> {
+    let root = entry.root;
+    if request.argv.is_empty() {
+        return Err(Error::InvalidRequest("argv is empty".to_owned()));
+    }
+    let cwd = resolve_cwd(&root, &request.cwd)?;
+    let argv = match &entry.bwrap {
+        Some(b) => bwrap_argv(
+            &b.program,
+            &root,
+            &cwd,
+            b.network,
+            &b.extra_ro,
+            &request.argv,
+        ),
+        None => request.argv,
+    };
+    let (program, args) = argv
         .split_first()
         .ok_or_else(|| Error::InvalidRequest("argv is empty".to_owned()))?;
-    let cwd = resolve_cwd(&root, &request.cwd)?;
 
     let mut cmd = Command::new(program);
     cmd.args(args)
@@ -163,9 +262,6 @@ impl Sandbox for LocalSandbox {
             if spec.base_rev.is_some() {
                 return Err(Error::Unsupported("git worktree sandboxes"));
             }
-            if matches!(spec.confinement, Confinement::Bubblewrap { .. }) {
-                return Err(Error::Unsupported("bubblewrap"));
-            }
             let root = std::fs::canonicalize(&spec.repo)
                 .map_err(|e| Error::InvalidRequest(format!("repo {}: {e}", spec.repo.display())))?;
             if !root.is_dir() {
@@ -174,11 +270,23 @@ impl Sandbox for LocalSandbox {
                     root.display()
                 )));
             }
+            let bwrap = match &spec.confinement {
+                Confinement::None => None,
+                Confinement::Bubblewrap { extra_ro_paths } => {
+                    let extra_ro = bwrap_paths(&root, extra_ro_paths)?;
+                    probe(&self.bwrap_program).await?;
+                    Some(BwrapProfile {
+                        program: self.bwrap_program.clone(),
+                        network: spec.network,
+                        extra_ro,
+                    })
+                }
+            };
             let id = SandboxId(format!(
                 "local-{}",
                 self.next.fetch_add(1, Ordering::Relaxed)
             ));
-            self.roots().insert(id.clone(), root);
+            self.roots().insert(id.clone(), Entry { root, bwrap });
             Ok(id)
         })
     }
@@ -189,12 +297,12 @@ impl Sandbox for LocalSandbox {
         request: ExecRequest,
     ) -> BoxFuture<'a, Result<ExecOutput>> {
         Box::pin(async move {
-            let root = self
+            let entry = self
                 .roots()
                 .get(id)
                 .cloned()
                 .ok_or_else(|| Error::NotFound(id.clone()))?;
-            run(root, request).await
+            run(entry, request).await
         })
     }
 

@@ -80,7 +80,7 @@ M0: trait + types. T-0040 (M2): ToolContext root, path confinement, ReadTracker,
 schema check. T-0043 (M2): ReadFile (ReadOnly), WriteFile and EditFile (Reversible) in `fs.rs`, 11
 tests in tests/fs.rs. T-0044 (M2): Search (`search`) and ListFiles (`list_files`) in `search.rs`
 (ReadOnly), 8 tests in tests/search.rs. T-0045 (M2): `Bash` (`bash`) in `bash.rs`, 5 tests in
-tests/bash.rs; not yet wired into a ToolSet (bubblewrap confinement is T-0047).
+tests/bash.rs; not yet wired into a ToolSet. Its confinement input is the bwrap sandbox of T-0047 (aos-sandbox module card).
 M6: MCP client (rmcp, stateless spec 2026-07-28).
 
 ## Decisions (cheap to reverse)

@@ -2,18 +2,19 @@
 id: aos-sandbox
 type: module
 title: aos-sandbox
-summary: Disposable per-attempt environments: LocalSandbox (in-place, timeout, output caps, env allowlist) now; bubblewrap T-0047; worktrees M3. Seam: Sandbox.
-tags: [module, sandbox]
-related: [invariants, negative-rg-check-matches-required-attribute, aos-tools]
-sources: [crates/aos-sandbox/src/lib.rs, crates/aos-sandbox/src/local.rs, crates/aos-sandbox/tests/local.rs, crates/aos-sandbox/Cargo.toml, crates/aos-tools/tests/bash.rs, T-0041, T-0045]
+summary: Disposable per-attempt environments: LocalSandbox (in-place, timeout, output caps, env allowlist) and bubblewrap confinement (T-0047, fails closed, never unconfined); worktrees M3. Seam: Sandbox.
+tags: [module, sandbox, security]
+related: [invariants, negative-rg-check-matches-required-attribute, aos-tools, adr-0014-irreversible-tool-approval-and-sandbox-policy, bwrap-merged-usr-loader-missing]
+sources: [crates/aos-sandbox/src/lib.rs, crates/aos-sandbox/src/local.rs, crates/aos-sandbox/src/bwrap.rs, crates/aos-sandbox/tests/local.rs, crates/aos-sandbox/tests/bwrap.rs, crates/aos-sandbox/Cargo.toml, crates/aos-tools/tests/bash.rs, T-0041, T-0045, T-0047]
 status: active
 confidence: verified
-last_verified: 2026-11-30@d4e8402
+last_verified: 2026-11-30@7dbc936
 ---
 # aos-sandbox
 
 Seam: `Sandbox` (create, exec, destroy) — `crates/aos-sandbox/src/lib.rs`.
-Implementation: `LocalSandbox` — `crates/aos-sandbox/src/local.rs` (T-0041).
+Implementations: `LocalSandbox` — `crates/aos-sandbox/src/local.rs` (T-0041, in-place). Bubblewrap
+profile and probe — `crates/aos-sandbox/src/bwrap.rs` (T-0047), used for `Confinement::Bubblewrap`.
 
 ## Depends on
 - aos-core — BoxFuture
@@ -26,20 +27,34 @@ Implementation: `LocalSandbox` — `crates/aos-sandbox/src/local.rs` (T-0041).
 - Command cwd resolves inside the sandbox root; lexical `..` escape or an outside absolute path is InvalidRequest; test: tests/local.rs::cwd_outside_root_rejected
 - destroy is idempotent and never deletes files in in-place mode; later exec is NotFound; test: tests/local.rs::destroy_is_idempotent_and_keeps_dir
 - Sandbox death surfaces as a tool error, not a crash. Tool side verified with a fake sandbox returning Err: test: crates/aos-tools/tests/bash.rs::sandbox_failure_is_tool_error. A real destroyed LocalSandbox end to end through the tool is not yet tested.
+- Bubblewrap never falls back to unconfined: a failed probe (missing program, non-zero exit, 5 s timeout) makes `create` return `Error::Unavailable`; test: tests/bwrap.rs::missing_bwrap_is_unavailable_not_fallback. Policy: ADR-0014 point 6 (proposed).
+- Under bwrap only the sandbox root is bound read-write; `/usr`, `/etc`, `/bin`, `/sbin`, `/lib`, `/lib64` (when present) and extra paths are read-only; test: unit bwrap::tests::argv_binds_root_rw_and_system_ro. Writes outside the root fail; test: tests/bwrap.rs::bwrap_cannot_write_outside_root. Writes inside persist; test: tests/bwrap.rs::bwrap_writes_inside_root_persist.
+- Neither `/` nor the user's home is bound: `bwrap_argv` drops an extra `/`, and `create` rejects `/`, the home (from `$HOME`) and its ancestors as bind sources with InvalidRequest. Tests: unit bwrap::tests::argv_never_binds_home_or_slash, tests/bwrap.rs::bwrap_rejects_binding_slash_or_home.
+- The home is not visible inside the sandbox; test: tests/bwrap.rs::bwrap_cannot_see_home.
+- Network off means an empty network namespace: a connect to a host listener fails there and succeeds with `network: true` (control); test: tests/bwrap.rs::bwrap_has_no_network. Argv: unit bwrap::tests::argv_unshares_net_unless_network.
+- Bubblewrap env is exactly PATH, HOME (= the root), LANG, TERM, plus PWD that bwrap's `--chdir` sets; nothing from the host. Test: tests/bwrap.rs::bwrap_env_is_allowlisted_and_home_is_root.
+- Under bwrap a timeout kills inner processes too: `--die-with-parent` and the pid namespace take them down, and `--new-session` keeps the group kill on bwrap's own group. Test: tests/bwrap.rs::bwrap_timeout_kills_inner_processes.
 - Unsafe code is forbidden: `#![forbid(unsafe_code)]` stays in lib.rs; kill goes through nix's safe wrapper (check: review)
 
 ## Status
 - M0: trait + spec/exec types.
-- M2 T-0041 (2026-11-30): LocalSandbox, in-place only. `base_rev: Some(_)` and `Confinement::Bubblewrap` return Unsupported.
-- M2 T-0047: fills `bwrap.rs` (currently a `//!` stub) behind `Confinement::Bubblewrap`. Public shapes are final for M2.
-- Git worktrees and memory limits: M3 (T-0041 why).
+- M2 T-0041 (2026-11-30): LocalSandbox, in-place only. `base_rev: Some(_)` returns Unsupported.
+- M2 T-0047 (2026-11-30): `Confinement::Bubblewrap` implemented: `bwrap_argv` wraps every command, `probe` runs in `create`, `LocalSandbox::with_bwrap_program` sets the program (default `bwrap`). Public shapes are final for M2.
+- Landlock, memory limits: later (T-0047 why). Git worktrees: M3.
 
 ## Decisions (cheap to reverse)
 - 2026-11-29: crate-local `Error` is `#[non_exhaustive]`. The M0 `Unimplemented` variant was replaced on 2026-11-30 by Unsupported, NotFound, InvalidRequest, Spawn and Unavailable.
 - 2026-11-30: timed-out capture buffers are shared behind a mutex, so partial output survives when a background child holds the pipe past the 2 s drain grace (readers are then aborted). Mutex poisoning is recovered, not unwrapped.
 - 2026-11-30: path confinement is lexical only; symlinks inside the root are not resolved (per T-0041 card scope). Compare path-canonicalize-dangling-symlink for the tool-side check.
 - 2026-11-30: `std::fs::canonicalize` is used in `create` because the workspace tokio lacks the `fs` feature and Cargo.toml was out of scope.
+- 2026-11-30 (T-0047): `probe` is async with a 5 s `tokio::time::timeout` and `kill_on_drop`, because it runs inside async `create`; a blocking wait would stall a runtime worker. The card said sync.
+- 2026-11-30 (T-0047): the probe also binds `/etc /bin /sbin /lib /lib64` read-only when present. The card's literal `/usr`-only probe fails on merged-usr hosts (gotcha bwrap-merged-usr-loader-missing). The probe is a superset of the card's command.
+- 2026-11-30 (T-0047): probe and bwrap run with `env_clear` and PATH=`CHILD_PATH` (`/usr/local/bin:/usr/bin:/bin`), so no parent env reaches bwrap.
+- 2026-11-30 (T-0047): the home is taken from `$HOME` (canonicalized). passwd lookup (getpwuid) is not used; the `nix` user feature is not enabled.
+- 2026-11-30 (T-0047): bind paths become argv strings with `to_string_lossy`, safe because `create` rejects non-UTF-8 roots and extra paths.
 
 ## Known gaps
 - Normal exit with a background child that keeps the pipes open costs the 2 s drain grace and leaves the child running. Idea: killpg after leader exit (T-0041 follow-up, not scheduled).
 - The timeout test treats a zombie (state Z in /proc) as gone; a killed process can linger as a zombie while /proc is present.
+- `$HOME` is trusted as the user's home; a HOME that differs from the passwd entry is not detected.
+- The sandbox config (confinement, network, extra paths) is not recorded in the event log, so a resume can change confinement (ADR-0014 Consequences).

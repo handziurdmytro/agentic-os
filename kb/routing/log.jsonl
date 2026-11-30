@@ -50,3 +50,4 @@
 {"id":"T-0044","kind":"tools","complexity":2,"tier":"sonnet","effort":"low","advisor":false,"result":"pass","attempts":1,"cost_usd":null,"date":"2026-11-30"}
 {"id":"T-0045","kind":"tools","complexity":2,"tier":"sonnet","effort":"low","advisor":false,"result":"pass","attempts":1,"cost_usd":null,"date":"2026-11-30"}
 {"id":"T-0046","kind":"harness","complexity":4,"tier":"sonnet","effort":"medium","advisor":true,"result":"pass","attempts":1,"cost_usd":null,"date":"2026-11-30"}
+{"id":"T-0047","kind":"security","complexity":5,"tier":"opus","effort":"high","advisor":false,"result":"pass","attempts":1,"cost_usd":null,"date":"2026-11-30"}
