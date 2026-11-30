@@ -5,10 +5,10 @@ title: aos-llm provider adapter
 summary: AnthropicProvider implements aos_model::ModelProvider over MessagesClient: validate, provider check, capability check, stream or create, cost in the adapter, Opaque pass-through for thinking blocks.
 tags: [module, llm, provider, seam]
 related: [aos-llm, aos-model, adr-0009-provider-neutral-model-seam, aos-llm-messages, aos-llm-transport, api-thinking-blocks-model-bound, api-advisor-pairing, trait-seam]
-sources: [crates/aos-llm/src/provider.rs::AnthropicProvider, crates/aos-llm/src/convert.rs::to_wire, crates/aos-llm/src/convert.rs::from_wire, crates/aos-llm/src/convert.rs::map_error, crates/aos-llm/src/convert.rs::block_to_part, crates/aos-llm/tests/provider.rs, crates/aos-model/src/provider.rs::ModelProvider, tasks/T-0014.json, tasks/reports/T-0014.md, tasks/T-0019.json]
+sources: [crates/aos-llm/src/provider.rs::AnthropicProvider, crates/aos-llm/src/convert.rs::to_wire, crates/aos-llm/src/convert.rs::from_wire, crates/aos-llm/src/convert.rs::map_error, crates/aos-llm/src/convert.rs::block_to_part, crates/aos-llm/src/convert.rs::tests, crates/aos-llm/tests/provider.rs, crates/aos-model/src/provider.rs::ModelProvider, tasks/T-0014.json, tasks/reports/T-0014.md, tasks/T-0019.json, tasks/T-0023.json, tasks/reports/T-0023.md]
 status: active
 confidence: verified
-last_verified: 2026-11-30@b53eae6
+last_verified: 2026-11-30@4d38ff4
 ---
 # aos-llm provider adapter
 
@@ -28,6 +28,8 @@ in the working tree at HEAD 7fa828c, not yet committed when this card was writte
   Messages call through this type (T-0019; `compile_fail` doctest in `provider.rs`).
 - `send` runs in this order: `ChatRequest::validate`, `to_wire` (provider check), capability check, then I/O. So a wrong provider or an unknown model costs no request. Tests: `wrong_provider_rejected_without_request`, `foreign_opaque_rejected_without_request`.
 - `to_wire` builds the request through the builder, so `MessagesRequest::validate` runs on every send (see [aos-llm-request](aos-llm-request.md)).
+- `to_wire` maps a cache hint to `cache_control` on the last block of the hinted message. An out-of-range index, or a last block that cannot hold `cache_control`, is `InvalidRequest`. Tools map to `{name, description, input_schema, strict: true}`. `output_config.format` equals `OutputFormat::JsonSchema` serialized. An advisor adds an `advisor_20260301` tool and `ADVISOR_BETA`. A foreign advisor or request provider is `WrongProvider`; a Haiku advisor on a Sonnet 5.5 executor is `InvalidRequest`. Tests: `convert::tests::cache_hint_marks_last_block_of_message`, `tools_map_strict_with_description`, `output_schema_maps_to_json_schema_format`, `advisor_maps_to_advisor_tool_and_beta`, `wrong_request_provider_rejected` (T-0023).
+- `to_wire` does not call `ChatRequest::validate`. A foreign `Part::Opaque` passes through `part_to_block` unchecked (it only deserializes `raw`). The rejection is done by `send`, which validates first. Verified by reading `convert.rs::part_to_block` and `provider.rs::send`; no direct `to_wire` test covers it.
 - Effort is always sent: the request's effort, or `Model::default_effort()`. A model with no default and no request effort is `InvalidRequest`. Test: untested.
 - Response blocks other than Text, ToolUse and ToolResult (Thinking, RedactedThinking, Unknown, image) become `Part::Opaque` holding the received JSON, so the next request sends the same bytes back. Test: `thinking_round_trips_as_opaque` (compares the JSON Value in the recorded request body). Reason: [api-thinking-blocks-model-bound](../gotchas/api-thinking-blocks-model-bound.md).
 - Cost is computed here: `cost::cost(model, usage, Standard)` gives `Cost::Priced`, and an unknown price gives `Cost::Unknown`. Test: `response_cost_is_priced`.
@@ -41,7 +43,9 @@ in the working tree at HEAD 7fa828c, not yet committed when this card was writte
 - 2026-11-30: `streaming` defaults to true (long outputs avoid HTTP timeouts).
 
 ## Open items
-- `to_wire` mappings for cache hints (`after_message` on the last block), tools (`strict`), `output_schema` (`OutputFormat::JsonSchema`) and advisor (`Tool::Advisor`) are exercised only indirectly through `tests/provider.rs` and `tests/messages.rs`. Follow-up: direct unit tests in `convert.rs` (reviewer note, T-0014).
+- Closed by T-0023 (2026-11-30): direct unit tests in `convert.rs::tests` for the `to_wire` mappings (cache hints, tools, output schema, advisor, request provider).
+- Open: no direct unit tests for `from_wire` and `block_to_part` (response mapping, Opaque round trip, `stop_reason`). They are exercised only through wiremock (T-0023 follow-up).
+- Open: whether `to_wire` should reject a foreign `Part::Opaque` itself, or call `ChatRequest::validate`, is undecided. Today only `send` guards it (T-0023 follow-up).
 - Closed by T-0019 (2026-11-30): `AnthropicProvider.messages` is private. A `compile_fail,E0616` doctest
   on `AnthropicProvider` proves `p.messages` is unreachable (`provider.rs`), so no caller can skip
   validate, the provider check or the capability check. The fixture recorder now uses its own

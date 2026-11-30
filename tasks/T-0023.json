@@ -1,7 +1,7 @@
 {
   "id": "T-0023",
   "title": "convert.rs: direct unit tests for to_wire mappings",
-  "status": "todo",
+  "status": "done",
   "milestone": "M1",
   "kind": "test",
   "goal": "Tests only: add a `#[cfg(test)] mod tests` to crates/aos-llm/src/convert.rs (it has none) that calls `to_wire` directly on `aos_model::ChatRequest` values built in the test (provider `anthropic`, model `claude-sonnet-5-5`, one user text message). Assert on `serde_json::to_value(&wire)` so the tests pin the wire shape, not internal types. Tests: cache_hint_marks_last_block_of_message (two user/assistant/user messages, hint `after_message: 0` and `2`: the last content block of those messages has `cache_control` `{\"type\":\"ephemeral\",\"ttl\":\"5m\"}`, message 1 has none; a hint at an out-of-range index or on a message whose last block cannot hold cache_control returns `aos_model::Error::InvalidRequest`); tools_map_strict_with_description (a ToolSpec becomes `{name, description, input_schema, strict: true}` with the schema unchanged and no `eager_input_streaming`/`cache_control` keys); output_schema_maps_to_json_schema_format (the schema appears under the request's output format exactly as `OutputFormat::JsonSchema` serializes it; compare with `serde_json::to_value(OutputFormat::JsonSchema { schema })` rather than a hand-written path); advisor_maps_to_advisor_tool_and_beta (advisor `anthropic/claude-opus-5-5` adds a tool with `type` `advisor_20260301` and model `claude-opus-5-5`, and `wire.required_betas()` contains `ADVISOR_BETA`; an advisor with another provider id returns `WrongProvider`; advisor `claude-haiku-5-5` on a Sonnet 5.5 executor returns `InvalidRequest`); wrong_request_provider_rejected (request model with provider `other` returns `WrongProvider`).",
@@ -44,5 +44,16 @@
     "cargo test -p aos-llm --lib convert::",
     "cargo clippy -p aos-llm --all-targets -- -D warnings"
   ],
-  "attempts": []
+  "attempts": [
+    {
+      "n": 1,
+      "tier": "haiku",
+      "effort": "high",
+      "advisor": false,
+      "result": "pass",
+      "reason": "5 direct to_wire tests",
+      "date": "2026-11-30",
+      "report": "tasks/reports/T-0023.md"
+    }
+  ]
 }

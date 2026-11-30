@@ -221,3 +221,161 @@ pub(crate) fn from_wire(model: &ModelRef, resp: MessageResponse, cost: Cost) -> 
         cost,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::advisor::ADVISOR_BETA;
+    use aos_core::ProviderId;
+    use aos_model::{ChatMessage, ToolSpec};
+    use serde_json::{Value, json, to_value};
+
+    fn model_ref(provider: &str, id: &str) -> ModelRef {
+        ModelRef::new(ProviderId::new(provider).unwrap(), id).unwrap()
+    }
+
+    fn sonnet() -> ModelRef {
+        model_ref(PROVIDER_ID, "claude-sonnet-5-5")
+    }
+
+    fn text_message(role: aos_model::Role, text: &str) -> ChatMessage {
+        ChatMessage {
+            role,
+            parts: vec![Part::Text { text: text.into() }],
+        }
+    }
+
+    fn request(messages: Vec<ChatMessage>) -> ChatRequest {
+        ChatRequest {
+            model: sonnet(),
+            system: vec![],
+            messages,
+            tools: vec![],
+            max_output_tokens: 256,
+            effort: None,
+            output_schema: None,
+            cache: vec![],
+            advisor: None,
+        }
+    }
+
+    fn wire_json(req: &ChatRequest) -> Value {
+        to_value(to_wire(req).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn cache_hint_marks_last_block_of_message() {
+        let mut req = request(vec![
+            text_message(aos_model::Role::User, "first"),
+            text_message(aos_model::Role::Assistant, "reply"),
+            text_message(aos_model::Role::User, "second"),
+        ]);
+        req.cache = vec![
+            CacheHint { after_message: 0 },
+            CacheHint { after_message: 2 },
+        ];
+        let v = wire_json(&req);
+        let ephemeral = json!({"type": "ephemeral", "ttl": "5m"});
+        assert_eq!(v["messages"][0]["content"][0]["cache_control"], ephemeral);
+        assert_eq!(v["messages"][2]["content"][0]["cache_control"], ephemeral);
+        assert!(
+            v["messages"][1]["content"][0]
+                .get("cache_control")
+                .is_none()
+        );
+
+        req.cache = vec![CacheHint { after_message: 3 }];
+        assert!(matches!(
+            to_wire(&req),
+            Err(aos_model::Error::InvalidRequest(_))
+        ));
+
+        let thinking = json!({"type": "thinking", "thinking": "t", "signature": "s"});
+        let mut req = request(vec![
+            ChatMessage {
+                role: aos_model::Role::Assistant,
+                parts: vec![Part::Opaque {
+                    model: sonnet(),
+                    raw: thinking,
+                }],
+            },
+            text_message(aos_model::Role::User, "go"),
+        ]);
+        req.cache = vec![CacheHint { after_message: 0 }];
+        assert!(matches!(
+            to_wire(&req),
+            Err(aos_model::Error::InvalidRequest(_))
+        ));
+    }
+
+    #[test]
+    fn tools_map_strict_with_description() {
+        let schema = json!({
+            "type": "object",
+            "properties": {"query": {"type": "string"}},
+            "required": ["query"]
+        });
+        let mut req = request(vec![text_message(aos_model::Role::User, "hi")]);
+        req.tools = vec![ToolSpec {
+            name: "search".into(),
+            description: "Search the knowledge base".into(),
+            input_schema: schema.clone(),
+        }];
+        let v = wire_json(&req);
+        assert_eq!(
+            v["tools"],
+            json!([{
+                "name": "search",
+                "description": "Search the knowledge base",
+                "input_schema": schema,
+                "strict": true
+            }])
+        );
+    }
+
+    #[test]
+    fn output_schema_maps_to_json_schema_format() {
+        let schema = json!({
+            "type": "object",
+            "properties": {"verdict": {"type": "string"}}
+        });
+        let mut req = request(vec![text_message(aos_model::Role::User, "judge")]);
+        req.output_schema = Some(schema.clone());
+        let v = wire_json(&req);
+        let expected = to_value(OutputFormat::JsonSchema { schema }).unwrap();
+        assert_eq!(v["output_config"]["format"], expected);
+    }
+
+    #[test]
+    fn advisor_maps_to_advisor_tool_and_beta() {
+        let mut req = request(vec![text_message(aos_model::Role::User, "hi")]);
+        req.advisor = Some(model_ref(PROVIDER_ID, "claude-opus-5-5"));
+        let wire = to_wire(&req).unwrap();
+        let v = to_value(&wire).unwrap();
+        assert_eq!(v["tools"][0]["type"], "advisor_20260301");
+        assert_eq!(v["tools"][0]["model"], "claude-opus-5-5");
+        assert!(wire.required_betas().contains(&ADVISOR_BETA));
+
+        req.advisor = Some(model_ref("other", "claude-opus-5-5"));
+        assert!(matches!(
+            to_wire(&req),
+            Err(aos_model::Error::WrongProvider { .. })
+        ));
+
+        req.advisor = Some(model_ref(PROVIDER_ID, "claude-haiku-5-5"));
+        assert!(matches!(
+            to_wire(&req),
+            Err(aos_model::Error::InvalidRequest(_))
+        ));
+    }
+
+    #[test]
+    fn wrong_request_provider_rejected() {
+        let mut req = request(vec![text_message(aos_model::Role::User, "hi")]);
+        req.model = model_ref("other", "claude-sonnet-5-5");
+        assert!(matches!(
+            to_wire(&req),
+            Err(aos_model::Error::WrongProvider { .. })
+        ));
+    }
+}
