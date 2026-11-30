@@ -5,23 +5,22 @@ title: Per-run spend ledger with hard cap and request rate limit in aos-model
 summary: A shared SpendLedger in aos-model caps each run at $5 by default (no unlimited value) and limits requests per minute; every billed send reserves a worst case before I/O and settles on usage.
 tags: [decision, budget, aos-model, aos-llm, money]
 related: [adr-0009-provider-neutral-model-seam, adr-0003-own-anthropic-client, adr-0008-own-sse-parser, aos-model, aos-llm, aos-llm-messages, aos-llm-provider, aos-llm-batch, aos-llm-transport, invariants, api-advisor-pairing]
-sources: [tasks/T-0029.json, tasks/T-0030.json, tasks/T-0031.json, tasks/T-0032.json, tasks/T-0033.json, tasks/T-0034.json, crates/aos-model/src/lib.rs, crates/aos-model/src/spend.rs, crates/aos-llm/src/cost.rs, crates/aos-llm/src/transport.rs, crates/aos-llm/src/cost.rs::tests::worst_case_refuses_two_advisors, tasks/T-0035.json, CLAUDE.md]
-status: draft
+sources: [tasks/T-0029.json, tasks/T-0030.json, tasks/T-0031.json, tasks/T-0032.json, tasks/T-0033.json, tasks/T-0034.json, crates/aos-model/src/lib.rs, crates/aos-model/src/spend.rs, crates/aos-llm/src/cost.rs, crates/aos-llm/src/transport.rs, crates/aos-llm/src/cost.rs::tests::worst_case_refuses_two_advisors, crates/aos-llm/src/convert.rs::ADVISOR_MAX_USES, crates/aos-llm/src/convert.rs::ADVISOR_MAX_TOKENS, tasks/T-0035.json, CLAUDE.md]
+status: active
 confidence: inferred
-last_verified: 2026-11-30@e2a9539
-decision: proposed
+last_verified: 2026-11-30@eeb9e69
+decision: accepted
 ---
 # ADR-0011: Per-run spend ledger with hard cap and request rate limit in aos-model
 
-Date: 2026-11-30 · Decision: proposed (owner approved the intent and the $5 default on 2026-11-30;
-this text is not yet accepted) · Deciders: owner, aos-librarian drafting from cards T-0029..T-0034
+Date: 2026-11-30 · Decision: accepted by the owner on 2026-11-30 · Deciders: owner, aos-librarian drafting from cards T-0029..T-0034
 
 ## Context
 A bug in an agent loop can issue many billed Messages calls in a short time. Without an
 in-process guard, the only backstop is the Anthropic Console workspace spend limit, which acts
 outside AOS and only after money is spent. The owner wants a run to be unable to exceed a small
 budget by construction. ADR-0009 puts every adapter behind `aos-model`, so a guard placed there
-caps all providers with one object. Status as of 2026-11-30: T-0029 (SpendLedger), T-0030 (crate-private HttpClient methods) and T-0031 (worst-case bound) are done. T-0032 passed review: `MessagesClient` and `AnthropicProvider` reserve before every billed send, so the cap is enforced on all Messages paths. T-0033 passed review: `BatchClient::create` reserves the batch-price worst case of every item once before its POST, and the reservation is never settled. T-0034 passed review (opus/high, after one sonnet/medium FAIL): streams settle on `message_stop` after a usage-carrying delta and keep the full reservation on any anomaly. All six spend-cap cards (T-0029..T-0034) are done. This ADR stays `decision: proposed` until the owner accepts it.
+caps all providers with one object. Status as of 2026-11-30: T-0029 (SpendLedger), T-0030 (crate-private HttpClient methods) and T-0031 (worst-case bound) are done. T-0032 passed review: `MessagesClient` and `AnthropicProvider` reserve before every billed send, so the cap is enforced on all Messages paths. T-0033 passed review: `BatchClient::create` reserves the batch-price worst case of every item once before its POST, and the reservation is never settled. T-0034 passed review (opus/high, after one sonnet/medium FAIL): streams settle on `message_stop` after a usage-carrying delta and keep the full reservation on any anomaly. All six spend-cap cards (T-0029..T-0034) are done. The owner accepted this ADR on 2026-11-30, with the $5 default cap and the advisor limits `max_uses` 3 and `max_tokens` 2048 (item 8).
 
 ## Decision
 1. `aos-model` gets a `SpendLedger` (std only, integer micro-USD per invariant I10). It is created
@@ -46,7 +45,8 @@ caps all providers with one object. Status as of 2026-11-30: T-0029 (SpendLedger
    without passing through a guarded client.
 7. Batches reserve the sum of worst cases at batch price and are not settled; the full sum stays
    charged until batch results are reconciled (follow-up).
-8. Advisor tools must carry `max_uses` and `max_tokens` (crate defaults 3 and 2048); requests
+8. Advisor tools must carry `max_uses` and `max_tokens`. `to_wire` sets 3 and 2048 (`ADVISOR_MAX_USES`,
+   `ADVISOR_MAX_TOKENS` in crates/aos-llm/src/convert.rs, accepted by the owner); requests
    without them are refused as unbudgetable, and so is a request with more than one advisor tool
    (T-0035). Advisor sub-call cost is not priced yet: an advisor
    request settles at its full reservation, and pricing advisor iterations is a follow-up.

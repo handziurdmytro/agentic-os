@@ -1,6 +1,6 @@
 # AOS architecture
 
-Status: M0 (2026-11-29). Kept in sync with accepted ADRs in `kb/decisions/`. A change to this file
+Status: M1 done (2026-11-30). Kept in sync with accepted ADRs in `kb/decisions/`. A change to this file
 that changes a decision needs a new ADR.
 
 AOS is "Claude Code, rebuilt as an OS, with cost optimisation at its core". It takes a Claude API key
@@ -89,7 +89,7 @@ with `count_tokens`. See kb/gotchas/ for details and corrections.
 | Crate | Responsibility | Key seam |
 |---|---|---|
 | aos-core | domain types (TaskNode, TaskGraph, Budget, Capability, Event, ids); no I/O, no async runtime | — |
-| aos-model | provider-neutral model seam: chat types, per-model capabilities, typed decisions, fakes (ADR-0009, ADR-0010) | `ModelProvider`, `Decider` |
+| aos-model | provider-neutral model seam: chat types, per-model capabilities, typed decisions, per-run spend ledger, fakes (ADR-0009, ADR-0010, ADR-0011) | `ModelProvider`, `Decider` |
 | aos-llm | Anthropic adapter: Messages client with SSE, tools, caching, effort, advisor, batch, count_tokens, retries, typed errors, cost accounting | implements `ModelProvider` |
 | aos-store | append-only event log; SQLite now, Postgres later | `EventLog` |
 | aos-bus | message bus; in-process now, NATS JetStream later | `Bus` |
@@ -117,6 +117,11 @@ Gemini) after M1.
 Judgments (ADR-0010): yes/no, choice and score questions go through `Decider` (typed value plus
 probability). Default backend: a model with structured output; Jev is experimental, eval-gated,
 and never decides router policy or irreversible-tool approvals.
+
+Spend (ADR-0011): one `SpendLedger` per run with a hard cap (`AOS_MAX_SPEND_USD`, default 5.00, no
+unlimited value) and a requests-per-minute limit. Every billed call reserves its worst case before
+any I/O (over cap: nothing is sent), settles to the real cost only on a clean completion, and keeps
+the full reservation on any failure. Adapters cannot be built without a ledger.
 
 Preferred libraries: tokio, axum, reqwest (own SSE parser, ADR-0008), serde, schemars (tool JSON schemas
 from Rust types), thiserror, tracing + opentelemetry, sqlx, async-nats, tantivy, tree-sitter, gix,

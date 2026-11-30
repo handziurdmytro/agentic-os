@@ -8,7 +8,7 @@ related: [adr-0009-provider-neutral-model-seam, adr-0011-per-run-spend-ledger, a
 sources: [crates/aos-model/src/lib.rs, crates/aos-model/src/provider.rs::ModelProvider, crates/aos-model/src/chat.rs::ChatRequest, crates/aos-model/src/capabilities.rs::ModelCapabilities, crates/aos-model/src/fake.rs::FakeProvider, crates/aos-model/tests/seam.rs, crates/aos-model/src/spend.rs::SpendLedger, crates/aos-model/src/spend.rs::SpendLimit, crates/aos-model/src/spend.rs::Reservation, crates/aos-model/src/spend.rs::tests, crates/aos-model/src/error.rs::Error, crates/aos-core/src/model.rs::ProviderId, tasks/T-0016.json, tasks/reports/T-0016.md, tasks/T-0029.json, tasks/reports/T-0029.md, crates/aos-model/src/fake.rs::tests, tasks/T-0026.json, tasks/reports/T-0026.md]
 status: active
 confidence: verified
-last_verified: 2026-11-30@e2a9539
+last_verified: 2026-11-30@eeb9e69
 ---
 # aos-model
 
@@ -49,6 +49,7 @@ Responsibility: one shared per-run cap and request rate limit that every adapter
 - 2026-11-30: the budget check runs before the rate check, so a budget refusal never consumes a rate slot.
 - 2026-11-30: `retry_after_ms` is at least 1; a reservation exactly 60 s old is no longer counted.
 - 2026-11-30: the fake keeps recording a request that reaches an exhausted script (current behaviour, unpinned by tests); changing it is an open decision for the owner.
+- 2026-11-30: ADR-0011 (per-run spend ledger, $5 default cap) accepted by the owner; its advisor limits (max_uses 3, max_tokens 2048) are set in aos-llm, not here.
 
 ## Status
 T-0016 (2026-11-29): seam trait, chat types, capabilities, `FakeProvider` and five seam tests are real. T-0014 (2026-11-30, working tree) added the first adapter in aos-llm; this crate still has no adapter code. T-0029 (2026-11-30, review): SpendLedger, SpendLimit, Reservation and SpendError with nine `spend::tests`; `cargo test -p aos-model` passes. T-0026 (2026-11-30, review): three `fake::tests` cover the FakeProvider contract; these run only with `--features fake`, which scripts/check.sh now runs as a separate step (see [feature-gated-tests-skipped-by-workspace](../gotchas/feature-gated-tests-skipped-by-workspace.md)). Mapping ladder rungs to `ModelRef` is M2 (ADR-0009).
