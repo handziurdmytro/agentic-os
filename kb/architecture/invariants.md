@@ -8,7 +8,7 @@ related: [overview, aos-llm-transport, adr-0002-event-log-source-of-truth, adr-0
 sources: [CLAUDE.md, Cargo.toml, crates/aos-core/src/event.rs, crates/aos-core/src/budget.rs, crates/aos-llm/src/messages.rs, crates/aos-llm/src/provider.rs, .claude/hooks/scope-guard.sh, .claude/hooks/impl-stop.sh, scripts/check.sh]
 status: active
 confidence: verified
-last_verified: 2026-11-30@eeb9e69
+last_verified: 2026-11-30@2cae0cc
 ---
 # System invariants
 
@@ -23,7 +23,7 @@ candidate for automation.
 | I4 | No `unwrap`/`expect`/`panic!` outside tests and binaries; typed `thiserror` errors. | `clippy::{unwrap_used, expect_used, panic}` = deny in root `Cargo.toml` |
 | I5 | Public cross-crate types are `Serialize + Deserialize` and carry an invariant doc comment (error enums exempt). | aos-reviewer (missing_docs is off: fields and variants are documented only when the name is not enough) |
 | I6 | Dependencies point toward aos-core; no cycles; aos-core has no I/O and no async runtime. | cargo rejects cycles; aos-core deps are serde, serde_json, thiserror only |
-| I7 | The event log is append-only, `seq` gap-free per session; all state is a projection of it. | `crates/aos-store/src/lib.rs::EventLog` contract; tests from M2 |
+| I7 | The event log is append-only, `seq` gap-free per session; all state is a projection of it. | `crates/aos-store/src/lib.rs::check_batch` (shared rules) and `EventLog` contract; test: `crates/aos-store/src/memory.rs::tests`; SQLite tests in T-0039 |
 | I8 | A node conversation runs on one model with fixed tools and fixed top-level effort; escalation = fresh session with the failure reason. | `crates/aos-core/src/model.rs::ModelChoice` contract; harness tests from M2 |
 | I9 | Deterministic before probabilistic: a check that can be a command is a command. | verifier runs commands before any judge (aos-verify); review |
 | I10 | Money is integer micro-USD (`aos_core::MicroUsd`), never floating point. Per-run spend cap (ADR-0011, accepted 2026-11-30): `AOS_MAX_SPEND_USD` (default 5.00, no unlimited value) refuses a billed send before I/O when its worst case would exceed the cap. Enforced on every Messages path: `MessagesClient` and `AnthropicProvider` take `Arc<SpendLedger>` (no ledger-free constructor), and each billed call runs count_tokens (free, unguarded), then reserves `worst_case` before the POST (test: `crates/aos-llm/tests/messages.rs::over_cap_request_sends_nothing`, `create_settles_to_actual_cost`; T-0032). `BatchClient` (T-0033) reserves the sum of batch-price worst cases once before its POST and never settles it (results are not reconciled), so the full sum stays charged. `MessagesClient::stream` settles on `message_stop` after a usage-carrying `message_delta`, and keeps the full reservation after any error, failed merge, early drop or stream without `message_stop` (T-0034; tests `stream_settles_on_message_stop`, `stream_error_keeps_reservation`, `stream_dropped_early_keeps_reservation`, `err_item_then_stop_keeps_reservation`); `stream_raw`, advisor requests and `BatchClient` keep the full reservation. Type and cost tests: `crates/aos-llm/src/cost.rs` has no f32/f64; `cost::tests::*` (T-0008); ledger: `crates/aos-model/src/spend.rs::tests::*` (T-0029); worst-case bound: `cost::tests::worst_case_bounds_every_usage_split` (T-0031), more than one advisor refused by `cost::tests::worst_case_refuses_two_advisors` (T-0035, see gotcha `worst-case-multi-advisor-underbound`). |

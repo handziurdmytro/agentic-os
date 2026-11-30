@@ -8,27 +8,82 @@
 //! updated or deleted.
 #![forbid(unsafe_code)]
 
-use aos_core::{BoxFuture, Event, SessionId};
+mod memory;
+
+pub use memory::MemoryEventLog;
+
+use aos_core::{BoxFuture, Event, EventKind, SessionId};
 
 /// Errors of aos-store.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
-    /// The operation is not implemented yet (M0 stub).
-    #[error("not implemented yet: {0}")]
-    Unimplemented(&'static str),
+    /// The batch's first `seq` is not the session's next `seq`; nothing was stored.
+    #[error("seq conflict in session {session}: expected {expected}, got {got}")]
+    SeqConflict {
+        session: SessionId,
+        expected: u64,
+        got: u64,
+    },
+    /// The batch breaks a log rule (mixed sessions, gaps, `Unknown` kind); nothing was stored.
+    #[error("invalid batch: {0}")]
+    InvalidBatch(&'static str),
+    /// A stored event could not be decoded at `session` / `seq`.
+    #[error("corrupt event at session {session}, seq {seq}")]
+    Corrupt { session: SessionId, seq: u64 },
+    /// The storage backend failed; the message is backend-specific and carries no event payload.
+    #[error("backend error: {0}")]
+    Backend(String),
 }
 
 /// Result alias for aos-store.
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// Validates `events` against a session whose next free seq is `next`. Shared by every backend
+/// so that all of them accept and reject the same batches. An empty batch is valid.
+pub(crate) fn check_batch(events: &[Event], next: u64) -> Result<()> {
+    let Some(first) = events.first() else {
+        return Ok(());
+    };
+    if events.iter().any(|ev| ev.session != first.session) {
+        return Err(Error::InvalidBatch(
+            "all events of a batch must share one session",
+        ));
+    }
+    if events
+        .iter()
+        .any(|ev| matches!(ev.kind, EventKind::Unknown))
+    {
+        return Err(Error::InvalidBatch(
+            "unknown event kinds cannot be appended: their payload would be lost",
+        ));
+    }
+    if first.seq != next {
+        return Err(Error::SeqConflict {
+            session: first.session.clone(),
+            expected: next,
+            got: first.seq,
+        });
+    }
+    let contiguous = events
+        .windows(2)
+        .all(|pair| pair[0].seq.checked_add(1) == Some(pair[1].seq));
+    if !contiguous {
+        return Err(Error::InvalidBatch("seqs must increase by exactly 1"));
+    }
+    Ok(())
+}
+
 /// Append-only, per-session event log.
 pub trait EventLog: Send + Sync {
-    /// Appends `events` atomically. Fails if the first event's `seq` is not the session's next
-    /// sequence number (optimistic concurrency: two writers cannot both append at one `seq`).
+    /// Appends `events` as one all-or-nothing batch. The first event's `seq` must equal the
+    /// session's next seq (else [`Error::SeqConflict`]), so two writers cannot both append at one
+    /// `seq`. Seqs must increase by exactly 1 and all events must share one session (else
+    /// [`Error::InvalidBatch`]). On any error nothing is stored. An empty batch is a no-op.
     fn append(&self, events: Vec<Event>) -> BoxFuture<'_, Result<()>>;
-    /// Reads events of `session` with `seq >= from`, in order.
+    /// Reads events of `session` with `seq >= from`, in increasing seq order. An unknown session
+    /// yields an empty list.
     fn read<'a>(&'a self, session: &'a SessionId, from: u64) -> BoxFuture<'a, Result<Vec<Event>>>;
-    /// The next free sequence number of `session` (0 for an empty session).
+    /// The next free sequence number of `session`. Contract: 0 for a session with no events.
     fn next_seq<'a>(&'a self, session: &'a SessionId) -> BoxFuture<'a, Result<u64>>;
 }

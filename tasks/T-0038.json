@@ -1,7 +1,7 @@
 {
   "id": "T-0038",
   "title": "aos-store: typed errors, batch rules and in-memory EventLog",
-  "status": "todo",
+  "status": "done",
   "milestone": "M2",
   "kind": "store",
   "goal": "In crates/aos-store/src/lib.rs replace `Error::Unimplemented` with: `SeqConflict { session: SessionId, expected: u64, got: u64 }`, `InvalidBatch(&'static str)`, `Corrupt { session: SessionId, seq: u64 }`, `Backend(String)`. Keep `#[non_exhaustive]`. Add `pub(crate) fn check_batch(events: &[Event], next: u64) -> Result<()>` for every backend. An empty batch is Ok (append is a no-op). All events must share one session, else InvalidBatch. The first seq must equal `next`, else SeqConflict. Seqs must increase by exactly 1, else InvalidBatch. An `EventKind::Unknown` event is InvalidBatch, because it would lose its payload. Write the `EventLog` method docs as contracts: append is all-or-nothing; read returns seq >= from in order; next_seq is 0 for an unknown session. New crates/aos-store/src/memory.rs: `pub struct MemoryEventLog` (Default; `std::sync::Mutex<HashMap<SessionId, Vec<Event>>>`; a poisoned lock is recovered with `into_inner`). It implements `EventLog` with `Box::pin(async move {..})`, and its futures complete on the first poll. Re-export it from lib.rs. Tests in `memory::tests` drive futures with a no-op-waker `block_on`, as crates/aos-model/src/fake.rs::tests does (no runtime): `append_then_read_in_order`, `wrong_first_seq_conflicts`, `non_contiguous_batch_rejected_atomically` (nothing is stored), `mixed_session_batch_rejected`, `unknown_kind_rejected`, `next_seq_of_empty_session_is_zero`, `read_from_offset`. Add a compile check `fn _assert_dyn(_: &dyn EventLog) {}` in the tests.",
@@ -45,5 +45,16 @@
     "cargo clippy -p aos-store --all-targets -- -D warnings",
     "cargo check --workspace --all-targets"
   ],
-  "attempts": []
+  "attempts": [
+    {
+      "n": 1,
+      "tier": "haiku",
+      "effort": "high",
+      "advisor": false,
+      "result": "pass",
+      "reason": "all verify green; typed errors, check_batch, MemoryEventLog",
+      "date": "2026-11-30",
+      "report": "tasks/reports/T-0038.md"
+    }
+  ]
 }
