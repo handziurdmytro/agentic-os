@@ -5,10 +5,10 @@ title: aos-tools
 summary: Model-callable tools with Risk (ReadOnly|Reversible|Irreversible): fs read/edit with staleness check, bash in sandbox, search, git; MCP via rmcp. Seam: Tool.
 tags: [module, tools]
 related: [aos-sandbox, aos-harness, path-canonicalize-dangling-symlink]
-sources: [crates/aos-tools/src/lib.rs, crates/aos-tools/src/path.rs, crates/aos-tools/src/tracker.rs, crates/aos-tools/src/toolset.rs, crates/aos-tools/src/schema.rs, crates/aos-tools/src/fs.rs, crates/aos-tools/src/search.rs, crates/aos-tools/tests/fs.rs, crates/aos-tools/tests/search.rs, crates/aos-tools/Cargo.toml, T-0040, T-0043, T-0044]
+sources: [crates/aos-tools/src/lib.rs, crates/aos-tools/src/path.rs, crates/aos-tools/src/tracker.rs, crates/aos-tools/src/toolset.rs, crates/aos-tools/src/schema.rs, crates/aos-tools/src/fs.rs, crates/aos-tools/src/search.rs, crates/aos-tools/tests/fs.rs, crates/aos-tools/tests/search.rs, crates/aos-tools/src/bash.rs, crates/aos-tools/tests/bash.rs, crates/aos-tools/Cargo.toml, T-0040, T-0043, T-0044, T-0045]
 status: active
 confidence: verified
-last_verified: 2026-11-30@ad8f637
+last_verified: 2026-11-30@d4e8402
 ---
 # aos-tools
 
@@ -64,13 +64,23 @@ Seam: `Tool` (spec, execute) — `crates/aos-tools/src/lib.rs`.
   sorted by root-relative path (full path, not per-directory order), then truncated to the cap with a
   `[truncated at N matches]` footer. Invalid regex or glob is is_error; no match is not an error. test:
   crates/aos-tools/tests/search.rs (search_respects_gitignore, results_are_capped, invalid_regex_is_error).
+- `bash` (`bash.rs`, T-0045) runs `bash -c <command>` through the `Sandbox` seam in cwd `.`. Risk is
+  fixed at construction: Reversible iff `confined`, else Irreversible (the harness asks the owner before
+  each call). Timeout is clamped to `1..=max`; a max of 0 counts as 1. Output is `exit code: N` or
+  `timed out after N s` or `killed by signal`, then `stdout:` and `stderr:` sections when non-empty.
+  is_error = timed out or exit code not 0. A sandbox `Err` becomes is_error text, never `Err`. Empty or
+  whitespace-only command is is_error. test: crates/aos-tools/tests/bash.rs (risk_follows_confinement,
+  nonzero_exit_is_error, sandbox_failure_is_tool_error, bash_runs_in_local_sandbox).
+  Cross-crate contract: a caller may pass `confined = true` only for a sandbox that confines filesystem
+  and network (ADR-0014 requires bubblewrap with no network); the flag is not checked by the tool.
 - Tool failures return is_error tool_result, never an AOS error (check: M2 harness tests).
 
 ## Status
 M0: trait + types. T-0040 (M2): ToolContext root, path confinement, ReadTracker, ToolSet, strict
 schema check. T-0043 (M2): ReadFile (ReadOnly), WriteFile and EditFile (Reversible) in `fs.rs`, 11
 tests in tests/fs.rs. T-0044 (M2): Search (`search`) and ListFiles (`list_files`) in `search.rs`
-(ReadOnly), 8 tests in tests/search.rs. `bash.rs` is a stub until T-0045.
+(ReadOnly), 8 tests in tests/search.rs. T-0045 (M2): `Bash` (`bash`) in `bash.rs`, 5 tests in
+tests/bash.rs; not yet wired into a ToolSet (bubblewrap confinement is T-0047).
 M6: MCP client (rmcp, stateless spec 2026-07-28).
 
 ## Decisions (cheap to reverse)
@@ -85,3 +95,5 @@ M6: MCP client (rmcp, stateless spec 2026-07-28).
 - 2026-11-30 (T-0044): search collects all candidate files, sorts them by root-relative path, and only
   then applies the cap. WalkBuilder's per-directory name order would make the truncated set differ
   from a full path sort. Glob uses globset defaults, so `*` crosses `/`.
+- 2026-11-30 (T-0045): invalid bash input (serde failure) is is_error, not `Err`, matching the Tool
+  contract. Exit code None without a timeout renders as "killed by signal".

@@ -1,7 +1,7 @@
 {
   "id": "T-0045",
   "title": "aos-tools bash: command tool over the Sandbox seam; risk by confinement",
-  "status": "todo",
+  "status": "done",
   "milestone": "M2",
   "kind": "tools",
   "goal": "Fill crates/aos-tools/src/bash.rs (no lib.rs change). `Bash::new(sandbox: Arc<dyn Sandbox>, confined: bool, default_timeout_secs: u64, max_timeout_secs: u64)` implements `Tool` with name `bash`. Risk is `Reversible` when `confined` is true and `Irreversible` otherwise. The description tells the model the working directory, the timeout and, when unconfined, that every call needs the user's approval. Input {command: string, timeout_secs?: integer}; hand-written schema that passes `check_strict_schema`. An empty command is is_error. It calls `sandbox.exec(&ctx.sandbox, ExecRequest { argv: [\"bash\", \"-c\", command], cwd: \".\", timeout_secs: clamp(requested or default, 1, max) })`. Output text: `exit code: N` or `timed out after N s`, then `stdout:` and the stdout, then `stderr:` and the stderr (each section omitted when empty). is_error = timed_out or exit_code != Some(0). A sandbox `Err` (a dead or unknown sandbox) becomes `Ok(is_error \"sandbox error: ...\")`, never Err. Tests in new crates/aos-tools/tests/bash.rs (tokio, tempfile, file-level clippy allow). A test-local fake `Sandbox` records ExecRequests and returns scripted results: `bash_passes_argv_and_clamps_timeout`, `risk_follows_confinement`, `nonzero_exit_is_error`, `sandbox_failure_is_tool_error`. With a real `aos_sandbox::LocalSandbox` on a tempdir: `bash_runs_in_local_sandbox` (`echo hi > f && cat f` prints hi, and f exists in the tempdir).",
@@ -46,5 +46,16 @@
     "cargo test -p aos-tools --test bash",
     "cargo clippy -p aos-tools --all-targets -- -D warnings"
   ],
-  "attempts": []
+  "attempts": [
+    {
+      "n": 1,
+      "tier": "sonnet",
+      "effort": "low",
+      "advisor": false,
+      "result": "pass",
+      "reason": "all verify green; bash tool, risk by confinement",
+      "date": "2026-11-30",
+      "report": "tasks/reports/T-0045.md"
+    }
+  ]
 }

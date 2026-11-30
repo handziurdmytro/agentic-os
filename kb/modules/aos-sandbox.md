@@ -4,11 +4,11 @@ type: module
 title: aos-sandbox
 summary: Disposable per-attempt environments: LocalSandbox (in-place, timeout, output caps, env allowlist) now; bubblewrap T-0047; worktrees M3. Seam: Sandbox.
 tags: [module, sandbox]
-related: [invariants, negative-rg-check-matches-required-attribute]
-sources: [crates/aos-sandbox/src/lib.rs, crates/aos-sandbox/src/local.rs, crates/aos-sandbox/tests/local.rs, crates/aos-sandbox/Cargo.toml, T-0041]
+related: [invariants, negative-rg-check-matches-required-attribute, aos-tools]
+sources: [crates/aos-sandbox/src/lib.rs, crates/aos-sandbox/src/local.rs, crates/aos-sandbox/tests/local.rs, crates/aos-sandbox/Cargo.toml, crates/aos-tools/tests/bash.rs, T-0041, T-0045]
 status: active
 confidence: verified
-last_verified: 2026-11-30@b400024
+last_verified: 2026-11-30@d4e8402
 ---
 # aos-sandbox
 
@@ -25,7 +25,7 @@ Implementation: `LocalSandbox` — `crates/aos-sandbox/src/local.rs` (T-0041).
 - Captured stdout and stderr are each capped at 64 KiB with a `[truncated N bytes]` marker; test: tests/local.rs::exec_output_is_capped
 - Command cwd resolves inside the sandbox root; lexical `..` escape or an outside absolute path is InvalidRequest; test: tests/local.rs::cwd_outside_root_rejected
 - destroy is idempotent and never deletes files in in-place mode; later exec is NotFound; test: tests/local.rs::destroy_is_idempotent_and_keeps_dir
-- Sandbox death surfaces as a tool error, not a crash (check: M2 tests, not yet written)
+- Sandbox death surfaces as a tool error, not a crash. Tool side verified with a fake sandbox returning Err: test: crates/aos-tools/tests/bash.rs::sandbox_failure_is_tool_error. A real destroyed LocalSandbox end to end through the tool is not yet tested.
 - Unsafe code is forbidden: `#![forbid(unsafe_code)]` stays in lib.rs; kill goes through nix's safe wrapper (check: review)
 
 ## Status
