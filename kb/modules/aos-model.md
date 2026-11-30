@@ -2,13 +2,13 @@
 id: aos-model
 type: module
 title: aos-model
-summary: Provider-neutral model seam (ADR-0009): ModelProvider trait, neutral chat types, per-model capabilities, rejection of unsupported hints, scripted FakeProvider. No adapter code.
-tags: [module, model, seam]
-related: [adr-0009-provider-neutral-model-seam, adr-0007-boxfuture-trait-seams, trait-seam, api-thinking-blocks-model-bound, aos-core, aos-llm, aos-harness, aos-planner, aos-verify]
-sources: [crates/aos-model/src/lib.rs, crates/aos-model/src/provider.rs::ModelProvider, crates/aos-model/src/chat.rs::ChatRequest, crates/aos-model/src/capabilities.rs::ModelCapabilities, crates/aos-model/src/fake.rs::FakeProvider, crates/aos-model/tests/seam.rs, crates/aos-core/src/model.rs::ProviderId, tasks/T-0016.json, tasks/reports/T-0016.md]
+summary: Provider-neutral model seam (ADR-0009): ModelProvider trait, neutral chat types, capabilities, FakeProvider, and the per-run SpendLedger cap and rate limit (ADR-0011). No adapter code.
+tags: [module, model, seam, budget]
+related: [adr-0009-provider-neutral-model-seam, adr-0011-per-run-spend-ledger, adr-0007-boxfuture-trait-seams, trait-seam, api-thinking-blocks-model-bound, invariants, aos-core, aos-llm, aos-harness, aos-planner, aos-verify]
+sources: [crates/aos-model/src/lib.rs, crates/aos-model/src/provider.rs::ModelProvider, crates/aos-model/src/chat.rs::ChatRequest, crates/aos-model/src/capabilities.rs::ModelCapabilities, crates/aos-model/src/fake.rs::FakeProvider, crates/aos-model/tests/seam.rs, crates/aos-model/src/spend.rs::SpendLedger, crates/aos-model/src/spend.rs::SpendLimit, crates/aos-model/src/spend.rs::Reservation, crates/aos-model/src/spend.rs::tests, crates/aos-model/src/error.rs::Error, crates/aos-core/src/model.rs::ProviderId, tasks/T-0016.json, tasks/reports/T-0016.md, tasks/T-0029.json, tasks/reports/T-0029.md]
 status: active
 confidence: verified
-last_verified: 2026-11-29@06c6a26
+last_verified: 2026-11-30@b12663d
 ---
 # aos-model
 
@@ -28,10 +28,24 @@ Responsibility: the provider-neutral model seam; adapters live in their own crat
 - `count_tokens` is exact or `Unsupported`, never estimated; the fake returns `Unsupported` when `exact_token_count` is false. test: untested (no fake unit test yet)
 - `ProviderId` and a non-empty `ModelRef.model` are checked on deserialization too. test: crates/aos-core/src/model.rs tests
 
+## Spend ledger (T-0029, ADR-0011)
+Responsibility: one shared per-run cap and request rate limit that every adapter will reserve against. Types: `SpendLedger` (used as `Arc<SpendLedger>`), `SpendLimit`, `Reservation`, `SpendError`. Errors reach callers as `Error::Spend`. No I/O, no async; the lock is never held across an await.
+- `reserve` admits only when settled plus outstanding plus worst case is at most the cap; otherwise `BudgetExceeded` and no state change. test: crates/aos-model/src/spend.rs::tests::over_cap_reservation_rejected
+- `Reservation::settle(actual)` replaces the reserved amount; an `actual` above it is charged in full, even past the cap, because the money is spent. test: spend::tests::settle_lowers_charge_to_actual
+- A `Reservation` dropped without settle keeps its full amount charged (conservative: stops work early, never overspends). test: spend::tests::dropped_reservation_stays_charged
+- Concurrent reservations never exceed the cap. test: spend::tests::concurrent_reservations_never_exceed_cap
+- Rate limit: at most `max_requests_per_minute` admitted reservations in any sliding 60 s window; a rejected call records no timestamp. Counts logical calls, not HTTP retries. test: spend::tests::rate_limit_trips_and_recovers
+- `SpendLimit` has no unlimited value (cap > 0, rpm > 0). USD is parsed with integer arithmetic only (ASCII digits, optional dot and 1 to 6 fractional digits); a rejected value is never echoed in the error. Defaults: `AOS_MAX_SPEND_USD` 5.00, `AOS_MAX_REQUESTS_PER_MINUTE` 30. tests: spend::tests::env_defaults_to_five_dollars_and_30_rpm, env_parses_decimal_usd, env_rejects_invalid_and_zero
+- Lock poisoning is recovered with `into_inner`; no unwrap or expect outside tests. `SpendError` Display shows micro-USD numbers only. test: spend::tests::spend_error_display_shows_amounts_only
+- Not yet enforced by any adapter: the guard is wired into aos-llm by T-0032. Until then no code path calls `reserve`.
+
 ## Decisions (cheap to reverse)
 - 2026-11-29: `ModelRefError` lives in aos-core `model.rs`, not in aos-model `error.rs`, because T-0016 could not write error.rs.
 - 2026-11-29: seam tests drive futures with a no-op waker, so the crate needs no async runtime.
 - 2026-11-29: the fake sits here behind feature `fake`, so consumer tests never depend on a vendor.
+- 2026-11-30: the ledger keeps one `charged` counter (settled plus outstanding); settle computes `charged - reserved + actual` saturating.
+- 2026-11-30: the budget check runs before the rate check, so a budget refusal never consumes a rate slot.
+- 2026-11-30: `retry_after_ms` is at least 1; a reservation exactly 60 s old is no longer counted.
 
 ## Status
-T-0016 (2026-11-29): seam trait, chat types, capabilities, `FakeProvider` and five seam tests are real. T-0014 (2026-11-30, working tree) added the first adapter in aos-llm; this crate still has no adapter code. Mapping ladder rungs to `ModelRef` is M2 (ADR-0009).
+T-0016 (2026-11-29): seam trait, chat types, capabilities, `FakeProvider` and five seam tests are real. T-0014 (2026-11-30, working tree) added the first adapter in aos-llm; this crate still has no adapter code. T-0029 (2026-11-30, review): SpendLedger, SpendLimit, Reservation and SpendError with nine `spend::tests`; `cargo test -p aos-model` passes. Mapping ladder rungs to `ModelRef` is M2 (ADR-0009).

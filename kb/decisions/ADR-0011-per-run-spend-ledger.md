@@ -5,10 +5,10 @@ title: Per-run spend ledger with hard cap and request rate limit in aos-model
 summary: A shared SpendLedger in aos-model caps each run at $5 by default (no unlimited value) and limits requests per minute; every billed send reserves a worst case before I/O and settles on usage.
 tags: [decision, budget, aos-model, aos-llm, money]
 related: [adr-0009-provider-neutral-model-seam, adr-0003-own-anthropic-client, adr-0008-own-sse-parser, aos-model, aos-llm, aos-llm-messages, aos-llm-provider, aos-llm-batch, aos-llm-transport, invariants, api-advisor-pairing]
-sources: [tasks/T-0029.json, tasks/T-0030.json, tasks/T-0031.json, tasks/T-0032.json, tasks/T-0033.json, tasks/T-0034.json, crates/aos-model/src/lib.rs, crates/aos-llm/src/cost.rs, crates/aos-llm/src/transport.rs, CLAUDE.md]
+sources: [tasks/T-0029.json, tasks/T-0030.json, tasks/T-0031.json, tasks/T-0032.json, tasks/T-0033.json, tasks/T-0034.json, crates/aos-model/src/lib.rs, crates/aos-model/src/spend.rs, crates/aos-llm/src/cost.rs, crates/aos-llm/src/transport.rs, CLAUDE.md]
 status: draft
 confidence: inferred
-last_verified: 2026-11-30@9c6f9a0
+last_verified: 2026-11-30@b12663d
 decision: proposed
 ---
 # ADR-0011: Per-run spend ledger with hard cap and request rate limit in aos-model

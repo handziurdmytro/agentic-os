@@ -13,6 +13,7 @@ pub mod error;
 #[cfg(feature = "fake")]
 pub mod fake;
 pub mod provider;
+pub mod spend;
 
 pub use capabilities::ModelCapabilities;
 pub use chat::{
@@ -21,3 +22,4 @@ pub use chat::{
 };
 pub use error::{Error, Result};
 pub use provider::ModelProvider;
+pub use spend::{Reservation, SpendError, SpendLedger, SpendLimit};

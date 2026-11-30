@@ -27,6 +27,9 @@ pub enum Error {
     /// The provider failed; `retryable` tells the caller whether a retry may help.
     #[error("provider error (retryable: {retryable}): {message}")]
     Provider { retryable: bool, message: String },
+    /// The spend cap or request rate limit refused the call.
+    #[error(transparent)]
+    Spend(#[from] crate::spend::SpendError),
 }
 
 /// Result alias for aos-model.
