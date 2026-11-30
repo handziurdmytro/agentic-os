@@ -1,7 +1,7 @@
 {
   "id": "T-0024",
   "title": "ToolDefinition::new for hand-written JSON schemas",
-  "status": "todo",
+  "status": "done",
   "milestone": "M1",
   "kind": "types",
   "goal": "In crates/aos-llm/src/tools.rs add `pub fn new(name: impl Into<String>, input_schema: serde_json::Value) -> Self` on `ToolDefinition`: every optional field None, `extra` empty, the schema stored exactly as given (no closing with additionalProperties, unlike `for_type`). Its doc comment states that invariant and that strict tool use needs the existing `strict()` builder. Add a builder `pub fn description(mut self, description: impl Into<String>) -> Self` (sets `Some`). Make `for_type` build through `new` if that keeps it shorter, without changing its output. Unit tests in `tools::tests`: new_keeps_schema_verbatim (serializes to `{name, input_schema}` only, schema equal to the input, including a schema without additionalProperties) and new_with_description_and_strict (`new(..).description(..).strict()` serializes `description` and `strict: true`).",
@@ -38,5 +38,16 @@
     "cargo test -p aos-llm --lib tools::",
     "cargo clippy -p aos-llm --all-targets -- -D warnings"
   ],
-  "attempts": []
+  "attempts": [
+    {
+      "n": 1,
+      "tier": "haiku",
+      "effort": "high",
+      "advisor": false,
+      "result": "pass",
+      "reason": "ToolDefinition::new keeps schema verbatim; 13 tools tests",
+      "date": "2026-11-30",
+      "report": "tasks/reports/T-0024.md"
+    }
+  ]
 }

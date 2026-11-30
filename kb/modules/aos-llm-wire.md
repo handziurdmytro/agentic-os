@@ -5,10 +5,10 @@ title: aos-llm wire types and tools
 summary: aos-llm Messages wire types (content blocks, usage, cache control) and tool definitions, tool_choice auto/none and tool-use helpers; forward-compat rules per type.
 tags: [module, llm, wire, tools]
 related: [aos-llm, api-forced-tool-choice-rejected, forward-compatible-serde, serde-error-text-quotes-values, api-known-block-malformed-fails-message, adr-0006-structured-output-over-forced-tools]
-sources: [crates/aos-llm/src/types/content.rs::ContentBlock, crates/aos-llm/src/types/response.rs::Usage, crates/aos-llm/src/types/cache.rs::CacheControl, crates/aos-llm/src/tools.rs::ToolDefinition, crates/aos-llm/src/tools.rs::ToolChoice, crates/aos-llm/src/tools.rs::parse_tool_input, crates/aos-llm/src/tools.rs::tool_result, tasks/T-0002.json, tasks/T-0006.json, tasks/T-0017.json, tasks/T-0018.json]
+sources: [crates/aos-llm/src/types/content.rs::ContentBlock, crates/aos-llm/src/types/response.rs::Usage, crates/aos-llm/src/types/cache.rs::CacheControl, crates/aos-llm/src/tools.rs::ToolDefinition, crates/aos-llm/src/tools.rs::ToolDefinition::new, crates/aos-llm/src/tools.rs::ToolChoice, crates/aos-llm/src/tools.rs::parse_tool_input, crates/aos-llm/src/tools.rs::tool_result, tasks/T-0002.json, tasks/T-0006.json, tasks/T-0017.json, tasks/T-0018.json, tasks/T-0024.json]
 status: active
 confidence: verified
-last_verified: 2026-11-30@45a0af9
+last_verified: 2026-11-30@960b172
 ---
 # aos-llm wire types and tools
 
@@ -39,6 +39,11 @@ Parent module: [aos-llm](aos-llm.md). Forward-compat rules for every type here: 
   `additionalProperties: false` is present; `strict` is needed for strict tools. Tests:
   `tools::tests::schema_from_schemars_type`, `strict_tool_serializes_strict_true`,
   `eager_input_streaming_omitted_unless_set`, `tool_definition_keeps_unknown_fields`.
+- T-0024 (verified by tests): `ToolDefinition::new(name, input_schema)` stores a hand-written schema
+  verbatim (no closing, so a schema without `additionalProperties` stays without it), leaves every
+  optional field None and `extra` empty. `for_type` is `new` plus `description`, so only it closes
+  schemas. Strict tools still need `strict()`. `.description(..)` sets the description. Tests:
+  `tools::tests::new_keeps_schema_verbatim`, `tools::tests::new_with_description_and_strict`.
 - `ToolChoice` has only `auto` (optional `disable_parallel_tool_use`) and `none` on the wire. Forced
   modes are unrepresentable: `any` and `tool` deserialize to `Unknown`, and `is_sendable()` is false
   for `Unknown` (never sent). ADR-0006 and gotcha `api-forced-tool-choice-rejected` give the reason.
@@ -51,5 +56,5 @@ Parent module: [aos-llm](aos-llm.md). Forward-compat rules for every type here: 
   Test: `tools::tests::parse_tool_input_error_hides_input_value`. See `serde-error-text-quotes-values`.
 - `tool_result(id, content, is_error)` writes `is_error` only when true. Test:
   `tools::tests::tool_result_helper_sets_is_error`.
-- Open: no constructor for untyped schemas (`ToolDefinition::new(name, input_schema)`); callers with
-  hand-written JSON build the struct fields directly (card candidate, not yet scheduled).
+- Resolved by T-0024: the untyped-schema constructor exists (see the T-0024 bullet above). Callers with
+  hand-written JSON (MCP schemas) must use `new`, not a struct literal, so new fields do not break them.

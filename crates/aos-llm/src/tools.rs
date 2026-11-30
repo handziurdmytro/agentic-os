@@ -26,21 +26,35 @@ pub struct ToolDefinition {
 }
 
 impl ToolDefinition {
-    /// A tool whose input schema is derived from `T`, so the schema and the parser of
-    /// [`parse_tool_input`] cannot drift. The result is not strict until [`Self::strict`] is called.
-    pub fn for_type<T: schemars::JsonSchema>(
-        name: impl Into<String>,
-        description: impl Into<String>,
-    ) -> Self {
+    /// A tool with a hand-written JSON Schema. Invariant: `input_schema` is stored exactly as given
+    /// (no `additionalProperties` closing, unlike [`Self::for_type`]), every optional field is
+    /// `None` and `extra` is empty. Strict tool use additionally needs [`Self::strict`].
+    pub fn new(name: impl Into<String>, input_schema: Value) -> Self {
         Self {
             name: name.into(),
-            description: Some(description.into()),
-            input_schema: crate::schema::json_schema_for::<T>(),
+            description: None,
+            input_schema,
             strict: None,
             eager_input_streaming: None,
             cache_control: None,
             extra: Map::new(),
         }
+    }
+
+    /// A tool whose input schema is derived from `T`, so the schema and the parser of
+    /// [`parse_tool_input`] cannot drift. The schema is closed (`additionalProperties: false`).
+    /// The result is not strict until [`Self::strict`] is called.
+    pub fn for_type<T: schemars::JsonSchema>(
+        name: impl Into<String>,
+        description: impl Into<String>,
+    ) -> Self {
+        Self::new(name, crate::schema::json_schema_for::<T>()).description(description)
+    }
+
+    /// Sets the tool description (`description` on the wire).
+    pub fn description(mut self, description: impl Into<String>) -> Self {
+        self.description = Some(description.into());
+        self
     }
 
     /// Sets `strict: true`, which makes the model's tool input follow `input_schema` exactly.
@@ -303,5 +317,30 @@ mod tests {
             serde_json::to_value(&failed).unwrap()["is_error"],
             json!(true)
         );
+    }
+
+    #[test]
+    fn new_keeps_schema_verbatim() {
+        let schema = json!({
+            "type": "object",
+            "properties": {"q": {"type": "string"}}
+        });
+        let t = ToolDefinition::new("search", schema.clone());
+        assert_eq!(t.input_schema, schema);
+        assert_eq!(
+            serde_json::to_value(&t).unwrap(),
+            json!({"name": "search", "input_schema": schema})
+        );
+    }
+
+    #[test]
+    fn new_with_description_and_strict() {
+        let t = ToolDefinition::new("search", json!({"type": "object"}))
+            .description("Search the docs.")
+            .strict();
+        let v = serde_json::to_value(&t).unwrap();
+        assert_eq!(v["description"], json!("Search the docs."));
+        assert_eq!(v["strict"], json!(true));
+        assert_eq!(v["input_schema"], json!({"type": "object"}));
     }
 }
