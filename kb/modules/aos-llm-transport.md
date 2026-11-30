@@ -5,16 +5,16 @@ title: aos-llm HTTP transport
 summary: HttpClient and ApiKey in aos-llm: the only holder of ANTHROPIC_API_KEY, URL-free transport errors, retry loop on RetryPolicy; no retry once a stream has its status or a body read fails.
 tags: [module, llm, transport, security, retry]
 related: [aos-llm, adr-0003-own-anthropic-client, adr-0008-own-sse-parser, invariants, serde-error-text-quotes-values, api-sampling-and-prefill-removed, wiremock-dropped-server-keeps-port, wiremock-header-matcher-splits-commas, raw-socket-truncation-server]
-sources: [crates/aos-llm/src/transport.rs::ApiKey, crates/aos-llm/src/transport.rs::ApiKey::from_lookup, crates/aos-llm/src/transport.rs::ClientConfig, crates/aos-llm/src/transport.rs::HttpClient, crates/aos-llm/src/transport.rs::HttpClient::send, crates/aos-llm/src/transport.rs::transport_err, crates/aos-llm/src/transport.rs::beta_header, crates/aos-llm/src/transport.rs::tests::api_key_debug_is_redacted, crates/aos-llm/src/transport.rs::tests::api_key_only_from_anthropic_api_key, crates/aos-llm/src/transport.rs::tests::client_debug_has_no_key, crates/aos-llm/src/transport.rs::tests::client_config_serde_round_trip, crates/aos-llm/src/transport.rs::HttpClient::redact_key, crates/aos-llm/src/transport.rs::tests::redact_key_replaces_exact_value, tasks/T-0028.json, tasks/reports/T-0028.md, crates/aos-llm/src/error.rs::Error::is_retryable, crates/aos-llm/tests/transport.rs::error_display_never_contains_key, crates/aos-llm/tests/transport.rs::retries_429_then_succeeds, crates/aos-llm/tests/transport.rs::does_not_retry_400, crates/aos-llm/tests/transport.rs::body_read_failure_has_no_url, crates/aos-llm/tests/transport.rs::stream_retries_status_error_before_body, crates/aos-llm/tests/transport.rs::stream_not_retried_after_body_started, crates/aos-llm/tests/transport.rs::get_stream_sends_betas, crates/aos-llm/tests/transport.rs::error_body_read_failure_not_retried, crates/aos-llm/src/retry.rs::RetryPolicy::next_delay, tasks/T-0011.json, tasks/reports/T-0011.md, tasks/T-0020.json, tasks/reports/T-0020.md]
+sources: [crates/aos-llm/src/transport.rs::ApiKey, crates/aos-llm/src/transport.rs::ApiKey::from_lookup, crates/aos-llm/src/transport.rs::ClientConfig, crates/aos-llm/src/transport.rs::HttpClient, crates/aos-llm/src/transport.rs::HttpClient::send, crates/aos-llm/src/transport.rs::transport_err, crates/aos-llm/src/transport.rs::beta_header, crates/aos-llm/src/transport.rs::tests::api_key_debug_is_redacted, crates/aos-llm/src/transport.rs::tests::api_key_only_from_anthropic_api_key, crates/aos-llm/src/transport.rs::tests::client_debug_has_no_key, crates/aos-llm/src/transport.rs::tests::client_config_serde_round_trip, crates/aos-llm/src/transport.rs::HttpClient::redact_key, crates/aos-llm/src/transport.rs::tests::redact_key_replaces_exact_value, tasks/T-0028.json, tasks/reports/T-0028.md, crates/aos-llm/src/error.rs::Error::is_retryable, crates/aos-llm/src/transport_tests.rs::error_display_never_contains_key, crates/aos-llm/src/transport_tests.rs::retries_429_then_succeeds, crates/aos-llm/src/transport_tests.rs::does_not_retry_400, crates/aos-llm/src/transport_tests.rs::body_read_failure_has_no_url, crates/aos-llm/src/transport_tests.rs::stream_retries_status_error_before_body, crates/aos-llm/src/transport_tests.rs::stream_not_retried_after_body_started, crates/aos-llm/src/transport_tests.rs::get_stream_sends_betas, crates/aos-llm/src/transport_tests.rs::error_body_read_failure_not_retried, crates/aos-llm/src/retry.rs::RetryPolicy::next_delay, tasks/T-0011.json, tasks/reports/T-0011.md, tasks/T-0020.json, tasks/reports/T-0020.md, tasks/T-0030.json, tasks/reports/T-0030.md]
 status: active
 confidence: verified
-last_verified: 2026-11-30@944674b
+last_verified: 2026-11-30@5c007bd
 ---
 # aos-llm HTTP transport
 
-Verified against the T-0020 working tree (haiku/high, attempt 1, reviewer PASS) on top of commit
-1469b14. The T-0020 change is not committed when this entry is written. Re-check `last_verified`
-after the commit.
+Verified at commit 5c007bd (T-0028) plus the T-0030 working tree: the request methods are
+pub(crate) and the transport tests run as `transport::http_tests`. Re-check `last_verified` after the
+T-0030 commit.
 
 ## Key handling (I1)
 - `ApiKey` has no Serialize, Deserialize or Clone; `Debug` prints `ApiKey(<redacted>)`. The only
@@ -63,13 +63,21 @@ after the commit.
 - A body that fails to serialize gives `InvalidRequest` with a fixed message, no serde text (see
   `serde-error-text-quotes-values`).
 
+## Visibility (T-0030)
+- `HttpClient` and `ApiKey` are pub and constructible, but `post_json`, `get_json`, `post_stream` and
+  `get_stream` are `pub(crate)`: outside the crate nothing can send through a bare `HttpClient`. Sends go
+  through `MessagesClient` or `BatchClient`, which validate and reserve spend (ADR-0011).
+  Test: `crates/aos-llm/src/transport.rs` doctest `compile_fail,E0624` on `HttpClient`.
+- The transport tests are the in-crate module `transport::http_tests` (`src/transport_tests.rs`, 14 tests),
+  so they can call the private methods. `tests/transport.rs` no longer exists.
+
 ## Logging
 - Tracing events carry method, path, status, attempt and request-id only. Headers and bodies are
   never logged (invariant I1).
 
 ## Test conventions
 - Tests use `RetryPolicy { base_delay: 1 ms }` and `retry-after: 0`, so the suite does not sleep on retries.
-- Body-truncation and connection-count tests use the raw listener in `tests/transport.rs`; see
+- Body-truncation and connection-count tests use the raw listener in `src/transport_tests.rs` (module `transport::http_tests`); see
   pattern `raw-socket-truncation-server`.
 
 ## Open items

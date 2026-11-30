@@ -6,9 +6,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use aos_llm::retry::RetryPolicy;
-use aos_llm::transport::{ApiKey, ClientConfig, HttpClient};
-use aos_llm::{ApiErrorKind, Error};
+use crate::retry::RetryPolicy;
+use crate::transport::{ApiKey, ClientConfig, HttpClient};
+use crate::{ApiErrorKind, Error};
 use futures_util::{Stream, StreamExt};
 use serde_json::{Value, json};
 use wiremock::matchers::{method, path};

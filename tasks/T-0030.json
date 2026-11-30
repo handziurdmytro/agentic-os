@@ -1,7 +1,7 @@
 {
   "id": "T-0030",
   "title": "HttpClient request methods crate-private; transport tests move in-crate",
-  "status": "todo",
+  "status": "done",
   "milestone": "M1",
   "kind": "refactor",
   "goal": "In crates/aos-llm/src/transport.rs make `post_json`, `get_json`, `post_stream` and `get_stream` `pub(crate)`. `HttpClient` itself, `HttpClient::new`, `ApiKey`, `ClientConfig` and `redact_key` (T-0028) stay pub, so tests and the recorder can still build an `HttpClient` and hand it to `MessagesClient`/`BatchClient`, but nothing outside the crate can send a request through it. Move every test of crates/aos-llm/tests/transport.rs, unchanged in substance, into a new crate-internal file crates/aos-llm/src/transport_tests.rs, declared at the end of transport.rs as `#[cfg(test)] #[path = \"transport_tests.rs\"] mod http_tests;` (no lib.rs change). The file starts with the same clippy allow the integration file has. Then delete crates/aos-llm/tests/transport.rs. Add a `compile_fail,E0624` doctest on `HttpClient` whose single function calls `post_json` from outside the crate. Update the `HttpClient` doc comment: the request methods are crate-private so that every network path goes through a client that validates and reserves spend.",
@@ -51,5 +51,16 @@
     "cargo build -p aos-llm --examples",
     "cargo clippy -p aos-llm --all-targets -- -D warnings"
   ],
-  "attempts": []
+  "attempts": [
+    {
+      "n": 1,
+      "tier": "sonnet",
+      "effort": "low",
+      "advisor": false,
+      "result": "pass",
+      "reason": "HttpClient send methods pub(crate); 14 tests moved intact",
+      "date": "2026-11-30",
+      "report": "tasks/reports/T-0030.md"
+    }
+  ]
 }

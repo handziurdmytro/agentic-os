@@ -67,6 +67,16 @@ impl Default for ClientConfig {
 
 /// HTTP client for the Anthropic API. Invariant: the key lives only in a sensitive
 /// `HeaderValue` attached per request to `base_url`; it is absent from `Debug` and tracing.
+///
+/// The request methods are crate-private so that every network path goes through a client
+/// that validates and reserves spend; a bare `HttpClient` cannot send anything by itself.
+///
+/// ```compile_fail,E0624
+/// async fn raw(c: aos_llm::transport::HttpClient) {
+///     let _: Result<serde_json::Value, _> =
+///         c.post_json("/v1/x", &serde_json::json!({}), &[]).await;
+/// }
+/// ```
 pub struct HttpClient {
     client: reqwest::Client,
     base_url: String,
@@ -112,7 +122,7 @@ impl HttpClient {
         }
     }
 
-    pub async fn post_json<B: Serialize, T: DeserializeOwned>(
+    pub(crate) async fn post_json<B: Serialize, T: DeserializeOwned>(
         &self,
         path: &str,
         body: &B,
@@ -124,13 +134,17 @@ impl HttpClient {
         decode_response(resp).await
     }
 
-    pub async fn get_json<T: DeserializeOwned>(&self, path: &str, betas: &[&str]) -> Result<T> {
+    pub(crate) async fn get_json<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        betas: &[&str],
+    ) -> Result<T> {
         let resp = self.send(Method::GET, path, None, betas).await?;
         decode_response(resp).await
     }
 
     /// Retries happen only until the status is received; body errors surface in the stream.
-    pub async fn post_stream<B: Serialize>(
+    pub(crate) async fn post_stream<B: Serialize>(
         &self,
         path: &str,
         body: &B,
@@ -142,7 +156,7 @@ impl HttpClient {
         Ok(resp.bytes_stream().map(|r| r.map_err(transport_err)))
     }
 
-    pub async fn get_stream(
+    pub(crate) async fn get_stream(
         &self,
         path: &str,
         betas: &[&str],
@@ -309,3 +323,7 @@ mod tests {
         assert_eq!(beta_header(&["b", "a", "b"]).as_deref(), Some("a,b"));
     }
 }
+
+#[cfg(test)]
+#[path = "transport_tests.rs"]
+mod http_tests;

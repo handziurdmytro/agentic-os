@@ -5,10 +5,10 @@ title: Raw TcpListener server for body-truncation tests
 summary: wiremock cannot make a body read fail, so tests needing a truncated body or a connection count use a std TcpListener thread that reads the request, writes a short body and drops the socket.
 tags: [pattern, testing, transport, aos-llm]
 related: [aos-llm-transport, wiremock-dropped-server-keeps-port, wiremock-header-matcher-splits-commas]
-sources: [crates/aos-llm/tests/transport.rs::raw_server, crates/aos-llm/tests/transport.rs::body_read_failure_has_no_url, crates/aos-llm/tests/transport.rs::stream_not_retried_after_body_started, tasks/T-0020.json, tasks/reports/T-0020.md]
+sources: [crates/aos-llm/src/transport_tests.rs::raw_server, crates/aos-llm/src/transport_tests.rs::body_read_failure_has_no_url, crates/aos-llm/src/transport_tests.rs::stream_not_retried_after_body_started, tasks/T-0020.json, tasks/reports/T-0020.md]
 status: active
 confidence: verified
-last_verified: 2026-11-30@1469b14
+last_verified: 2026-11-30@5c007bd
 ---
 # Raw TcpListener server for body-truncation tests
 
@@ -21,7 +21,7 @@ wiremock produces neither.
 - Bind `std::net::TcpListener` on `127.0.0.1:0` and run a `std::thread` with a scripted list of
   responses. For each accepted connection: increment an `Arc<AtomicUsize>`, read the request headers
   up to `\r\n\r\n` plus `Content-Length` body bytes, write the scripted response, drop the socket.
-  Canonical: `crates/aos-llm/tests/transport.rs::raw_server`, `read_request`, `truncated_response`.
+  Canonical: `crates/aos-llm/src/transport_tests.rs::raw_server`, `read_request`, `truncated_response`.
 - No new dependency: the tokio `net` feature is not enabled in this workspace.
 
 ## Why
@@ -32,4 +32,4 @@ happened.
 ## Check
 - Negative tests (no retry expected) sleep about 100 ms before reading the connection count, because
   a wrongly retried request arrives after the error has been returned. A read taken immediately can miss it.
-- `cargo test -p aos-llm --test transport` runs the five T-0020 tests that use this helper.
+- `cargo test -p aos-llm --lib transport::http_tests::` runs the five T-0020 tests that use this helper.

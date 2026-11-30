@@ -5,10 +5,10 @@ title: wiremock header matcher splits comma-joined values
 summary: wiremock header(name, value) splits request values on commas, so a comma-joined anthropic-beta value never equals the expected string and the mock 404s. Match the raw value with a closure.
 tags: [gotcha, testing, wiremock, aos-llm, headers]
 related: [aos-llm-transport, wiremock-dropped-server-keeps-port]
-sources: [crates/aos-llm/tests/transport.rs::get_stream_sends_betas, tasks/reports/T-0020.md, wiremock HeaderExactMatcher]
+sources: [crates/aos-llm/src/transport_tests.rs::get_stream_sends_betas, tasks/reports/T-0020.md, wiremock HeaderExactMatcher]
 status: active
 confidence: verified
-last_verified: 2026-11-30@1469b14
+last_verified: 2026-11-30@5c007bd
 ---
 **Symptom:** a mock declared with `header("anthropic-beta", "a-1,b-2")` answers 404 although the
 request carries that exact header. The client returns `Api 404`.
@@ -19,7 +19,7 @@ The transport sends the right header; the matcher is the problem. Found in T-002
 test failed first, then the matcher source was read).
 
 **Fix:** match the raw header string with a closure matcher that compares the whole value. Canonical
-example: `crates/aos-llm/tests/transport.rs::get_stream_sends_betas`.
+example: `crates/aos-llm/src/transport_tests.rs::get_stream_sends_betas`.
 
 **Detect earlier:** any wiremock 404 on a request with a comma-joined header points here. Any test that
 checks a multi-value header should assert the raw wire value, not the split form.
