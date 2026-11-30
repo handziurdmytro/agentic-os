@@ -1,7 +1,7 @@
 {
   "id": "T-0025",
   "title": "Ladder validity test: every aos-router rung maps to a valid aos-llm config",
-  "status": "todo",
+  "status": "done",
   "milestone": "M1",
   "kind": "test",
   "goal": "Add `aos-router = { workspace = true }` under `[dev-dependencies]` in crates/aos-llm/Cargo.toml (dev-only; aos-router does not depend on aos-llm, so no cycle). Run a plain `cargo check -p aos-llm --tests` first so Cargo.lock is updated, and commit the lock change. Create crates/aos-llm/tests/ladder.rs (file-level `#![allow(clippy::unwrap_used, clippy::expect_used)]`) iterating `aos_router::LADDER` with three tests: every_ladder_advisor_pair_is_valid (for each `Rung::Model(c)` with `c.advisor == Some(a)`, `AdvisorTool::new(&Model::from(c.tier), Model::from(a))` is Ok; assert at least one such rung exists so the test cannot pass vacuously); every_ladder_rung_effort_is_accepted (for each model rung, `GenerationConfig::new(&Model::from(c.tier), c.effort, ThinkingMode::Default)` is Ok); every_ladder_model_is_served (an `AnthropicProvider` built with `ApiKey::from_lookup(|_| Some(\"sk-test\".into()))` and a `ClientConfig` whose base_url is `http://127.0.0.1:1` returns `Some` from `ModelProvider::capabilities(Model::from(c.tier).as_str())` for every model rung and every advisor tier; nothing is sent). Production code is unchanged.",
@@ -50,5 +50,16 @@
     "cargo test -p aos-llm --test ladder --locked",
     "cargo clippy -p aos-llm --all-targets --locked -- -D warnings"
   ],
-  "attempts": []
+  "attempts": [
+    {
+      "n": 1,
+      "tier": "haiku",
+      "effort": "high",
+      "advisor": false,
+      "result": "pass",
+      "reason": "ladder validity tests over aos_router::LADDER; dev-dep only",
+      "date": "2026-11-30",
+      "report": "tasks/reports/T-0025.md"
+    }
+  ]
 }

@@ -4,11 +4,11 @@ type: module
 title: aos-router
 summary: Chooses the ladder rung for each node attempt and the next rung after a failed verification; policy and statistics, no model. Seam: Router.
 tags: [module, router]
-related: [adr-0004-routing-ladder]
-sources: [crates/aos-router/src/lib.rs, crates/aos-router/Cargo.toml]
+related: [adr-0004-routing-ladder, aos-llm, api-advisor-pairing]
+sources: [crates/aos-router/src/lib.rs, crates/aos-router/Cargo.toml, crates/aos-llm/tests/ladder.rs, tasks/T-0025.json]
 status: active
 confidence: verified
-last_verified: 2026-11-29@0000000
+last_verified: 2026-11-30@6e02f2a
 ---
 # aos-router
 
@@ -20,6 +20,7 @@ Seam: `Router` (route, escalate); data: `LADDER` — `crates/aos-router/src/lib.
 ## Invariants
 - LADDER starts at NoLlm, ends at fable/high, tiers never go down (check: src/lib.rs::tests::ladder_starts_without_llm_and_ends_at_fable)
 - Escalation is strictly upward; None means re-plan (check: M4 tests)
+- Every advisor rung of LADDER must be a valid aos-llm pair and every model rung an accepted effort; checked by the dev-only consumer aos-llm: `crates/aos-llm/tests/ladder.rs` (T-0025, verified). aos-llm is a test-only dependent; no production edge (see [aos-llm](aos-llm.md)).
 
 ## Status
 M0: LADDER constant + trait. M4: complexity table, adjustments, Beta-posterior cost rule, 5% exploration.

@@ -24,6 +24,7 @@ fastrand = { workspace = true }
 [dev-dependencies]
 wiremock = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+aos-router = { workspace = true }
 
 [lints]
 workspace = true
