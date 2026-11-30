@@ -20,7 +20,26 @@ pub enum Error {
     /// The operation is not implemented yet (M0 stub).
     #[error("not implemented yet: {0}")]
     Unimplemented(&'static str),
+    #[error(transparent)]
+    Store(#[from] aos_store::Error),
+    #[error(transparent)]
+    Model(#[from] aos_model::Error),
+    /// The event log violates a session invariant at `seq`.
+    #[error("corrupt session log at seq {seq}: {reason}")]
+    CorruptLog { seq: u64, reason: &'static str },
+    #[error("session already exists: {0}")]
+    SessionExists(SessionId),
+    #[error("session not found: {0}")]
+    SessionNotFound(SessionId),
+    #[error("session already completed: {0}")]
+    AlreadyCompleted(SessionId),
+    #[error("resume config mismatch: {0}")]
+    ConfigMismatch(&'static str),
+    #[error("invalid attempt spec: {0}")]
+    InvalidSpec(&'static str),
 }
+
+pub mod state;
 
 /// Result alias for aos-harness.
 pub type Result<T> = std::result::Result<T, Error>;

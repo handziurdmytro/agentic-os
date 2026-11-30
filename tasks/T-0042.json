@@ -1,7 +1,7 @@
 {
   "id": "T-0042",
   "title": "aos-harness: session state projection from the event log",
-  "status": "todo",
+  "status": "done",
   "milestone": "M2",
   "kind": "harness",
   "goal": "In crates/aos-harness/src/lib.rs keep `Harness`, `AttemptSpec`, `AttemptOutcome` and `Error::Unimplemented` (the kernel adapts them in M3). Add error variants `Store(#[from] aos_store::Error)`, `Model(#[from] aos_model::Error)`, `CorruptLog { seq: u64, reason: &'static str }`, `SessionExists(SessionId)`, `SessionNotFound(SessionId)`, `AlreadyCompleted(SessionId)`, `ConfigMismatch(&'static str)`, `InvalidSpec(&'static str)`, and `pub mod state;`. New src/state.rs, pure, no I/O. `SessionConfig { task, model: ModelRef, effort: Option<Effort>, workdir: String, tools: Vec<String>, max_output_tokens: u32 }`. `PendingCall { call_id: String, name: String, input: Value, started: bool }`. `SessionState { config, messages: Vec<ChatMessage>, turns: u32, spend: Spend, pending: Vec<PendingCall>, last_end: Option<RunEndReason>, next_seq: u64 }`. All Serialize + Deserialize with invariant docs. `pub fn user_task_message(task: &str, workdir: &str) -> ChatMessage`: role User, one Text part \"Working directory: {workdir}\\n\\nTask:\\n{task}\". `pub fn tool_results_message(results: &[(String, String, bool)]) -> ChatMessage`: role User, one `Part::ToolResult { call_id, content: vec![Part::Text], is_error }` per call, in the given order. `pub fn project(events: &[Event]) -> Result<SessionState>`. Empty input is `SessionNotFound`. The first event must be SessionStarted, and seqs must be 0,1,2,..; otherwise `CorruptLog`. messages[0] = user_task_message. ModelResponded: decode `message` as ChatMessage with role Assistant (else CorruptLog), push it, set turns = turn, add spend field by field with saturation, and make its ToolCall parts the pending list (started = false). ToolStarted on a pending call id sets started (an unknown id is CorruptLog). ToolFinished records a result; when every pending call has a result, push tool_results_message in call order and clear pending. RunEnded sets last_end. RunStarted, ToolApproval and Unknown change nothing. next_seq = last seq + 1. Unit tests `state::tests::{projects_task_and_turns, tool_results_grouped_in_call_order, unfinished_calls_stay_pending, spend_sums_all_turns, missing_session_started_is_corrupt, seq_gap_is_corrupt, unknown_kinds_are_skipped, last_run_end_wins}`.",
@@ -49,5 +49,16 @@
     "cargo clippy -p aos-harness --all-targets -- -D warnings",
     "cargo check --workspace --all-targets"
   ],
-  "attempts": []
+  "attempts": [
+    {
+      "n": 1,
+      "tier": "sonnet",
+      "effort": "medium",
+      "advisor": false,
+      "result": "pass",
+      "reason": "all verify green; state projection with corrupt-log checks",
+      "date": "2026-11-30",
+      "report": "tasks/reports/T-0042.md"
+    }
+  ]
 }
