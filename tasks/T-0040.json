@@ -1,7 +1,7 @@
 {
   "id": "T-0040",
   "title": "aos-tools core: ToolContext root, path confinement, read tracker, ToolSet",
-  "status": "todo",
+  "status": "done",
   "milestone": "M2",
   "kind": "tools",
   "goal": "In crates/aos-tools/src/lib.rs: (1) Replace `Error::Unimplemented` with `InvalidInput(String)`, `Io { op: &'static str, kind: std::io::ErrorKind }`, `Sandbox(#[from] aos_sandbox::Error)`, `DuplicateTool(String)`, `InvalidToolName(String)`. (2) `ToolContext { sandbox: SandboxId, root: PathBuf }`; its doc states that `root` is absolute and canonical and that every path a tool touches resolves inside it. (3) Document the `Tool::execute` contract: a failure caused by the model's input (bad path, stale file, no match) is `Ok(ToolOutput { is_error: true, .. })`; `Err` is an infrastructure failure; the harness turns both into is_error results and never aborts the run. (4) Declare `pub mod path; pub mod tracker; pub mod toolset; pub mod schema; pub mod fs; pub mod search; pub mod bash;` and re-export `ToolSet`, `ReadTracker`. Create `fs.rs`, `search.rs` and `bash.rs` as one-line `//!` stubs; T-0043, T-0044 and T-0045 fill them. New files: path.rs has `pub fn resolve(root: &Path, requested: &str) -> Result<PathBuf, PathError>`. It rejects an empty path. It joins a relative path to root, and accepts an absolute path only inside root. It normalises `.` and `..` lexically, then canonicalizes the longest existing ancestor and requires it to start with root (this blocks symlink escapes). A not-yet-existing file under an existing directory is allowed. `PathError` (thiserror): `Empty`, `OutsideRoot`. tracker.rs has `ReadTracker`: Mutex<HashMap<PathBuf, [u8; 32]>> of sha256 digests; `record(&self, path, bytes)` and `check(&self, path, current: &[u8]) -> Result<(), Staleness>` with `Staleness::{NotRead, Changed}`. Its doc says it is in-memory per run and empty after a resume, so an edit then needs a fresh read (fail-safe). toolset.rs has `ToolSet::new(Vec<Arc<dyn Tool>>) -> Result<ToolSet>`. It rejects names that do not match ^[a-zA-Z0-9_-]{1,64}$ (checked by hand, no regex) and duplicate names. It provides `specs()` in insertion order, `get(name)` and `names()`, and no method that adds or removes tools (I8). schema.rs has `pub fn check_strict_schema(schema: &Value) -> Result<(), String>`. It requires a top-level object with `type: object` and `additionalProperties: false`, recursively. It allows only the keywords type, properties, required, description, additionalProperties, items, enum. Unit tests: path::tests::{relative_inside_ok, dotdot_escape_rejected, absolute_outside_rejected, symlink_escape_rejected, new_file_in_existing_dir_ok}, tracker::tests::{unread_is_not_read, changed_is_stale, rerecord_after_write_is_fresh}, toolset::tests::{duplicate_name_rejected, invalid_name_rejected, specs_keep_insertion_order}, schema::tests::{accepts_closed_object, rejects_open_object_and_unknown_keyword}.",
@@ -56,5 +56,26 @@
     "cargo clippy -p aos-tools --all-targets -- -D warnings",
     "cargo check --workspace --all-targets"
   ],
-  "attempts": []
+  "attempts": [
+    {
+      "n": 1,
+      "tier": "sonnet",
+      "effort": "medium",
+      "advisor": true,
+      "result": "fail",
+      "reason": "path::resolve lets dangling symlinks escape root; no test",
+      "date": "2026-11-30",
+      "report": "tasks/reports/T-0040.md"
+    },
+    {
+      "n": 2,
+      "tier": "opus",
+      "effort": "medium",
+      "advisor": true,
+      "result": "pass",
+      "reason": "dangling-symlink escape fixed via per-component symlink_metadata; tests added",
+      "date": "2026-11-30",
+      "report": "tasks/reports/T-0040.md"
+    }
+  ]
 }

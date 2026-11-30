@@ -41,3 +41,5 @@
 {"id":"T-0037","kind":"types","complexity":2,"tier":"haiku","effort":"high","advisor":false,"result":"pass","attempts":1,"cost_usd":null,"date":"2026-11-30"}
 {"id":"T-0038","kind":"store","complexity":2,"tier":"haiku","effort":"high","advisor":false,"result":"pass","attempts":1,"cost_usd":null,"date":"2026-11-30"}
 {"id":"T-0039","kind":"store","complexity":3,"tier":"sonnet","effort":"medium","advisor":false,"result":"pass","attempts":1,"cost_usd":null,"date":"2026-11-30"}
+{"id":"T-0040","kind":"tools","complexity":4,"tier":"sonnet","effort":"medium","advisor":true,"result":"fail","attempts":2,"cost_usd":null,"date":"2026-11-30"}
+{"id":"T-0040","kind":"tools","complexity":4,"tier":"opus","effort":"medium","advisor":true,"result":"pass","attempts":2,"cost_usd":null,"date":"2026-11-30"}

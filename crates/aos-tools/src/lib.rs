@@ -8,17 +8,47 @@
 //! (changing tools invalidates the prompt cache); edits fail if the file changed since it was read.
 #![forbid(unsafe_code)]
 
+use std::path::PathBuf;
+
 use aos_core::BoxFuture;
 use aos_sandbox::SandboxId;
 use serde::{Deserialize, Serialize};
+
+pub mod bash;
+pub mod fs;
+pub mod path;
+pub mod schema;
+pub mod search;
+pub mod toolset;
+pub mod tracker;
+
+pub use toolset::ToolSet;
+pub use tracker::ReadTracker;
 
 /// Errors of aos-tools.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
-    /// The operation is not implemented yet (M0 stub).
-    #[error("not implemented yet: {0}")]
-    Unimplemented(&'static str),
+    /// The tool input was malformed.
+    #[error("invalid input: {0}")]
+    InvalidInput(String),
+    /// An I/O operation failed.
+    #[error("io error during {op}: {kind:?}")]
+    Io {
+        /// The operation that failed.
+        op: &'static str,
+        /// The I/O error kind.
+        kind: std::io::ErrorKind,
+    },
+    /// The sandbox failed.
+    #[error(transparent)]
+    Sandbox(#[from] aos_sandbox::Error),
+    /// Two tools in a set share a name.
+    #[error("duplicate tool name: {0}")]
+    DuplicateTool(String),
+    /// A tool name does not match `^[a-zA-Z0-9_-]{1,64}$`.
+    #[error("invalid tool name: {0}")]
+    InvalidToolName(String),
 }
 
 /// Result alias for aos-tools.
@@ -56,15 +86,23 @@ pub struct ToolOutput {
     pub is_error: bool,
 }
 
-/// Per-call context. Invariant: holds no secrets.
+/// Per-call context. Invariant: holds no secrets; `root` is absolute and canonical, and every
+/// path a tool touches resolves inside it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolContext {
+    /// The sandbox this call runs in.
     pub sandbox: SandboxId,
+    /// Absolute, canonical worktree root; the confinement boundary for file tools.
+    pub root: PathBuf,
 }
 
 /// A callable tool.
 pub trait Tool: Send + Sync {
+    /// The spec shown to the model.
     fn spec(&self) -> ToolSpec;
+    /// Run the tool. A failure caused by the model's input (bad path, stale file, no match) is
+    /// `Ok(ToolOutput { is_error: true, .. })`; `Err` is an infrastructure failure. The harness
+    /// turns both into `is_error` results and never aborts the run.
     fn execute<'a>(
         &'a self,
         ctx: &'a ToolContext,
