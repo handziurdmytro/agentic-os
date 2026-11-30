@@ -5,10 +5,10 @@ title: aos-cli
 summary: Binary `aos`: run, resume and events over the in-process harness; terminal approver and plain-line spend output. Composition root for the Anthropic adapter. Ratatui TUI deferred.
 tags: [module, cli]
 related: [aos-kernel, aos-api, aos-harness, aos-tools, aos-store, aos-model, aos-llm-provider, aos-sandbox, adr-0009-provider-neutral-model-seam, adr-0011-per-run-spend-ledger, adr-0014-irreversible-tool-approval-and-sandbox-policy, adr-0015-spend-carried-across-resume]
-sources: [crates/aos-cli/src/lib.rs, crates/aos-cli/src/main.rs, crates/aos-cli/src/app.rs, crates/aos-cli/src/args.rs, crates/aos-cli/src/approve.rs, crates/aos-cli/src/render.rs, crates/aos-cli/README.md, crates/aos-cli/Cargo.toml, tasks/T-0050.json]
+sources: [crates/aos-cli/src/lib.rs, crates/aos-cli/src/main.rs, crates/aos-cli/src/app.rs, crates/aos-cli/src/args.rs, crates/aos-cli/src/approve.rs, crates/aos-cli/src/render.rs, crates/aos-cli/README.md, crates/aos-cli/Cargo.toml, crates/aos-cli/tests/e2e.rs, crates/aos-cli/tests/fixtures, tasks/T-0050.json, tasks/T-0051.json]
 status: active
 confidence: verified
-last_verified: 2026-12-01@0e711ae
+last_verified: 2026-12-01@0c6c105
 ---
 # aos-cli
 
@@ -38,7 +38,9 @@ the network.
   `app::exit_code(RunEndReason)`; test: `app::tests::exit_codes_map_reasons`. `AppError::exit_code`
   returns 2 only for configuration variants.
 - `resume` charges the session's earlier spend to the new ledger with `reserve(prior)` then `settle(prior)`
-  before any model call (ADR-0015, amends ADR-0011). Verified by reading `app::resume_task`; untested.
+  before any model call (ADR-0015, amends ADR-0011). Test: tests/e2e.rs::e2e_resume_after_turn_limit
+  (T-0051, 2026-12-01): a fresh ledger at the resumed `/v1/messages` call already holds the first run's
+  summed `ModelResponded` cost; the reserve/settle order itself is read in `app::resume_task`.
 - Irreversible tool calls need an explicit `y`/`yes`; there is no auto-approve flag. Non-interactive
   (stdin or stderr not a TTY) denies without reading stdin or printing a prompt. Only `y`/`yes`
   (trimmed, case-insensitive) allows; EOF, read error, write error or a panicked read denies
@@ -55,7 +57,7 @@ the network.
   config or refuse; otherwise a confined session silently resumes unconfined (ADR-0014 forbids fallback).
   Owner decision needed on how the choice is persisted (verified by reading `app::resume_task`, 2026-12-01).
 - `bash_is_confined` returns false for every input until the sandbox card lands.
-- No end-to-end run exists; the wiremock-backed run and resume path is card T-0051.
+- No live run exists: tests/e2e.rs (T-0051) uses wiremock, so a real-key run is still owner-only.
 
 ## Decisions (cheap to reverse)
 - Approval prompt and errors go to stderr; stdout stays free for the final outcome — T-0049, 2026-11-30.
@@ -68,6 +70,7 @@ the network.
 
 ## Status
 M2 (T-0050): `run`, `resume` and `events` are wired in `app.rs` and `main.rs`; `args.rs` holds the clap
-definitions. Plain lines, no TUI (ratatui deferred). Unit tests only; the e2e test is T-0051. Config is
+definitions. Plain lines, no TUI (ratatui deferred). Unit tests plus tests/e2e.rs (T-0051: run, budget
+stop, resume, denied bash; wiremock Anthropic, real SqliteEventLog, offline). Config is
 read from `AOS_MAX_SPEND_USD`, `AOS_MAX_REQUESTS_PER_MINUTE`, `XDG_STATE_HOME`/`HOME`; user docs in
 `crates/aos-cli/README.md`.

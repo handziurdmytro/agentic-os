@@ -54,3 +54,4 @@
 {"id":"T-0048","kind":"harness","complexity":4,"tier":"sonnet","effort":"medium","advisor":true,"result":"pass","attempts":1,"cost_usd":null,"date":"2026-11-30"}
 {"id":"T-0049","kind":"cli","complexity":2,"tier":"haiku","effort":"high","advisor":false,"result":"pass","attempts":1,"cost_usd":null,"date":"2026-11-30"}
 {"id":"T-0050","kind":"cli","complexity":3,"tier":"sonnet","effort":"medium","advisor":false,"result":"pass","attempts":1,"cost_usd":null,"date":"2026-11-30"}
+{"id":"T-0051","kind":"test","complexity":3,"tier":"sonnet","effort":"medium","advisor":false,"result":"pass","attempts":1,"cost_usd":null,"date":"2026-11-30"}

@@ -1,7 +1,7 @@
 {
   "id": "T-0051",
   "title": "aos-cli e2e: wiremock Anthropic run, budget stop, resume, denied bash",
-  "status": "todo",
+  "status": "done",
   "milestone": "M2",
   "kind": "test",
   "goal": "New crates/aos-cli/tests/e2e.rs (tokio, wiremock, tempfile; file-level clippy allow) and hand-written SSE fixtures under crates/aos-cli/tests/fixtures/ (model claude-sonnet-5-5, with usage in message_start and message_delta, in the format of crates/aos-llm/tests/fixtures/sse/tool_use.sse and text.sse). Build `aos_llm::AnthropicProvider::new(ClientConfig { base_url: server.uri(), short timeout, max_retries 0 }, ApiKey::from_lookup(|_| Some(\"sk-test\".into())), ledger)`. Mount the count_tokens response (gotcha billed-call-sends-count-tokens-first). Serve /v1/messages responses in order through a small custom `wiremock::Respond` that pops scripted SSE bodies (content-type text/event-stream). Drive `aos_cli::app::run_task` / `resume_task` with a tempdir workdir, a separate tempdir db and a scripted approver. Tests: `e2e_run_reads_file_and_completes` (turn 1 is tool_use read_file of a seeded file, turn 2 is end_turn text; exit 0; the SQLite log read through SqliteEventLog has kinds session_started, run_started, model_responded, tool_started, tool_finished, model_responded, run_ended{completed}; the ToolFinished content holds the file text; output contains `remaining`), `e2e_budget_cap_stops_before_send` (ledger cap 1 micro-USD; exit 3; zero POSTs to /v1/messages, filtered by path; RunEnded{budget_exceeded} logged), `e2e_resume_after_turn_limit` (max_turns 1 gives exit 4; resume_task with the next scripted response gives exit 0; seqs contiguous from 0), `e2e_bash_denied_when_non_interactive` (the model calls bash `touch made`, the approver is a non-interactive TerminalApprover, `made` does not exist, ToolApproval{approved:false} is logged). Before writing fixtures, read crates/aos-llm/src/convert.rs to confirm how tool_use maps to ToolCall.",
@@ -51,5 +51,16 @@
     "cargo test -p aos-cli --test e2e",
     "cargo clippy -p aos-cli --all-targets -- -D warnings"
   ],
-  "attempts": []
+  "attempts": [
+    {
+      "n": 1,
+      "tier": "sonnet",
+      "effort": "medium",
+      "advisor": false,
+      "result": "pass",
+      "reason": "all verify green; 4 wiremock e2e incl. resume spend preload",
+      "date": "2026-11-30",
+      "report": "tasks/reports/T-0051.md"
+    }
+  ]
 }
