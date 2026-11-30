@@ -1,0 +1,50 @@
+{
+  "id": "T-0037",
+  "title": "aos-core: M2 event kinds for sessions, model turns, tools, run end",
+  "status": "todo",
+  "milestone": "M2",
+  "kind": "types",
+  "goal": "In crates/aos-core/src/event.rs add these `EventKind` variants with exactly these names and fields; serde tags come from the existing snake_case rename. (a) `SessionStarted { task: String, model: ModelRef, effort: Option<Effort>, workdir: String, tools: Vec<String>, max_output_tokens: u32 }`: the configuration fixed for the whole session (I8). (b) `RunStarted { max_turns: u32, resumed: bool }`: one per CLI invocation, first run and each resume. (c) `ModelResponded { turn: u32, message: serde_json::Value, stop: String, spend: Spend, cost_known: bool }`: `turn` is 1-based and counts across the session; `message` is a serialized `aos_model::ChatMessage` with role assistant, kept verbatim including opaque parts; `stop` is the snake_case `aos_model::StopReason`; `cost_known` is false when the provider reported `Cost::Unknown`. (d) `ToolStarted { call_id: String, name: String, input: serde_json::Value }`: appended before the tool runs. (e) `ToolApproval { call_id: String, approved: bool }`. (f) `ToolFinished { call_id: String, content: String, is_error: bool }`. (g) `RunEnded { reason: RunEndReason, detail: Option<String> }`. Add `RunEndReason` (Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, snake_case): `Completed`, `TurnLimit`, `BudgetExceeded`, `RateLimited`, `ModelStopped`, `Error`, and `#[serde(other)] Unknown`. Re-export `RunEndReason` from lib.rs. Every new type and variant gets a doc comment that states its invariant. Keep `#[non_exhaustive]` and the existing variants. New tests in `event::tests`: `m2_kinds_round_trip` (each new variant serializes and deserializes back equal), `m2_kind_tags_are_snake_case` (the `type` tags are exactly session_started, run_started, model_responded, tool_started, tool_approval, tool_finished, run_ended), `run_end_reason_unknown_deserializes` (\"from_the_future\" becomes Unknown). The existing `unknown_event_kind_deserializes` must still pass.",
+  "why": "ADR-0002: the session log is the source of truth, and the M2 context window is rebuilt from it on resume. aos-core cannot depend on aos-model (aos-model depends on aos-core), so chat messages go in as raw `serde_json::Value`. The harness owns the typed projection. Storing the whole assistant message keeps thinking blocks (Part::Opaque) byte-exact, and they must be replayed unchanged to the same model (gotcha api-thinking-blocks-model-bound). SessionStarted records model, effort and tool names so a resume cannot switch any of them (I8). ToolStarted exists so the log shows a call began before it had effect: on resume, a started call without ToolFinished is never re-run. Unknown run-end reasons must deserialize (forward-compatible serde); the unit Unknown variant re-serializes differently, which is acceptable because events are never rewritten (gotcha serde-unit-unknown-variant-rewrites-value).",
+  "acceptance": [
+    "`cargo test -p aos-core --lib event::` passes and includes m2_kinds_round_trip, m2_kind_tags_are_snake_case, run_end_reason_unknown_deserializes and unknown_event_kind_deserializes",
+    "`aos_core::RunEndReason` is re-exported from crates/aos-core/src/lib.rs",
+    "`cargo tree -p aos-core -e normal` still shows only serde, serde_json and thiserror as direct deps (I6)",
+    "`cargo check --workspace --all-targets` and `cargo clippy -p aos-core --all-targets -- -D warnings` pass"
+  ],
+  "scope": {
+    "read": [
+      ".claude/rules/rust.md",
+      "crates/aos-core/src/event.rs",
+      "crates/aos-core/src/lib.rs",
+      "crates/aos-core/src/budget.rs",
+      "crates/aos-core/src/model.rs",
+      "crates/aos-model/src/chat.rs"
+    ],
+    "write": [
+      "crates/aos-core/src/event.rs",
+      "crates/aos-core/src/lib.rs"
+    ]
+  },
+  "deps": [],
+  "complexity": 2,
+  "risk": "medium",
+  "tier": "haiku",
+  "effort": "high",
+  "advisor": false,
+  "context_budget_tokens": 14000,
+  "kb_refs": [
+    "adr-0002-event-log-source-of-truth",
+    "forward-compatible-serde",
+    "serde-unit-unknown-variant-rewrites-value",
+    "aos-core"
+  ],
+  "verify": [
+    "cargo fmt --all --check",
+    "test \"$(cargo test -q -p aos-core --lib -- --list 2>/dev/null | grep -cE '^event::tests::(unknown_event_kind_deserializes|m2_kinds_round_trip|m2_kind_tags_are_snake_case|run_end_reason_unknown_deserializes): test$')\" -eq 4",
+    "cargo test -p aos-core",
+    "cargo clippy -p aos-core --all-targets -- -D warnings",
+    "cargo check --workspace --all-targets"
+  ],
+  "attempts": []
+}

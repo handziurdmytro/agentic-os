@@ -1,0 +1,65 @@
+{
+  "id": "T-0046",
+  "title": "aos-harness: AgentLoop start, tool dispatch, approval seam, limits",
+  "status": "todo",
+  "milestone": "M2",
+  "kind": "harness",
+  "goal": "New crates/aos-harness/src/approval.rs. `ApprovalRequest { call_id: String, tool: String, input: Value, risk: aos_tools::Risk }` (Serialize, Deserialize, invariant doc). `pub trait Approver: Send + Sync { fn approve<'a>(&'a self, req: &'a ApprovalRequest) -> BoxFuture<'a, bool>; }`. `DenyAll` implements it. New src/agent.rs. `AgentLoop::new(provider: Arc<dyn ModelProvider>, log: Arc<dyn EventLog>, tools: ToolSet, approver: Arc<dyn Approver>, ctx: ToolContext)`. `RunSpec { session, task, model: ModelRef, effort: Option<Effort>, workdir: String, max_turns: u32, max_output_tokens: u32 }`. `RunOutcome { session, reason: RunEndReason, turns: u32, spend: Spend, final_text: Option<String> }`. `pub async fn start(&self, spec: RunSpec, observer: &(dyn Fn(&Event) + Send + Sync)) -> Result<RunOutcome>`. It refuses max_turns 0 or max_output_tokens 0 (InvalidSpec) and a session whose next_seq != 0 (SessionExists). It appends SessionStarted (tools = ToolSet::names()) and RunStarted{resumed:false}. Each event is appended one at a time with the locally tracked seq and `at_unix_ms` from SystemTime, then passed to `observer`. A store error aborts with Error::Store. The loop lives in a `pub(crate)` fn that T-0048 reuses. Before each model call, if this invocation has made max_turns calls, append RunEnded{TurnLimit} and return. The request is built by `pub(crate) fn build_request(config, messages, tools) -> ChatRequest`: system = [Text(SYSTEM_PROMPT)] (a static const: role, the tools, work only in the working directory, read before edit, end with a short summary); tools from ToolSet specs without risk; fixed model, effort, max_output_tokens; `cache = [CacheHint { after_message: messages.len() - 1 }]`; advisor None. Send. `Error::Spend(BudgetExceeded)`: append RunEnded{BudgetExceeded, detail: error Display}, return Ok. `Error::Spend(RateLimited{retry_after_ms})`: `tokio::time::sleep(min(retry_after_ms, 60_000))`, retry once; a second RateLimited is RunEnded{RateLimited}, Ok. Any other error: append RunEnded{Error, detail}, return Err(Error::Model). On a response, append ModelResponded (Priced(x) gives cost x, known; Free gives 0, known; Unknown gives 0, cost_known false). If it has ToolCall parts: for each call, in order, append ToolStarted. An unknown tool is ToolFinished is_error. An Irreversible tool calls `approver.approve` and appends ToolApproval; a denial is ToolFinished is_error \"denied: irreversible tool calls need the user's approval\" and the tool is not executed. Otherwise execute: Ok(out) becomes ToolFinished{out}; Err(e) becomes ToolFinished{is_error, e Display}. Then push `state::tool_results_message` and continue. Without tool calls: EndTurn is RunEnded{Completed}, final_text = joined Text parts; any other stop is RunEnded{ModelStopped, detail: stop}. Tests in new crates/aos-harness/tests/agent.rs (tokio, FakeProvider with all capabilities, MemoryEventLog, test tools Echo/ReadOnly, Danger/Irreversible with an execution counter, Failing returns Err; file-level clippy allow): `runs_tool_then_completes` (exact event kind order; the 2nd request ends with the ToolResult), `requests_keep_model_tools_effort_system_fixed` (also cache hint = last index), `irreversible_denied_by_default` (0 executions), `irreversible_runs_when_approved`, `budget_exceeded_ends_cleanly`, `turn_limit_stops_run`, `tool_error_becomes_error_result`, `start_refuses_existing_session`, `per_turn_spend_logged`.",
+  "why": "This is the M2 core: a minimal Claude Code loop on one model. Every state change is appended before it takes effect (ADR-0002); ToolStarted comes before execution so a crash can never cause a silent re-run. Model, tools, effort and system prompt are fixed for the session, and the moving cache breakpoint at the last message caches the whole prefix (I8, api-cache-invalidators). Spend limits come from ADR-0011 (accepted): BudgetExceeded is a clean stop with a logged reason, never a crash, so the owner can raise AOS_MAX_SPEND_USD and resume. Irreversible tools are never auto-approved (aos-tools Risk invariant). The approver is a seam so the CLI can prompt on a TTY and tests can script decisions. Jev and any model are excluded from approvals (ADR-0010). Tests use FakeProvider only (no real API).",
+  "acceptance": [
+    "`cargo test -p aos-harness --test agent` passes and includes the 9 named tests",
+    "Irreversible tools never run without approval: irreversible_denied_by_default asserts 0 executions and a logged ToolApproval{approved:false}",
+    "`aos_harness::{AgentLoop, RunSpec, RunOutcome}` and `aos_harness::approval::{Approver, ApprovalRequest, DenyAll}` are public",
+    "`cargo test -p aos-harness`, `cargo clippy -p aos-harness --all-targets -- -D warnings` and `cargo check --workspace --all-targets` pass"
+  ],
+  "scope": {
+    "read": [
+      ".claude/rules/rust.md",
+      "crates/aos-harness/src/lib.rs",
+      "crates/aos-harness/src/state.rs",
+      "crates/aos-model/src/chat.rs",
+      "crates/aos-model/src/provider.rs",
+      "crates/aos-model/src/fake.rs",
+      "crates/aos-model/src/error.rs",
+      "crates/aos-model/src/spend.rs",
+      "crates/aos-tools/src/lib.rs",
+      "crates/aos-tools/src/toolset.rs",
+      "crates/aos-store/src/lib.rs",
+      "crates/aos-store/src/memory.rs",
+      "crates/aos-core/src/event.rs"
+    ],
+    "write": [
+      "crates/aos-harness/src/lib.rs",
+      "crates/aos-harness/src/agent.rs",
+      "crates/aos-harness/src/approval.rs",
+      "crates/aos-harness/tests/agent.rs"
+    ]
+  },
+  "deps": [
+    "T-0038",
+    "T-0040",
+    "T-0042"
+  ],
+  "complexity": 4,
+  "risk": "high",
+  "tier": "sonnet",
+  "effort": "medium",
+  "advisor": true,
+  "context_budget_tokens": 45000,
+  "kb_refs": [
+    "aos-harness",
+    "adr-0002-event-log-source-of-truth",
+    "adr-0011-per-run-spend-ledger",
+    "api-cache-invalidators",
+    "trait-seam",
+    "clippy-unwrap-in-integration-tests"
+  ],
+  "verify": [
+    "cargo fmt --all --check",
+    "test \"$(cargo test -q -p aos-harness --test agent -- --list 2>/dev/null | grep -cE '^(runs_tool_then_completes|requests_keep_model_tools_effort_system_fixed|irreversible_denied_by_default|irreversible_runs_when_approved|budget_exceeded_ends_cleanly|turn_limit_stops_run|tool_error_becomes_error_result|start_refuses_existing_session|per_turn_spend_logged): test$')\" -eq 9",
+    "cargo test -p aos-harness",
+    "cargo clippy -p aos-harness --all-targets -- -D warnings",
+    "cargo check --workspace --all-targets"
+  ],
+  "attempts": []
+}

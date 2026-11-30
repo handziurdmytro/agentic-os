@@ -1,0 +1,49 @@
+{
+  "id": "T-0038",
+  "title": "aos-store: typed errors, batch rules and in-memory EventLog",
+  "status": "todo",
+  "milestone": "M2",
+  "kind": "store",
+  "goal": "In crates/aos-store/src/lib.rs replace `Error::Unimplemented` with: `SeqConflict { session: SessionId, expected: u64, got: u64 }`, `InvalidBatch(&'static str)`, `Corrupt { session: SessionId, seq: u64 }`, `Backend(String)`. Keep `#[non_exhaustive]`. Add `pub(crate) fn check_batch(events: &[Event], next: u64) -> Result<()>` for every backend. An empty batch is Ok (append is a no-op). All events must share one session, else InvalidBatch. The first seq must equal `next`, else SeqConflict. Seqs must increase by exactly 1, else InvalidBatch. An `EventKind::Unknown` event is InvalidBatch, because it would lose its payload. Write the `EventLog` method docs as contracts: append is all-or-nothing; read returns seq >= from in order; next_seq is 0 for an unknown session. New crates/aos-store/src/memory.rs: `pub struct MemoryEventLog` (Default; `std::sync::Mutex<HashMap<SessionId, Vec<Event>>>`; a poisoned lock is recovered with `into_inner`). It implements `EventLog` with `Box::pin(async move {..})`, and its futures complete on the first poll. Re-export it from lib.rs. Tests in `memory::tests` drive futures with a no-op-waker `block_on`, as crates/aos-model/src/fake.rs::tests does (no runtime): `append_then_read_in_order`, `wrong_first_seq_conflicts`, `non_contiguous_batch_rejected_atomically` (nothing is stored), `mixed_session_batch_rejected`, `unknown_kind_rejected`, `next_seq_of_empty_session_is_zero`, `read_from_offset`. Add a compile check `fn _assert_dyn(_: &dyn EventLog) {}` in the tests.",
+  "why": "Harness tests (T-0046, T-0048) need an EventLog with no I/O, and the SQLite backend (T-0039) needs the same batch rules. Putting the rules in one shared function keeps both backends identical (pattern trait-seam). Optimistic concurrency on the first seq is how ADR-0002 prevents two writers from interleaving in one session. Refusing Unknown events is conservative: a reader that does not know a kind holds only the tag, so writing it back would destroy data a newer version wrote. The fake is always compiled, not behind a feature, because the full gate would skip a feature-gated test (gotcha feature-gated-tests-skipped-by-workspace).",
+  "acceptance": [
+    "`cargo test -p aos-store --lib memory::` passes and includes append_then_read_in_order, wrong_first_seq_conflicts, non_contiguous_batch_rejected_atomically, mixed_session_batch_rejected, unknown_kind_rejected, next_seq_of_empty_session_is_zero, read_from_offset",
+    "`rg -n 'Unimplemented' crates/aos-store/src` finds nothing",
+    "`aos_store::MemoryEventLog` is re-exported from crates/aos-store/src/lib.rs",
+    "`cargo clippy -p aos-store --all-targets -- -D warnings` and `cargo check --workspace --all-targets` pass"
+  ],
+  "scope": {
+    "read": [
+      ".claude/rules/rust.md",
+      "crates/aos-store/src/lib.rs",
+      "crates/aos-core/src/event.rs",
+      "crates/aos-core/src/ids.rs",
+      "crates/aos-model/src/fake.rs"
+    ],
+    "write": [
+      "crates/aos-store/src/lib.rs",
+      "crates/aos-store/src/memory.rs"
+    ]
+  },
+  "deps": [],
+  "complexity": 2,
+  "risk": "medium",
+  "tier": "haiku",
+  "effort": "high",
+  "advisor": false,
+  "context_budget_tokens": 14000,
+  "kb_refs": [
+    "aos-store",
+    "adr-0002-event-log-source-of-truth",
+    "trait-seam"
+  ],
+  "verify": [
+    "cargo fmt --all --check",
+    "test \"$(cargo test -q -p aos-store --lib -- --list 2>/dev/null | grep -cE '^memory::tests::(append_then_read_in_order|wrong_first_seq_conflicts|non_contiguous_batch_rejected_atomically|mixed_session_batch_rejected|unknown_kind_rejected|next_seq_of_empty_session_is_zero|read_from_offset): test$')\" -eq 7",
+    "! rg -n 'Unimplemented' crates/aos-store/src",
+    "cargo test -p aos-store",
+    "cargo clippy -p aos-store --all-targets -- -D warnings",
+    "cargo check --workspace --all-targets"
+  ],
+  "attempts": []
+}

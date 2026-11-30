@@ -1,0 +1,52 @@
+{
+  "id": "T-0049",
+  "title": "aos-cli: terminal approver (default deny) and event/spend rendering",
+  "status": "todo",
+  "milestone": "M2",
+  "kind": "cli",
+  "goal": "In crates/aos-cli/src/lib.rs keep `Target` and add `pub mod approve; pub mod render;`. New src/approve.rs: `TerminalApprover` implements `aos_harness::approval::Approver`. It holds a boxed `BufRead + Send` input and a `Write + Send` output behind a Mutex, plus `interactive: bool`. `TerminalApprover::new(input, output, interactive)`. `TerminalApprover::stdio()` uses stdin and stderr, with interactive = stdin.is_terminal() && stderr.is_terminal() (std::io::IsTerminal). `approve`: when not interactive, it returns false without reading or printing a prompt. When interactive, it writes `irreversible tool call: <tool>`, the input as pretty JSON truncated to 2000 chars, then `Allow? [y/N] `, and reads one line. Only `y` or `yes` (trimmed, case-insensitive) is true; EOF or a read error is false. Blocking reads run in `tokio::task::spawn_blocking` or are documented as acceptable for a single agent. There is no auto-approve option. New src/render.rs, pure fns: `format_usd(MicroUsd) -> String` with integer math only, `$D.DDDDDD` (e.g. 12_345 gives `$0.012345`). `render_event(ev: &Event, remaining: MicroUsd) -> Option<String>`: ModelResponded gives `turn N: in I out O cache r R w W, cost $X, remaining $Y` (`cost unpriced` when !cost_known). ToolStarted gives `  -> <name> <compact input truncated to 200 chars>`. ToolApproval gives `  approval: allowed|denied`. ToolFinished with is_error gives `  tool error: <first line, 200 chars>`. RunEnded gives `run ended: <reason>[: detail]`. Other kinds give None. `render_outcome(&RunOutcome, remaining) -> String` gives reason, turns, total spend, remaining and final text. Unit tests: `approve::tests::{non_interactive_denies_without_reading, yes_allows, other_answers_deny, eof_denies}`, `render::tests::{usd_formats_with_integer_math, model_turn_line_shows_spend_and_remaining, unpriced_turn_says_unpriced}`.",
+  "why": "Owner requirements: Irreversible tools require interactive confirmation and default to deny when non-interactive; the run prints spend per turn and the remaining budget. A piped or scripted run (CI, cron, nohup) must never approve anything by accident, so non-interactive means deny without even reading stdin. There is deliberately no --yes flag (Risk invariant: Irreversible is never auto-approved). Rendering is pure and in the lib, so it is unit-tested and reused by the app (T-0050). Money is formatted with integers only (invariant I10). Output never includes environment values; the API key is never available to this crate (I1).",
+  "acceptance": [
+    "`cargo test -p aos-cli --lib` passes and includes the 4 approve::tests and 3 render::tests named in the goal",
+    "No float money: `rg -n 'f32|f64' crates/aos-cli/src/render.rs` finds nothing",
+    "`cargo clippy -p aos-cli --all-targets -- -D warnings` passes"
+  ],
+  "scope": {
+    "read": [
+      ".claude/rules/rust.md",
+      "crates/aos-cli/src/lib.rs",
+      "crates/aos-cli/Cargo.toml",
+      "crates/aos-harness/src/approval.rs",
+      "crates/aos-harness/src/agent.rs",
+      "crates/aos-core/src/event.rs",
+      "crates/aos-core/src/budget.rs"
+    ],
+    "write": [
+      "crates/aos-cli/src/lib.rs",
+      "crates/aos-cli/src/approve.rs",
+      "crates/aos-cli/src/render.rs"
+    ]
+  },
+  "deps": [
+    "T-0037",
+    "T-0046"
+  ],
+  "complexity": 2,
+  "risk": "medium",
+  "tier": "haiku",
+  "effort": "high",
+  "advisor": false,
+  "context_budget_tokens": 16000,
+  "kb_refs": [
+    "aos-cli",
+    "invariants"
+  ],
+  "verify": [
+    "cargo fmt --all --check",
+    "test \"$(cargo test -q -p aos-cli --lib -- --list 2>/dev/null | grep -cE '^(approve::tests::(non_interactive_denies_without_reading|yes_allows|other_answers_deny|eof_denies)|render::tests::(usd_formats_with_integer_math|model_turn_line_shows_spend_and_remaining|unpriced_turn_says_unpriced)): test$')\" -eq 7",
+    "! rg -n 'f32|f64' crates/aos-cli/src/render.rs",
+    "cargo test -p aos-cli",
+    "cargo clippy -p aos-cli --all-targets -- -D warnings"
+  ],
+  "attempts": []
+}

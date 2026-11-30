@@ -1,0 +1,55 @@
+{
+  "id": "T-0052",
+  "title": "aos-cli: --sandbox bwrap by default; bash Reversible only when confined",
+  "status": "todo",
+  "milestone": "M2",
+  "kind": "cli",
+  "goal": "In crates/aos-cli/src/args.rs: change the `--sandbox` default to `bwrap` and add `--ro-path <PATH>` (repeatable, extra read-only paths for the sandbox, e.g. a toolchain dir) and `--network` (bool flag, default off). In src/app.rs: `SandboxChoice::Bubblewrap` creates the LocalSandbox with `Confinement::Bubblewrap { extra_ro_paths }` and `network` from the flag. If bwrap is unavailable, fail before the session is created with exit 2 and the message `bubblewrap unavailable: <reason>; rerun with --sandbox none (every bash call will then need approval)`. There is no silent fallback. `bash_is_confined(choice, network)` returns true only for Bubblewrap with network off. On resume, the sandbox choice is not logged in M2, so `resume` takes the same `--sandbox/--ro-path/--network` flags and the logged tool names still have to match. Update README.md (sandbox modes, what each does to bash risk, the toolchain caveat with --ro-path). Unit tests: `args::tests::sandbox_defaults_to_bwrap`, `app::tests::bash_confined_only_with_bwrap_and_no_network` (all four combinations).",
+  "why": "With bubblewrap (T-0047) the owner gets a usable default: bash writes only inside the workdir, cannot reach the network and cannot see the home directory, so it is Reversible and runs without a prompt per call. Network access or no sandbox puts bash back to Irreversible: approval is required, and when non-interactive it is denied. A missing bwrap fails loudly with the exact opt-out, because a silent fallback would turn an assumed-safe tool into an unconfined one with no prompt. This is the most conservative usable policy; it is listed for the owner as part of the approval/confinement ADR.",
+  "acceptance": [
+    "`cargo test -p aos-cli --lib` passes and includes args::tests::sandbox_defaults_to_bwrap and app::tests::bash_confined_only_with_bwrap_and_no_network",
+    "`cargo run -q -p aos-cli -- run --help` lists --ro-path and --network",
+    "crates/aos-cli/README.md documents `--sandbox none` and states that bash then needs approval for every call",
+    "`cargo clippy -p aos-cli --all-targets -- -D warnings` and `scripts/check.sh` pass"
+  ],
+  "scope": {
+    "read": [
+      "crates/aos-cli/src/args.rs",
+      "crates/aos-cli/src/app.rs",
+      "crates/aos-cli/README.md",
+      "crates/aos-sandbox/src/lib.rs",
+      "crates/aos-sandbox/src/local.rs",
+      "crates/aos-tools/src/bash.rs"
+    ],
+    "write": [
+      "crates/aos-cli/src/args.rs",
+      "crates/aos-cli/src/app.rs",
+      "crates/aos-cli/README.md"
+    ]
+  },
+  "deps": [
+    "T-0047",
+    "T-0050"
+  ],
+  "complexity": 3,
+  "risk": "high",
+  "tier": "sonnet",
+  "effort": "medium",
+  "advisor": false,
+  "context_budget_tokens": 18000,
+  "kb_refs": [
+    "aos-cli",
+    "aos-sandbox",
+    "aos-tools"
+  ],
+  "verify": [
+    "cargo fmt --all --check",
+    "test \"$(cargo test -q -p aos-cli --lib -- --list 2>/dev/null | grep -cE '^(args::tests::sandbox_defaults_to_bwrap|app::tests::bash_confined_only_with_bwrap_and_no_network): test$')\" -eq 2",
+    "cargo run -q -p aos-cli -- run --help | grep -q -- '--ro-path'",
+    "cargo run -q -p aos-cli -- run --help | grep -q -- '--network'",
+    "grep -q -- '--sandbox none' crates/aos-cli/README.md",
+    "cargo clippy -p aos-cli --all-targets -- -D warnings",
+    "scripts/check.sh"
+  ],
+  "attempts": []
+}

@@ -1,0 +1,62 @@
+{
+  "id": "T-0036",
+  "title": "Declare M2 workspace and crate dependencies (one Cargo.lock change)",
+  "status": "todo",
+  "milestone": "M2",
+  "kind": "deps",
+  "goal": "Edit only Cargo manifests and Cargo.lock; change no .rs file. (1) Root Cargo.toml [workspace.dependencies], add: `sqlx` (latest release that builds with the pinned toolchain; `default-features = false, features = [\"runtime-tokio\", \"sqlite\"]`; no `macros`, no TLS, no `migrate`), `clap = { version = \"4.6\", features = [\"derive\"] }`, `regex = \"1.13\"`, `ignore` (latest 0.4.x), `globset = \"0.4.21\"`, `sha2 = \"0.11\"`, `nix` (latest; `default-features = false, features = [\"signal\", \"process\"]`), `tempfile = \"3.27\"`. (2) Crate manifests (all with `workspace = true`): aos-store [dependencies] serde_json, sqlx, tokio; [dev-dependencies] tokio with features [\"macros\", \"rt-multi-thread\"], tempfile. aos-sandbox [dependencies] tokio with features [\"process\", \"io-util\", \"time\", \"rt\", \"sync\"], nix; [dev-dependencies] tokio [\"macros\", \"rt-multi-thread\"], tempfile. aos-tools [dependencies] tokio [\"rt\", \"fs\"], sha2, regex, ignore, globset; [dev-dependencies] tokio [\"macros\", \"rt-multi-thread\"], tempfile. aos-harness [dependencies] serde_json, tokio [\"time\"]; [dev-dependencies] aos-model with features [\"fake\"], tokio [\"macros\", \"rt-multi-thread\"], tempfile. aos-cli [dependencies] aos-model, aos-llm, aos-harness, aos-store, aos-tools, aos-sandbox, serde_json, clap, fastrand, tokio [\"macros\", \"rt-multi-thread\"]; [dev-dependencies] wiremock, tempfile, tokio [\"macros\", \"rt-multi-thread\"]. Keep existing entries (aos-cli keeps aos-kernel). (3) Run a plain `cargo check --workspace --all-targets` first so Cargo.lock updates (gotcha cargo-locked-after-dep-edit), then `scripts/check.sh`.",
+  "why": "Five M2 crates need new external crates. Cargo.lock is one shared file: if every feature card added its own deps, cards that could otherwise run in parallel would all write Cargo.lock and the root Cargo.toml. One dependency card first removes that overlap, so later cards never edit a manifest. sqlx is the store library named in docs/ARCHITECTURE.md (it also covers Postgres later); macros are left out because compile-time query checking needs a DATABASE_URL at build time. nix gives a safe killpg for bash timeouts (unsafe is forbidden). clap, ignore, regex, globset, sha2 and tempfile are not on the preferred list; the report must give one line of reason each. Unused dependencies do not fail clippy, so declaring them before use is safe. If a later card finds a dependency missing, it reports a scope gap instead of editing a manifest.",
+  "acceptance": [
+    "`cargo check --workspace --all-targets --locked` passes and Cargo.lock contains sqlx, clap, ignore, regex, globset, sha2, nix and tempfile",
+    "`cargo tree -p aos-store -e normal --depth 1` lists sqlx, and `cargo tree -p aos-store` contains no sqlx-macros",
+    "`cargo tree -p aos-core -e normal` contains neither tokio nor sqlx (invariant I6)",
+    "No .rs file changes (`git diff --quiet HEAD -- '*.rs'`)",
+    "`scripts/check.sh` passes"
+  ],
+  "scope": {
+    "read": [
+      "Cargo.toml",
+      "crates/aos-store/Cargo.toml",
+      "crates/aos-sandbox/Cargo.toml",
+      "crates/aos-tools/Cargo.toml",
+      "crates/aos-harness/Cargo.toml",
+      "crates/aos-cli/Cargo.toml",
+      "crates/aos-llm/Cargo.toml",
+      "scripts/check.sh"
+    ],
+    "write": [
+      "Cargo.toml",
+      "Cargo.lock",
+      "crates/aos-store/Cargo.toml",
+      "crates/aos-sandbox/Cargo.toml",
+      "crates/aos-tools/Cargo.toml",
+      "crates/aos-harness/Cargo.toml",
+      "crates/aos-cli/Cargo.toml"
+    ]
+  },
+  "deps": [],
+  "complexity": 2,
+  "risk": "low",
+  "tier": "haiku",
+  "effort": "high",
+  "advisor": false,
+  "context_budget_tokens": 12000,
+  "kb_refs": [
+    "cargo-locked-after-dep-edit",
+    "invariants"
+  ],
+  "verify": [
+    "cargo fmt --all --check",
+    "cargo check --workspace --all-targets --locked",
+    "cargo tree -p aos-store -e normal --depth 1 | grep -q 'sqlx v'",
+    "! cargo tree -p aos-store | grep -q 'sqlx-macros'",
+    "cargo tree -p aos-cli -e normal --depth 1 | grep -q 'clap v'",
+    "cargo tree -p aos-tools -e normal --depth 1 | grep -q 'ignore v'",
+    "cargo tree -p aos-sandbox -e normal --depth 1 | grep -q 'nix v'",
+    "! cargo tree -p aos-core -e normal | grep -qE 'tokio|sqlx'",
+    "git diff --quiet HEAD -- '*.rs'",
+    "cargo clippy --workspace --all-targets -- -D warnings",
+    "scripts/check.sh"
+  ],
+  "attempts": []
+}

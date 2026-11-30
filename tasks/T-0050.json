@@ -1,0 +1,80 @@
+{
+  "id": "T-0050",
+  "title": "aos-cli: run/resume/events commands wiring ledger, provider, store, tools",
+  "status": "todo",
+  "milestone": "M2",
+  "kind": "cli",
+  "goal": "New crates/aos-cli/src/args.rs (clap derive, `pub mod args; pub mod app;` in lib.rs). Commands: `run <TASK> --workdir <DIR> [--model claude-sonnet-5-5] [--effort low|medium|high|xhigh|max] [--max-turns 30] [--max-output-tokens 16000] [--db PATH] [--session ID] [--sandbox none|bwrap (default none)]`, `resume <SESSION> [--max-turns 30] [--db PATH]` and `events <SESSION> [--db PATH]`. New src/app.rs. `pub struct Deps { provider: Arc<dyn ModelProvider>, ledger: Arc<SpendLedger>, approver: Arc<dyn Approver> }`. `pub async fn run_task(opts: RunOpts, deps: Deps, db: &Path, out: &mut (dyn Write + Send)) -> Result<i32, AppError>` does: canonicalize workdir (must be a dir); refuse a db whose canonical parent is inside the workdir (AppError::DbInsideWorkdir); check `provider.capabilities(model)` (UnknownModel); open `SqliteEventLog`; create `LocalSandbox` in place (`base_rev: None, network: false, confinement: None`; `SandboxChoice::Bubblewrap` returns AppError::SandboxUnavailable until T-0052); build ToolSet [read_file, write_file, edit_file, search, list_files, bash] with one shared ReadTracker and `Bash::new(sandbox, bash_is_confined(choice, network), 120, 600)`, where `pub fn bash_is_confined` returns false for now; session id from opts or `run-<unix_ms>-<8 hex from fastrand>`; print `session <id>, model <m>, budget <cap>, db <path>`; run `AgentLoop::start` with an observer printing `render_event(ev, ledger.remaining())`; print `render_outcome`. `resume_task(session, max_turns, deps, db, out)`: project the log to get the workdir, model and tools; preload the prior session spend into the ledger (`ledger.reserve(prior)` then `settle(prior)`; if reserve fails, print that the budget is exhausted and return exit 3 without a model call); rebuild the same ToolSet; `AgentLoop::resume`. `print_events(session, db, out)` prints one JSON line per event and needs no provider. `pub fn exit_code(RunEndReason) -> i32`: Completed 0, BudgetExceeded 3, TurnLimit 4, RateLimited 5, ModelStopped 6, others 1; config errors 2. `pub fn default_db_path(lookup: impl Fn(&str) -> Option<String>) -> Result<PathBuf, AppError>`: $XDG_STATE_HOME/aos/events.db, else $HOME/.local/state/aos/events.db. main.rs (#[tokio::main]): parse; `SpendLimit::from_env()` into an Arc ledger; for run/resume only, `AnthropicProvider::from_env(ClientConfig::default(), ledger.clone())`; `TerminalApprover::stdio()`; print errors as one line; exit with the code. main.rs is the only place that names aos-llm. Unit tests: `args::tests::{run_requires_workdir, run_defaults}`, `app::tests::{default_db_path_prefers_xdg_state_home, db_inside_workdir_refused, exit_codes_map_reasons}`. Also write crates/aos-cli/README.md for the owner: the command, env vars (ANTHROPIC_API_KEY, AOS_MAX_SPEND_USD, AOS_MAX_REQUESTS_PER_MINUTE), exit codes, resume, approvals, the db location.",
+  "why": "This card delivers 'done for M2': one command runs a single agent on one configurable model against a workdir, logs every event to SQLite, prints per-turn spend and the remaining budget, and stops cleanly on BudgetExceeded. The CLI is the composition root (ADR-0009): it alone names the Anthropic adapter, creates the one per-run SpendLedger (ADR-0011, accepted) and passes it to the provider. Logic takes `Arc<dyn ModelProvider>` so the e2e test (T-0051) can inject a wiremock-backed provider; nothing in tests reaches the real API. The db lives outside the workdir so bash cannot tamper with the log. Resume charges the session's earlier spend against the new ledger, so a crash-and-resume cycle cannot reset the $5 cap; this is the conservative reading of 'per run' and is flagged to the owner. The CLI never reads ANTHROPIC_API_KEY itself (I1). A ratatui TUI is deferred; plain lines are enough for M2.",
+  "acceptance": [
+    "`cargo test -p aos-cli --lib` passes and includes args::tests::{run_requires_workdir, run_defaults} and app::tests::{default_db_path_prefers_xdg_state_home, db_inside_workdir_refused, exit_codes_map_reasons}",
+    "`cargo run -q -p aos-cli -- run --help` lists --workdir, --model, --max-turns, --sandbox; `cargo run -q -p aos-cli -- resume --help` and `-- events --help` exit 0",
+    "Only main.rs names the adapter: `rg -l 'aos_llm' crates/aos-cli/src` prints only crates/aos-cli/src/main.rs",
+    "crates/aos-cli/README.md exists and documents ANTHROPIC_API_KEY, AOS_MAX_SPEND_USD, exit codes and resume",
+    "`cargo clippy -p aos-cli --all-targets -- -D warnings` and `scripts/check.sh` pass"
+  ],
+  "scope": {
+    "read": [
+      ".claude/rules/rust.md",
+      "crates/aos-cli/src/lib.rs",
+      "crates/aos-cli/src/main.rs",
+      "crates/aos-cli/src/approve.rs",
+      "crates/aos-cli/src/render.rs",
+      "crates/aos-cli/Cargo.toml",
+      "crates/aos-harness/src/agent.rs",
+      "crates/aos-harness/src/state.rs",
+      "crates/aos-harness/src/approval.rs",
+      "crates/aos-model/src/spend.rs",
+      "crates/aos-llm/src/provider.rs",
+      "crates/aos-store/src/lib.rs",
+      "crates/aos-store/src/sqlite.rs",
+      "crates/aos-tools/src/lib.rs",
+      "crates/aos-tools/src/toolset.rs",
+      "crates/aos-tools/src/fs.rs",
+      "crates/aos-tools/src/search.rs",
+      "crates/aos-tools/src/bash.rs",
+      "crates/aos-sandbox/src/lib.rs"
+    ],
+    "write": [
+      "crates/aos-cli/src/lib.rs",
+      "crates/aos-cli/src/main.rs",
+      "crates/aos-cli/src/args.rs",
+      "crates/aos-cli/src/app.rs",
+      "crates/aos-cli/README.md"
+    ]
+  },
+  "deps": [
+    "T-0039",
+    "T-0043",
+    "T-0044",
+    "T-0045",
+    "T-0048",
+    "T-0049"
+  ],
+  "complexity": 3,
+  "risk": "medium",
+  "tier": "sonnet",
+  "effort": "medium",
+  "advisor": false,
+  "context_budget_tokens": 40000,
+  "kb_refs": [
+    "aos-cli",
+    "adr-0011-per-run-spend-ledger",
+    "adr-0009-provider-neutral-model-seam",
+    "aos-llm-provider",
+    "invariants"
+  ],
+  "verify": [
+    "cargo fmt --all --check",
+    "test \"$(cargo test -q -p aos-cli --lib -- --list 2>/dev/null | grep -cE '^(args::tests::(run_requires_workdir|run_defaults)|app::tests::(default_db_path_prefers_xdg_state_home|db_inside_workdir_refused|exit_codes_map_reasons)): test$')\" -eq 5",
+    "cargo run -q -p aos-cli -- run --help | grep -q -- '--workdir'",
+    "cargo run -q -p aos-cli -- run --help | grep -q -- '--sandbox'",
+    "cargo run -q -p aos-cli -- resume --help >/dev/null",
+    "cargo run -q -p aos-cli -- events --help >/dev/null",
+    "test \"$(rg -l 'aos_llm' crates/aos-cli/src)\" = 'crates/aos-cli/src/main.rs'",
+    "test -f crates/aos-cli/README.md && grep -q AOS_MAX_SPEND_USD crates/aos-cli/README.md",
+    "cargo clippy -p aos-cli --all-targets -- -D warnings",
+    "scripts/check.sh"
+  ],
+  "attempts": []
+}

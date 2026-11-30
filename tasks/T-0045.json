@@ -1,0 +1,50 @@
+{
+  "id": "T-0045",
+  "title": "aos-tools bash: command tool over the Sandbox seam; risk by confinement",
+  "status": "todo",
+  "milestone": "M2",
+  "kind": "tools",
+  "goal": "Fill crates/aos-tools/src/bash.rs (no lib.rs change). `Bash::new(sandbox: Arc<dyn Sandbox>, confined: bool, default_timeout_secs: u64, max_timeout_secs: u64)` implements `Tool` with name `bash`. Risk is `Reversible` when `confined` is true and `Irreversible` otherwise. The description tells the model the working directory, the timeout and, when unconfined, that every call needs the user's approval. Input {command: string, timeout_secs?: integer}; hand-written schema that passes `check_strict_schema`. An empty command is is_error. It calls `sandbox.exec(&ctx.sandbox, ExecRequest { argv: [\"bash\", \"-c\", command], cwd: \".\", timeout_secs: clamp(requested or default, 1, max) })`. Output text: `exit code: N` or `timed out after N s`, then `stdout:` and the stdout, then `stderr:` and the stderr (each section omitted when empty). is_error = timed_out or exit_code != Some(0). A sandbox `Err` (a dead or unknown sandbox) becomes `Ok(is_error \"sandbox error: ...\")`, never Err. Tests in new crates/aos-tools/tests/bash.rs (tokio, tempfile, file-level clippy allow). A test-local fake `Sandbox` records ExecRequests and returns scripted results: `bash_passes_argv_and_clamps_timeout`, `risk_follows_confinement`, `nonzero_exit_is_error`, `sandbox_failure_is_tool_error`. With a real `aos_sandbox::LocalSandbox` on a tempdir: `bash_runs_in_local_sandbox` (`echo hi > f && cat f` prints hi, and f exists in the tempdir).",
+  "why": "Bash is the most powerful and the most dangerous tool. Its risk comes from how it is confined, not from its name: without filesystem and network confinement a command can touch anything the owner's user can (push, curl, rm outside the workdir), so it is Irreversible and the harness asks the owner before every call. That is the safe default until bubblewrap (T-0047) is wired in. Risk is fixed at construction, so it cannot change inside a session (I8). A dead sandbox becomes a tool error (sandbox invariant), and the model can decide what to do next.",
+  "acceptance": [
+    "`cargo test -p aos-tools --test bash` passes and includes bash_passes_argv_and_clamps_timeout, risk_follows_confinement, nonzero_exit_is_error, sandbox_failure_is_tool_error, bash_runs_in_local_sandbox",
+    "crates/aos-tools/src/lib.rs is unchanged (`git diff --quiet HEAD -- crates/aos-tools/src/lib.rs`)",
+    "`cargo clippy -p aos-tools --all-targets -- -D warnings` passes"
+  ],
+  "scope": {
+    "read": [
+      ".claude/rules/rust.md",
+      "crates/aos-tools/src/lib.rs",
+      "crates/aos-tools/src/schema.rs",
+      "crates/aos-sandbox/src/lib.rs",
+      "crates/aos-sandbox/src/local.rs"
+    ],
+    "write": [
+      "crates/aos-tools/src/bash.rs",
+      "crates/aos-tools/tests/bash.rs"
+    ]
+  },
+  "deps": [
+    "T-0040",
+    "T-0041"
+  ],
+  "complexity": 2,
+  "risk": "high",
+  "tier": "sonnet",
+  "effort": "low",
+  "advisor": false,
+  "context_budget_tokens": 15000,
+  "kb_refs": [
+    "aos-tools",
+    "aos-sandbox",
+    "clippy-unwrap-in-integration-tests"
+  ],
+  "verify": [
+    "cargo fmt --all --check",
+    "test \"$(cargo test -q -p aos-tools --test bash -- --list 2>/dev/null | grep -cE '^(bash_passes_argv_and_clamps_timeout|risk_follows_confinement|nonzero_exit_is_error|sandbox_failure_is_tool_error|bash_runs_in_local_sandbox): test$')\" -eq 5",
+    "git diff --quiet HEAD -- crates/aos-tools/src/lib.rs",
+    "cargo test -p aos-tools --test bash",
+    "cargo clippy -p aos-tools --all-targets -- -D warnings"
+  ],
+  "attempts": []
+}

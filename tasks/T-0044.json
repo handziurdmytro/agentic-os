@@ -1,0 +1,49 @@
+{
+  "id": "T-0044",
+  "title": "aos-tools search: regex search and file listing (ignore-aware)",
+  "status": "todo",
+  "milestone": "M2",
+  "kind": "tools",
+  "goal": "Fill crates/aos-tools/src/search.rs (no lib.rs change). Both tools are Risk::ReadOnly and resolve `path` with `path::resolve` (default \".\"; outside root is is_error). Schemas are hand-written and pass `schema::check_strict_schema`. The walk uses `ignore::WalkBuilder` with `require_git(false)` (honours .gitignore and .ignore without a git repo), hidden files included, `.git` skipped, entries sorted by file name. It runs inside `tokio::task::spawn_blocking`. (1) `Search` (`search`) {pattern: string (Rust regex), path?: string, glob?: string (globset filter on root-relative path), max_results?: integer (default 200, clamped to 1000)}. It skips files over 10 MiB and binary files (NUL in the first 8 KiB). It outputs `rel/path:line: text`, sorted by path then line, with each line truncated to 500 chars. When the cap is hit it appends `[truncated at N matches]`. An invalid regex or glob is is_error. No matches gives `no matches` (not an error). (2) `ListFiles` (`list_files`) {path?: string, glob?: string, max_results?: integer (default 500, clamped to 5000)}: sorted root-relative file paths, with the same truncation footer. Tests in new crates/aos-tools/tests/search.rs (tokio, tempfile, file-level clippy allow): `search_finds_matches_sorted`, `search_respects_gitignore`, `search_glob_filters`, `invalid_regex_is_error`, `results_are_capped`, `list_files_sorted_and_globbed`, `path_outside_root_is_error`, `schemas_are_strict`.",
+  "why": "A model needs to find code before it reads or edits it. A deterministic in-process search (the ripgrep engine crates) gives the same output on every run and needs no rg binary on the host or in a sandbox. Sorted output makes results stable across runs, which keeps prompts comparable and fixtures reproducible. Honouring .gitignore keeps target/ and node_modules out of the prompt. Caps bound what enters the log and the context.",
+  "acceptance": [
+    "`cargo test -p aos-tools --test search` passes and includes the 8 named tests",
+    "`aos_tools::search::{Search, ListFiles}` exist with tool names `search` and `list_files`, both ReadOnly",
+    "crates/aos-tools/src/lib.rs is unchanged (`git diff --quiet HEAD -- crates/aos-tools/src/lib.rs`)",
+    "`cargo clippy -p aos-tools --all-targets -- -D warnings` passes"
+  ],
+  "scope": {
+    "read": [
+      ".claude/rules/rust.md",
+      "crates/aos-tools/src/lib.rs",
+      "crates/aos-tools/src/path.rs",
+      "crates/aos-tools/src/schema.rs",
+      "crates/aos-tools/Cargo.toml"
+    ],
+    "write": [
+      "crates/aos-tools/src/search.rs",
+      "crates/aos-tools/tests/search.rs"
+    ]
+  },
+  "deps": [
+    "T-0040"
+  ],
+  "complexity": 2,
+  "risk": "low",
+  "tier": "sonnet",
+  "effort": "low",
+  "advisor": false,
+  "context_budget_tokens": 15000,
+  "kb_refs": [
+    "aos-tools",
+    "clippy-unwrap-in-integration-tests"
+  ],
+  "verify": [
+    "cargo fmt --all --check",
+    "test \"$(cargo test -q -p aos-tools --test search -- --list 2>/dev/null | grep -cE '^(search_finds_matches_sorted|search_respects_gitignore|search_glob_filters|invalid_regex_is_error|results_are_capped|list_files_sorted_and_globbed|path_outside_root_is_error|schemas_are_strict): test$')\" -eq 8",
+    "git diff --quiet HEAD -- crates/aos-tools/src/lib.rs",
+    "cargo test -p aos-tools --test search",
+    "cargo clippy -p aos-tools --all-targets -- -D warnings"
+  ],
+  "attempts": []
+}

@@ -1,0 +1,52 @@
+{
+  "id": "T-0047",
+  "title": "aos-sandbox: bubblewrap confinement for LocalSandbox (no HOME, no net)",
+  "status": "todo",
+  "milestone": "M2",
+  "kind": "security",
+  "goal": "Fill crates/aos-sandbox/src/bwrap.rs and wire it into src/local.rs. Do not change public type shapes in lib.rs (`Confinement::Bubblewrap { extra_ro_paths }` and `Error::Unavailable` already exist). (1) `pub(crate) fn bwrap_argv(program: &Path, root: &Path, cwd: &Path, network: bool, extra_ro: &[PathBuf], inner: &[String]) -> Vec<String>`, pure. In order: `--die-with-parent --new-session --unshare-all` (plus `--share-net` only if network), `--clearenv` with `--setenv` for exactly PATH, HOME=<root>, LANG, TERM, read-only system dirs (`--ro-bind /usr /usr`, `--ro-bind-try` for /etc /bin /sbin /lib /lib64), `--proc /proc --dev /dev --tmpfs /tmp`, `--ro-bind-try` for each extra path, `--bind <root> <root>`, `--chdir <cwd>`, `--`, inner argv. Never bind the user's home or `/` as a whole. (2) `pub(crate) fn probe(program: &Path) -> Result<()>` runs `<program> --unshare-all --ro-bind /usr /usr true`, waits up to 5 s; any failure is `Error::Unavailable(reason)`. (3) `LocalSandbox::create` with `Bubblewrap` probes and fails with Unavailable. It never falls back to unconfined. Then `exec` wraps argv with bwrap_argv (spec.network decides --share-net) and keeps T-0041's timeout, caps and group kill. Add `LocalSandbox::with_bwrap_program(path)` (default `bwrap`). Unit tests `bwrap::tests::{argv_binds_root_rw_and_system_ro, argv_never_binds_home_or_slash, argv_unshares_net_unless_network, argv_clears_env}`. Integration tests in new crates/aos-sandbox/tests/bwrap.rs; each first calls the probe through `create` and returns early with an eprintln if bwrap is unavailable: `bwrap_cannot_write_outside_root` (a second tempdir outside the root stays empty), `bwrap_has_no_network` (`exec 3<>/dev/tcp/127.0.0.1/9` fails; the netns is empty, so nothing leaves the host), `bwrap_cannot_see_home` (`ls \"$REAL_HOME\"`, path passed in argv, fails), `bwrap_writes_inside_root_persist`, `missing_bwrap_is_unavailable_not_fallback` (program path set to a nonexistent file).",
+  "why": "Owner requirement: bash runs confined to the workdir as far as M2 allows. Without this card, bash is Irreversible and needs approval for every call, which is safe but slow. With it, bash is Reversible (T-0052) when the sandbox has no network: writes land only in the workdir, the network namespace is empty, and the owner's home (SSH keys, cloud credentials, shell history) is not visible. That matters because anything bash reads can leave through the model conversation. A missing or broken bwrap must be an error, never a silent unconfined run, because the risk level and approval policy depend on confinement being real. Landlock and memory limits are left for later; this is the seam they plug into. Security work, so opus/high (c4 +1).",
+  "acceptance": [
+    "`cargo test -p aos-sandbox --lib bwrap::` passes and includes the 4 named argv tests",
+    "`cargo test -p aos-sandbox --test bwrap` passes and includes the 5 named tests; on the dev host bwrap works, so `bwrap --unshare-all --ro-bind /usr /usr true` exits 0 and the tests are not skipped",
+    "No unconfined fallback: `rg -n 'Bubblewrap' crates/aos-sandbox/src/local.rs` shows the variant leads only to the probe and the wrapped exec (reviewer check)",
+    "`rg -n 'unsafe' crates/aos-sandbox/src` finds nothing; `cargo clippy -p aos-sandbox --all-targets -- -D warnings` passes"
+  ],
+  "scope": {
+    "read": [
+      ".claude/rules/rust.md",
+      "crates/aos-sandbox/src/lib.rs",
+      "crates/aos-sandbox/src/local.rs",
+      "crates/aos-sandbox/tests/local.rs"
+    ],
+    "write": [
+      "crates/aos-sandbox/src/bwrap.rs",
+      "crates/aos-sandbox/src/local.rs",
+      "crates/aos-sandbox/tests/bwrap.rs"
+    ]
+  },
+  "deps": [
+    "T-0041"
+  ],
+  "complexity": 5,
+  "risk": "high",
+  "tier": "opus",
+  "effort": "high",
+  "advisor": false,
+  "context_budget_tokens": 22000,
+  "kb_refs": [
+    "aos-sandbox",
+    "invariants",
+    "clippy-unwrap-in-integration-tests"
+  ],
+  "verify": [
+    "cargo fmt --all --check",
+    "bwrap --unshare-all --ro-bind /usr /usr true",
+    "test \"$(cargo test -q -p aos-sandbox --lib -- --list 2>/dev/null | grep -cE '^bwrap::tests::(argv_binds_root_rw_and_system_ro|argv_never_binds_home_or_slash|argv_unshares_net_unless_network|argv_clears_env): test$')\" -eq 4",
+    "test \"$(cargo test -q -p aos-sandbox --test bwrap -- --list 2>/dev/null | grep -cE '^(bwrap_cannot_write_outside_root|bwrap_has_no_network|bwrap_cannot_see_home|bwrap_writes_inside_root_persist|missing_bwrap_is_unavailable_not_fallback): test$')\" -eq 5",
+    "! rg -n 'unsafe' crates/aos-sandbox/src",
+    "cargo test -p aos-sandbox",
+    "cargo clippy -p aos-sandbox --all-targets -- -D warnings"
+  ],
+  "attempts": []
+}
