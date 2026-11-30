@@ -1,14 +1,14 @@
 {
   "id": "T-0041",
   "title": "aos-sandbox: LocalSandbox runs commands in a workdir with timeout",
-  "status": "todo",
+  "status": "done",
   "milestone": "M2",
   "kind": "sandbox",
   "goal": "In crates/aos-sandbox/src/lib.rs: replace `Error::Unimplemented` with `Unsupported(&'static str)`, `NotFound(SandboxId)`, `InvalidRequest(String)`, `Spawn { kind: std::io::ErrorKind }`, `Unavailable(String)`. Change `SandboxSpec.base_rev` to `Option<String>` (`None` = in place: the sandbox root is `repo` itself, no worktree) and add `confinement: Confinement`. `pub enum Confinement { None, Bubblewrap { extra_ro_paths: Vec<PathBuf> } }` (Serialize, Deserialize, invariant doc). These public shapes are final for M2; T-0047 adds no fields. Declare `mod local; mod bwrap;` and re-export `LocalSandbox`. bwrap.rs is a `//!` stub that T-0047 fills. New src/local.rs: `LocalSandbox` (Default) implements `Sandbox`. `create`: `base_rev: Some(_)` is `Unsupported(\"git worktree sandboxes\")`; `Bubblewrap` is `Unsupported(\"bubblewrap\")` until T-0047; `repo` must be an existing directory; the root is canonicalized and registered under id `local-<n>`. `exec`: argv must be non-empty. `cwd` resolves inside the root (lexical `..` escape or an absolute path outside the root is InvalidRequest). Spawn with tokio::process: env_clear() and then only PATH=/usr/local/bin:/usr/bin:/bin, HOME=<root>, LANG=C.UTF-8, TERM=dumb; stdin null; `process_group(0)`; kill_on_drop. Read stdout and stderr concurrently, each capped at 64 KiB, then lossy UTF-8 plus a `[truncated N bytes]` marker. On timeout: `nix::sys::signal::killpg(SIGKILL)`, reap the child, drain the pipes with a 2 s grace, return `timed_out: true, exit_code: None`. `destroy` unregisters the id; it is idempotent and never deletes files in in-place mode. Tests in new crates/aos-sandbox/tests/local.rs (tokio, tempfile, file-level clippy allow): `exec_runs_in_root` (pwd prints the canonical root), `exec_env_is_allowlisted` (`env` prints only the four allowlisted names), `exec_timeout_kills_process_group` (`bash -c 'sleep 30 & echo $! > bg.pid; sleep 30'` with timeout 1: timed_out, returns within 10 s, and /proc/<bg pid> is gone within 2 s), `exec_output_is_capped`, `cwd_outside_root_rejected`, `destroy_is_idempotent_and_keeps_dir`, `worktree_spec_unsupported`.",
   "why": "M2 needs bash in the owner's --workdir. This card is the minimal, testable seam: in-place sandboxes, a hard timeout that also kills background children (otherwise an open pipe hangs the agent), output caps (tool output goes into the log and the prompt), and an allowlisted environment, so ANTHROPIC_API_KEY and any other parent secret never reach a child process (invariant: no secrets in sandboxes). Without filesystem confinement, bash can still affect files outside the workdir and the network. That is why T-0045 marks unconfined bash Irreversible, which requires interactive approval per call. Bubblewrap confinement (T-0047) slots in behind `Confinement` without changing callers. Git worktrees and memory limits stay for M3. Unsafe code is forbidden, so process-group kill goes through nix's safe wrapper.",
   "acceptance": [
     "`cargo test -p aos-sandbox --test local` passes and includes exec_runs_in_root, exec_env_is_allowlisted, exec_timeout_kills_process_group, exec_output_is_capped, cwd_outside_root_rejected, destroy_is_idempotent_and_keeps_dir, worktree_spec_unsupported",
-    "`rg -n 'Unimplemented|unsafe' crates/aos-sandbox/src` finds nothing",
+    "`rg -n 'Unimplemented|unsafe\\s*(\\{|fn|impl|trait|extern)' crates/aos-sandbox/src` finds nothing (no unsafe blocks/fn/impl/trait/extern), and `rg -q 'forbid\\(unsafe_code\\)' crates/aos-sandbox/src/lib.rs` matches (the `#![forbid(unsafe_code)]` attribute stays)",
     "Child environment is cleared: `rg -n 'env_clear' crates/aos-sandbox/src/local.rs` finds a match",
     "`cargo check --workspace --all-targets` and `cargo clippy -p aos-sandbox --all-targets -- -D warnings` pass"
   ],
@@ -44,11 +44,33 @@
   "verify": [
     "cargo fmt --all --check",
     "test \"$(cargo test -q -p aos-sandbox --test local -- --list 2>/dev/null | grep -cE '^(exec_runs_in_root|exec_env_is_allowlisted|exec_timeout_kills_process_group|exec_output_is_capped|cwd_outside_root_rejected|destroy_is_idempotent_and_keeps_dir|worktree_spec_unsupported): test$')\" -eq 7",
-    "! rg -n 'Unimplemented|unsafe' crates/aos-sandbox/src",
+    "! rg -n 'Unimplemented|unsafe\\s*(\\{|fn|impl|trait|extern)' crates/aos-sandbox/src",
+    "rg -q 'forbid\\(unsafe_code\\)' crates/aos-sandbox/src/lib.rs",
     "rg -q 'env_clear' crates/aos-sandbox/src/local.rs",
     "cargo test -p aos-sandbox",
     "cargo clippy -p aos-sandbox --all-targets -- -D warnings",
     "cargo check --workspace --all-targets"
   ],
-  "attempts": []
+  "attempts": [
+    {
+      "n": 1,
+      "tier": "sonnet",
+      "effort": "medium",
+      "advisor": true,
+      "result": "fail",
+      "reason": "card defect: verify #3 matches required #![forbid(unsafe_code)]; report claims rg clean",
+      "date": "2026-11-30",
+      "report": "tasks/reports/T-0041.md"
+    },
+    {
+      "n": 2,
+      "tier": "sonnet",
+      "effort": "medium",
+      "advisor": true,
+      "result": "pass",
+      "reason": "card verify fixed by planner; report corrected; all 8 verify green",
+      "date": "2026-11-30",
+      "report": "tasks/reports/T-0041.md"
+    }
+  ]
 }

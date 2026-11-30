@@ -7,6 +7,11 @@
 //! destroyed at any time and its death surfaces to the model as a tool error, not a crash.
 #![forbid(unsafe_code)]
 
+mod bwrap;
+mod local;
+
+pub use local::LocalSandbox;
+
 use aos_core::BoxFuture;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -15,19 +20,50 @@ use std::path::PathBuf;
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
-    /// The operation is not implemented yet (M0 stub).
-    #[error("not implemented yet: {0}")]
-    Unimplemented(&'static str),
+    /// The requested feature is not supported by this sandbox.
+    #[error("unsupported: {0}")]
+    Unsupported(&'static str),
+    /// No live sandbox has this id.
+    #[error("sandbox not found: {0:?}")]
+    NotFound(SandboxId),
+    /// The request or spec is malformed.
+    #[error("invalid request: {0}")]
+    InvalidRequest(String),
+    /// Spawning the process failed.
+    #[error("spawn failed: {kind}")]
+    Spawn {
+        /// The OS error kind.
+        kind: std::io::ErrorKind,
+    },
+    /// The sandbox backend is not available on this host.
+    #[error("sandbox unavailable: {0}")]
+    Unavailable(String),
 }
 
 /// Result alias for aos-sandbox.
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// What to create. Invariant: `base_rev` is a commit that exists in `repo`.
+/// Filesystem confinement of sandboxed commands.
+/// Invariant: `None` means no confinement (callers must treat commands as irreversible);
+/// `extra_ro_paths` are absolute host paths mounted read-only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Confinement {
+    /// No filesystem confinement.
+    None,
+    /// Run under bubblewrap.
+    Bubblewrap {
+        /// Extra read-only host paths.
+        extra_ro_paths: Vec<PathBuf>,
+    },
+}
+
+/// What to create. Invariant: `base_rev`, when `Some`, is a commit that exists in `repo`;
+/// `None` means in place: the sandbox root is `repo` itself.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SandboxSpec {
     pub repo: PathBuf,
-    pub base_rev: String,
+    pub base_rev: Option<String>,
+    pub confinement: Confinement,
     pub network: bool,
     /// Memory ceiling in bytes.
     pub max_memory_bytes: Option<u64>,

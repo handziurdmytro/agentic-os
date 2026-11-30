@@ -10,7 +10,7 @@
     "`cargo test -p aos-sandbox --lib bwrap::` passes and includes the 4 named argv tests",
     "`cargo test -p aos-sandbox --test bwrap` passes and includes the 5 named tests; on the dev host bwrap works, so `bwrap --unshare-all --ro-bind /usr /usr true` exits 0 and the tests are not skipped",
     "No unconfined fallback: `rg -n 'Bubblewrap' crates/aos-sandbox/src/local.rs` shows the variant leads only to the probe and the wrapped exec (reviewer check)",
-    "`rg -n 'unsafe' crates/aos-sandbox/src` finds nothing; `cargo clippy -p aos-sandbox --all-targets -- -D warnings` passes"
+    "`rg -n 'unsafe\\s*(\\{|fn|impl|trait|extern)' crates/aos-sandbox/src` finds nothing and `rg -q 'forbid\\(unsafe_code\\)' crates/aos-sandbox/src/lib.rs` matches (the `#![forbid(unsafe_code)]` attribute stays); `cargo clippy -p aos-sandbox --all-targets -- -D warnings` passes"
   ],
   "scope": {
     "read": [
@@ -44,7 +44,8 @@
     "bwrap --unshare-all --ro-bind /usr /usr true",
     "test \"$(cargo test -q -p aos-sandbox --lib -- --list 2>/dev/null | grep -cE '^bwrap::tests::(argv_binds_root_rw_and_system_ro|argv_never_binds_home_or_slash|argv_unshares_net_unless_network|argv_clears_env): test$')\" -eq 4",
     "test \"$(cargo test -q -p aos-sandbox --test bwrap -- --list 2>/dev/null | grep -cE '^(bwrap_cannot_write_outside_root|bwrap_has_no_network|bwrap_cannot_see_home|bwrap_writes_inside_root_persist|missing_bwrap_is_unavailable_not_fallback): test$')\" -eq 5",
-    "! rg -n 'unsafe' crates/aos-sandbox/src",
+    "! rg -n 'unsafe\\s*(\\{|fn|impl|trait|extern)' crates/aos-sandbox/src",
+    "rg -q 'forbid\\(unsafe_code\\)' crates/aos-sandbox/src/lib.rs",
     "cargo test -p aos-sandbox",
     "cargo clippy -p aos-sandbox --all-targets -- -D warnings"
   ],
