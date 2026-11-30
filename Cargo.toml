@@ -36,6 +36,16 @@ schemars = "1.2.3"
 tracing = "0.1.44"
 fastrand = "2.5.0"
 wiremock = "0.6.5"
+# M2 (T-0036). sqlx without macros, TLS or migrate: no compile-time DATABASE_URL needed.
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite"] }
+clap = { version = "4.6", features = ["derive"] }
+regex = "1.13"
+ignore = "0.4.35"
+globset = "0.4.21"
+sha2 = "0.11"
+# Safe killpg for bash timeouts; the workspace forbids unsafe code.
+nix = { version = "0.32", default-features = false, features = ["signal", "process"] }
+tempfile = "3.27"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

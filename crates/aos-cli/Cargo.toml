@@ -10,8 +10,23 @@ description = "AOS terminal client (ratatui)."
 [dependencies]
 aos-core = { workspace = true }
 aos-kernel = { workspace = true }
+aos-model = { workspace = true }
+aos-llm = { workspace = true }
+aos-harness = { workspace = true }
+aos-store = { workspace = true }
+aos-tools = { workspace = true }
+aos-sandbox = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
 thiserror = { workspace = true }
+clap = { workspace = true }
+fastrand = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[dev-dependencies]
+wiremock = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [lints]
 workspace = true

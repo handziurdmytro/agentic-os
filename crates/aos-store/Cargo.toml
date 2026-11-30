@@ -10,7 +10,14 @@ description = "AOS append-only event log (SQLite now, Postgres later)."
 [dependencies]
 aos-core = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
 thiserror = { workspace = true }
+sqlx = { workspace = true }
+tokio = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tempfile = { workspace = true }
 
 [lints]
 workspace = true

@@ -1,7 +1,7 @@
 {
   "id": "T-0036",
   "title": "Declare M2 workspace and crate dependencies (one Cargo.lock change)",
-  "status": "todo",
+  "status": "done",
   "milestone": "M2",
   "kind": "deps",
   "goal": "Edit only Cargo manifests and Cargo.lock; change no .rs file. (1) Root Cargo.toml [workspace.dependencies], add: `sqlx` (latest release that builds with the pinned toolchain; `default-features = false, features = [\"runtime-tokio\", \"sqlite\"]`; no `macros`, no TLS, no `migrate`), `clap = { version = \"4.6\", features = [\"derive\"] }`, `regex = \"1.13\"`, `ignore` (latest 0.4.x), `globset = \"0.4.21\"`, `sha2 = \"0.11\"`, `nix` (latest; `default-features = false, features = [\"signal\", \"process\"]`), `tempfile = \"3.27\"`. (2) Crate manifests (all with `workspace = true`): aos-store [dependencies] serde_json, sqlx, tokio; [dev-dependencies] tokio with features [\"macros\", \"rt-multi-thread\"], tempfile. aos-sandbox [dependencies] tokio with features [\"process\", \"io-util\", \"time\", \"rt\", \"sync\"], nix; [dev-dependencies] tokio [\"macros\", \"rt-multi-thread\"], tempfile. aos-tools [dependencies] tokio [\"rt\", \"fs\"], sha2, regex, ignore, globset; [dev-dependencies] tokio [\"macros\", \"rt-multi-thread\"], tempfile. aos-harness [dependencies] serde_json, tokio [\"time\"]; [dev-dependencies] aos-model with features [\"fake\"], tokio [\"macros\", \"rt-multi-thread\"], tempfile. aos-cli [dependencies] aos-model, aos-llm, aos-harness, aos-store, aos-tools, aos-sandbox, serde_json, clap, fastrand, tokio [\"macros\", \"rt-multi-thread\"]; [dev-dependencies] wiremock, tempfile, tokio [\"macros\", \"rt-multi-thread\"]. Keep existing entries (aos-cli keeps aos-kernel). (3) Run a plain `cargo check --workspace --all-targets` first so Cargo.lock updates (gotcha cargo-locked-after-dep-edit), then `scripts/check.sh`.",
@@ -58,5 +58,16 @@
     "cargo clippy --workspace --all-targets -- -D warnings",
     "scripts/check.sh"
   ],
-  "attempts": []
+  "attempts": [
+    {
+      "n": 1,
+      "tier": "haiku",
+      "effort": "high",
+      "advisor": false,
+      "result": "pass",
+      "reason": "all verify green; manifests match card",
+      "date": "2026-11-30",
+      "report": "tasks/reports/T-0036.md"
+    }
+  ]
 }

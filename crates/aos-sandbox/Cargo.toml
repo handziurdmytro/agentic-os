@@ -11,6 +11,12 @@ description = "AOS disposable sandboxes: git worktrees, landlock/bubblewrap, res
 aos-core = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
+tokio = { workspace = true, features = ["process", "io-util", "time", "rt", "sync"] }
+nix = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tempfile = { workspace = true }
 
 [lints]
 workspace = true
