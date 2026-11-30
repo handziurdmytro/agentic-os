@@ -5,10 +5,10 @@ title: aos-store
 summary: Append-only event log, the source of truth; SQLite now, Postgres later. Seam: EventLog (append with expected seq, read from seq, next_seq).
 tags: [module, store]
 related: [adr-0002-event-log-source-of-truth, trait-seam, adr-0012-sqlite-event-log-schema-v1]
-sources: [crates/aos-store/src/lib.rs, crates/aos-store/src/memory.rs, crates/aos-store/Cargo.toml, tasks/T-0038.json]
+sources: [crates/aos-store/src/lib.rs, crates/aos-store/src/memory.rs, crates/aos-store/src/sqlite.rs, crates/aos-store/tests/sqlite.rs, crates/aos-store/Cargo.toml, tasks/T-0038.json, tasks/T-0039.json]
 status: active
 confidence: verified
-last_verified: 2026-11-30@2cae0cc
+last_verified: 2026-11-30@b7d29b7
 ---
 # aos-store
 
@@ -17,6 +17,7 @@ all-or-nothing; read returns seq >= from in order; next_seq is 0 for an unknown 
 
 ## Depends on
 - aos-core — Event, EventKind, SessionId, BoxFuture
+- sqlx (runtime-tokio, sqlite; no macros, no migrate) — used by `SqliteEventLog` only
 
 ## Batch rules (one function for every backend)
 `crates/aos-store/src/lib.rs::check_batch(events, next)` is the only place the append rules live.
@@ -34,9 +35,9 @@ specific `InvalidBatch`. Test: `memory::tests::unknown_kind_rejected`.
 
 ## Errors
 `Error` is `#[non_exhaustive]`: `SeqConflict`, `InvalidBatch(&'static str)`, `Corrupt { session, seq }`,
-`Backend(String)`. Verified: `crates/aos-store/src/lib.rs::Error`; the M0 `Unimplemented` variant is gone
-(`rg -n Unimplemented crates/aos-store/src` is empty). Inferred: `Corrupt` is meant for a stored row that
-fails to decode or breaks seq order, and `Backend` for driver failures; no backend returns them yet.
+`Backend(String)`, `UnsupportedSchema { found: i64 }`. Verified: `crates/aos-store/src/lib.rs::Error`.
+`Corrupt` is returned by `SqliteEventLog::read` for a row that fails to decode; `Backend` wraps driver
+failures; `UnsupportedSchema` by `SqliteEventLog::open`. `MemoryEventLog` returns no `Backend` or `Corrupt`.
 
 ## MemoryEventLog
 - `crates/aos-store/src/memory.rs::MemoryEventLog`: `Mutex<HashMap<SessionId, Vec<Event>>>`, `Default`,
@@ -51,16 +52,38 @@ fails to decode or breaks seq order, and `Backend` for driver failures; no backe
   non_contiguous_batch_rejected_atomically, mixed_session_batch_rejected, unknown_kind_rejected,
   next_seq_of_empty_session_is_zero, read_from_offset. A compile check `_assert_dyn` keeps the trait dyn-compatible.
 
+## SqliteEventLog (schema v1, ADR-0012)
+- `crates/aos-store/src/sqlite.rs::SqliteEventLog` wraps a `SqlitePool`. Verified: `open` sets WAL,
+  synchronous FULL and busy_timeout 5 s, reads `PRAGMA user_version`, and at 0 creates the STRICT
+  `events` table and sets 1 in one transaction. At 1 it does nothing.
+- Open at user_version above 1 returns `UnsupportedSchema` and writes nothing. Test: `tests/sqlite.rs::newer_schema_refused`.
+- Append and the migration run under `BEGIN IMMEDIATE` (`Pool::begin_with`). The write lock is taken before
+  `MAX(seq)` is read, so a concurrent writer waits on busy_timeout. A unique violation on (session, seq)
+  still maps to `SeqConflict` as a backstop. Test: `tests/sqlite.rs::concurrent_writers_one_wins`.
+  Inferred: a deferred transaction would hit SQLITE_BUSY on the upgrade; the test checks only the outcome.
+- Reads decode only the `event` column. A row that fails to decode is `Corrupt { session, seq }` with no
+  serde text (gotcha serde-error-text-quotes-values). Test: `tests/sqlite.rs::corrupt_row_is_typed_error`.
+- A row with an unknown `type` reads as `EventKind::Unknown` and its stored JSON is unchanged.
+  Test: `tests/sqlite.rs::future_kind_row_reads_as_unknown`.
+- Six tests in `tests/sqlite.rs` (file-level clippy allow, see clippy-unwrap-in-integration-tests):
+  round_trip_survives_reopen, concurrent_writers_one_wins, wrong_first_seq_conflicts,
+  future_kind_row_reads_as_unknown, newer_schema_refused, corrupt_row_is_typed_error.
+- Queries are sqlx runtime API only. Verified: `rg -n 'query!|query_as!' crates/aos-store` is empty.
+
 ## Invariants
-- Append is atomic per batch and rejects a wrong first seq (optimistic concurrency) (check: `memory::tests`; SQLite tests in T-0039)
+- Append is atomic per batch and rejects a wrong first seq (optimistic concurrency) (check: `memory::tests`, `tests/sqlite.rs::wrong_first_seq_conflicts`)
 - A batch with an `EventKind::Unknown` event is never stored (check: `memory::tests::unknown_kind_rejected`)
-- Events are never updated or deleted (I7) (check: no API exists for it)
+- Events are never updated or deleted (I7) (check: no API; `rg -n -i '(UPDATE\s+events|DELETE\s+FROM)' crates/aos-store/src` is empty, T-0039 verify)
+- A newer schema is never written by an older binary (check: `tests/sqlite.rs::newer_schema_refused`)
 
 ## Status
-M2 in progress. `MemoryEventLog` is in place (T-0038); the SQLite backend (T-0039, ADR-0012 schema) is planned
-and must reuse `check_batch`, mapping driver errors to `Backend` and bad rows to `Corrupt`.
+M2 in progress. `MemoryEventLog` (T-0038) and `SqliteEventLog` (T-0039, schema v1) are in place; both call
+`check_batch`. Event log location and the workdir refusal are the CLI's job (ADR-0012 item 8), not this crate's.
+Open: `SqliteEventLog` has no `close`, so pool shutdown is not deterministic (T-0039 follow-up).
 
 ## Decisions (cheap to reverse)
 - 2026-11-29: crate-local `Error` is `#[non_exhaustive]`; the M0 `Unimplemented` variant was replaced by real errors (T-0038).
 - 2026-11-30: `MemoryEventLog` does not derive `Serialize`/`Deserialize`: it is a backend holding a `Mutex`, not a
   value that crosses a boundary (T-0038). The rule for crossing types still applies to the event types it stores.
+- 2026-11-30: SQLite append and open's migration use `BEGIN IMMEDIATE`, not a deferred transaction, so concurrent
+  writers serialize on busy_timeout and the migration cannot run twice (T-0039). The PK violation path stays as a fallback.

@@ -8,7 +8,7 @@ related: [adr-0002-event-log-source-of-truth, adr-0013-event-vocabulary-tool-cal
 sources: [tasks/T-0036.json, tasks/T-0038.json, tasks/T-0039.json, tasks/T-0050.json, crates/aos-store/src/lib.rs, crates/aos-core/src/event.rs, docs/ARCHITECTURE.md, CLAUDE.md]
 status: draft
 confidence: inferred
-last_verified: 2026-11-30@a48a5fc
+last_verified: 2026-11-30@b7d29b7
 decision: proposed
 ---
 # ADR-0012: SQLite event log schema v1 via sqlx without macros
@@ -29,10 +29,12 @@ set fixes the concrete shape; this ADR records it so later schema changes start 
 3. `kind` is the event's serde `type` tag, kept only for queries. `event` holds the whole
    `aos_core::Event` as JSON and is the only column decoded on read. The JSON is the source of truth.
 4. Schema version is `PRAGMA user_version`. At 0, `open` creates the table and sets 1 in one
-   transaction. At 1 it does nothing. Above 1 it returns `Error::UnsupportedSchema { found }` and
+   `BEGIN IMMEDIATE` transaction (the version is read inside it, so two openers cannot both migrate).
+   At 1 it does nothing. Above 1 it returns `Error::UnsupportedSchema { found }` and
    never writes, so an older binary cannot corrupt a newer log.
-5. `append` runs in one transaction: next seq = `COALESCE(MAX(seq) + 1, 0)` for the session, then
-   `check_batch` (all-or-nothing), inserts, commit. A primary-key violation from a concurrent writer
+5. `append` runs in one `BEGIN IMMEDIATE` transaction (write lock taken before the read, so concurrent
+   writers wait on busy_timeout): next seq = `COALESCE(MAX(seq) + 1, 0)` for the session, then
+   `check_batch` (all-or-nothing), inserts, commit. Code: `crates/aos-store/src/sqlite.rs::SqliteEventLog`. A primary-key violation from a concurrent writer
    maps to `SeqConflict`, never `Backend`.
 6. No statement updates or deletes event rows. Rows that fail to decode are `Corrupt { session, seq }`
    and carry no serde text (gotcha serde-error-text-quotes-values).

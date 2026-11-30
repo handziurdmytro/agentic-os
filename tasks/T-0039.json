@@ -1,7 +1,7 @@
 {
   "id": "T-0039",
   "title": "aos-store: SqliteEventLog (sqlx), schema v1, optimistic append",
-  "status": "todo",
+  "status": "done",
   "milestone": "M2",
   "kind": "store",
   "goal": "New crates/aos-store/src/sqlite.rs with `pub struct SqliteEventLog` (wraps a sqlx `SqlitePool`), re-exported from lib.rs. Add `Error::UnsupportedSchema { found: i64 }` to lib.rs. `SqliteEventLog::open(path: &Path) -> Result<Self>` (async): creates the file if missing; sets journal_mode WAL, synchronous FULL, busy_timeout 5 s. Reads `PRAGMA user_version`. At 0 it runs, in one transaction, exactly `CREATE TABLE IF NOT EXISTS events (session TEXT NOT NULL, seq INTEGER NOT NULL, at_unix_ms INTEGER NOT NULL, kind TEXT NOT NULL, event TEXT NOT NULL, PRIMARY KEY (session, seq)) STRICT` and then sets user_version 1. At 1 it does nothing. Above 1 it returns UnsupportedSchema. `kind` is the event's serde `type` tag, for queries only. `event` is the whole `aos_core::Event` as JSON and is the only column decoded on read. `append`: one transaction: next = COALESCE(MAX(seq)+1, 0) for the session; `crate::check_batch(&events, next)`; insert every row; commit. A primary-key or unique violation (a concurrent writer) maps to SeqConflict, never Backend. `read(session, from)`: `SELECT event ... WHERE session = ? AND seq >= ? ORDER BY seq`. A row that fails to decode is `Corrupt { session, seq }`; never put serde_json error text into an error (gotcha serde-error-text-quotes-values). An unknown kind tag decodes to `EventKind::Unknown`, while the row keeps the full payload. `next_seq`. Use only sqlx's runtime query API (no macros). No SQL statement updates or deletes events. Tests in new crates/aos-store/tests/sqlite.rs (tokio, tempfile; file-level `#![allow(clippy::unwrap_used, clippy::expect_used)]`): `round_trip_survives_reopen` (append, drop, reopen, read back equal), `concurrent_writers_one_wins` (two handles on one file append seq 0 at the same time: exactly one Ok, the other SeqConflict), `wrong_first_seq_conflicts`, `future_kind_row_reads_as_unknown` (insert a raw row with type `from_the_future` through sqlx; read gives Unknown, and the raw row is unchanged afterwards), `newer_schema_refused` (set user_version 2 through sqlx, then open fails with UnsupportedSchema), `corrupt_row_is_typed_error`.",
@@ -51,5 +51,16 @@
     "cargo test -p aos-store",
     "cargo clippy -p aos-store --all-targets -- -D warnings"
   ],
-  "attempts": []
+  "attempts": [
+    {
+      "n": 1,
+      "tier": "sonnet",
+      "effort": "medium",
+      "advisor": false,
+      "result": "pass",
+      "reason": "all verify green; SqliteEventLog v1, BEGIN IMMEDIATE append",
+      "date": "2026-11-30",
+      "report": "tasks/reports/T-0039.md"
+    }
+  ]
 }

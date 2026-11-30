@@ -9,8 +9,10 @@
 #![forbid(unsafe_code)]
 
 mod memory;
+mod sqlite;
 
 pub use memory::MemoryEventLog;
+pub use sqlite::SqliteEventLog;
 
 use aos_core::{BoxFuture, Event, EventKind, SessionId};
 
@@ -34,6 +36,9 @@ pub enum Error {
     /// The storage backend failed; the message is backend-specific and carries no event payload.
     #[error("backend error: {0}")]
     Backend(String),
+    /// The database file has a schema version this build does not know; nothing was changed.
+    #[error("unsupported schema version {found}")]
+    UnsupportedSchema { found: i64 },
 }
 
 /// Result alias for aos-store.
