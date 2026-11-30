@@ -5,10 +5,10 @@ title: Event vocabulary and tool-call protocol for sessions
 summary: Messages stored as raw ChatMessage JSON; ToolStarted precedes every tool run; a started call without a result is never re-run on resume; tool failures are is_error results; config fixed per session.
 tags: [decision, event-log, tools, resume, harness, aos-core]
 related: [adr-0002-event-log-source-of-truth, adr-0009-provider-neutral-model-seam, adr-0011-per-run-spend-ledger, adr-0012-sqlite-event-log-schema-v1, aos-core, aos-harness, invariants, api-thinking-blocks-model-bound]
-sources: [tasks/T-0037.json, tasks/T-0040.json, tasks/T-0042.json, tasks/T-0046.json, tasks/T-0048.json, crates/aos-core/src/event.rs, crates/aos-core/src/lib.rs, CLAUDE.md]
+sources: [tasks/T-0037.json, tasks/T-0040.json, tasks/T-0042.json, tasks/T-0046.json, tasks/T-0048.json, crates/aos-core/src/event.rs, crates/aos-core/src/lib.rs, crates/aos-harness/src/agent.rs, crates/aos-harness/tests/agent.rs, CLAUDE.md]
 status: draft
-confidence: inferred
-last_verified: 2026-11-30@a48a5fc
+confidence: verified
+last_verified: 2026-11-30@9c6f413
 decision: proposed
 ---
 # ADR-0013: Event vocabulary and tool-call protocol for sessions
@@ -62,6 +62,20 @@ resumed request must match what a live run would have sent. Also, `aos-core` can
   missing match. Rejected (T-0040 contract).
 - Allow model or tool set to change on resume: breaks I8 and invalidates the prompt cache
   (gotcha api-cache-invalidators). Rejected.
+
+## Open items (for the owner)
+- Event order for irreversible calls. Item 3 and the code agree: `ToolStarted`, then `ToolApproval`,
+  then `ToolFinished` (read: crates/aos-harness/src/agent.rs::AgentLoop::dispatch; test:
+  crates/aos-harness/tests/agent.rs::irreversible_denied_by_default). The doc comment on
+  crates/aos-core/src/event.rs::EventKind::ToolApproval says the opposite: approval is appended
+  before the call runs, and only `approved: true` may proceed to its `ToolStarted`. Both cannot hold.
+  Observed effect of the current order: a call the user denies is logged as started, and a crash
+  while the approver is waiting leaves a started call with no result. Resume treats that call as
+  interrupted and never re-runs it, so no effect is repeated either way.
+- Options: (a) keep the order and change the aos-core doc comment (a code edit, outside kb/); or
+  (b) move the approval before `ToolStarted` for irreversible calls, which changes item 3 and
+  the tests. The conservative choice until the owner decides is (a) for the doc, since it changes no
+  behaviour. Status: open, raised by T-0046 review on 2026-11-30.
 
 ## Revisit when
 - A tool gets a real idempotency key or a dry-run check; then safe tools may be re-run on resume.

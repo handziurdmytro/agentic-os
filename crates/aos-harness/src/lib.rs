@@ -37,9 +37,16 @@ pub enum Error {
     ConfigMismatch(&'static str),
     #[error("invalid attempt spec: {0}")]
     InvalidSpec(&'static str),
+    /// An event or message could not be encoded as JSON.
+    #[error("cannot encode {0}")]
+    Encode(&'static str),
 }
 
+pub mod agent;
+pub mod approval;
 pub mod state;
+
+pub use agent::{AgentLoop, RunOutcome, RunSpec};
 
 /// Result alias for aos-harness.
 pub type Result<T> = std::result::Result<T, Error>;

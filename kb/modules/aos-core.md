@@ -32,6 +32,7 @@ Seam: none (types only); `BoxFuture` is the async return type of every seam — 
 M0: real types with unit tests; fields will grow as M1–M4 need them.
 M2: seven session/turn/tool/run-end EventKind variants and RunEndReason added (T-0037), not yet written by any writer.
 Open: `Exec` doc in src/capability.rs:13 has `argv[0]` unbackticked, so rustdoc parses `[0]` as an intra-doc link (`unresolved link to 0`); cargo doc is not in the gate (see gotcha rustdoc-private-links-ungated). Verified by reading the source line; found by T-0037.
+Open: the doc comment on `EventKind::ToolApproval` (src/event.rs) says approval precedes `ToolStarted`. The harness and ADR-0013 put `ToolStarted` first. Owner decision pending; see ADR-0013 Open items (found by T-0046 review, 2026-11-30).
 
 ## Decisions (cheap to reverse)
 - 2026-11-29: ids validate via `serde(try_from = "String")`, so invalid ids never deserialize.
