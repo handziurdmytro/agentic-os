@@ -24,7 +24,7 @@ mod task;
 pub use budget::{Budget, MicroUsd, Spend};
 pub use capability::{Capability, CapabilitySet};
 pub use error::{Error, Result};
-pub use event::{Event, EventKind};
+pub use event::{Event, EventKind, RunEndReason};
 pub use future::BoxFuture;
 pub use ids::{AttemptId, NodeId, RequestId, SessionId};
 pub use model::{Effort, ModelChoice, ModelRef, ModelRefError, ProviderId, Rung, Tier};

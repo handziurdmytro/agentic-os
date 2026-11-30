@@ -26,3 +26,4 @@ false for every `Unknown` so the value never reaches a request.
 **Detect earlier:** A round-trip test that feeds an unknown string through deserialize and serialize and
 asserts equal JSON, for every type with a string-valued fallback:
 `cache.rs::tests::unknown_ttl_round_trips_verbatim`, `content.rs::tests::text_block_unknown_ttl_round_trips`.
+Accepted exception (T-0037): `event.rs::RunEndReason::Unknown` stays a unit variant; it re-serializes as "unknown", which is acceptable only because events are never rewritten (`event.rs::Event`).

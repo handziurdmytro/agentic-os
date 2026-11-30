@@ -1,7 +1,7 @@
 {
   "id": "T-0037",
   "title": "aos-core: M2 event kinds for sessions, model turns, tools, run end",
-  "status": "todo",
+  "status": "done",
   "milestone": "M2",
   "kind": "types",
   "goal": "In crates/aos-core/src/event.rs add these `EventKind` variants with exactly these names and fields; serde tags come from the existing snake_case rename. (a) `SessionStarted { task: String, model: ModelRef, effort: Option<Effort>, workdir: String, tools: Vec<String>, max_output_tokens: u32 }`: the configuration fixed for the whole session (I8). (b) `RunStarted { max_turns: u32, resumed: bool }`: one per CLI invocation, first run and each resume. (c) `ModelResponded { turn: u32, message: serde_json::Value, stop: String, spend: Spend, cost_known: bool }`: `turn` is 1-based and counts across the session; `message` is a serialized `aos_model::ChatMessage` with role assistant, kept verbatim including opaque parts; `stop` is the snake_case `aos_model::StopReason`; `cost_known` is false when the provider reported `Cost::Unknown`. (d) `ToolStarted { call_id: String, name: String, input: serde_json::Value }`: appended before the tool runs. (e) `ToolApproval { call_id: String, approved: bool }`. (f) `ToolFinished { call_id: String, content: String, is_error: bool }`. (g) `RunEnded { reason: RunEndReason, detail: Option<String> }`. Add `RunEndReason` (Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, snake_case): `Completed`, `TurnLimit`, `BudgetExceeded`, `RateLimited`, `ModelStopped`, `Error`, and `#[serde(other)] Unknown`. Re-export `RunEndReason` from lib.rs. Every new type and variant gets a doc comment that states its invariant. Keep `#[non_exhaustive]` and the existing variants. New tests in `event::tests`: `m2_kinds_round_trip` (each new variant serializes and deserializes back equal), `m2_kind_tags_are_snake_case` (the `type` tags are exactly session_started, run_started, model_responded, tool_started, tool_approval, tool_finished, run_ended), `run_end_reason_unknown_deserializes` (\"from_the_future\" becomes Unknown). The existing `unknown_event_kind_deserializes` must still pass.",
@@ -46,5 +46,16 @@
     "cargo clippy -p aos-core --all-targets -- -D warnings",
     "cargo check --workspace --all-targets"
   ],
-  "attempts": []
+  "attempts": [
+    {
+      "n": 1,
+      "tier": "haiku",
+      "effort": "high",
+      "advisor": false,
+      "result": "pass",
+      "reason": "all verify green; 7 M2 event kinds + RunEndReason",
+      "date": "2026-11-30",
+      "report": "tasks/reports/T-0037.md"
+    }
+  ]
 }
