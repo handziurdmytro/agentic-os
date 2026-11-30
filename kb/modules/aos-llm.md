@@ -113,7 +113,7 @@ Seam: `aos_model::ModelProvider` (ADR-0009, crates/aos-model/src/provider.rs). a
 
 ## Status
 Done: T-0001, T-0002, T-0003, T-0005, T-0006, T-0007 (advisor), T-0008 (cost), T-0009 (request validation: [aos-llm-request](aos-llm-request.md)), T-0010 (stream: [aos-llm-stream](aos-llm-stream.md)), T-0014 (provider: [aos-llm-provider](aos-llm-provider.md)), T-0015 (fixture recorder, [gated-live-recording](../patterns/gated-live-recording.md)), T-0017, T-0018 (see sections above). T-0019 (2026-11-30): validate-bypass closed, `MessagesClient.http` and `AnthropicProvider.messages` private, raw methods added; see [aos-llm-messages](aos-llm-messages.md). Invariants I1-I3 live in kb/architecture/invariants.md.
-Transport (T-0011) is in [aos-llm-transport](aos-llm-transport.md). Message Batches (T-0013, working tree) is in [aos-llm-batch](aos-llm-batch.md). Messages client (T-0012) is in [aos-llm-messages](aos-llm-messages.md).
+Transport (T-0011) is in [aos-llm-transport](aos-llm-transport.md). Message Batches (T-0013, `http` made private and batch id and duplicate tests added by T-0022) is in [aos-llm-batch](aos-llm-batch.md). Messages client (T-0012) is in [aos-llm-messages](aos-llm-messages.md).
 
 ## Decisions (cheap to reverse)
 - 2026-11-29: crate-local `Error` is `#[non_exhaustive]`; T-0014 removed its `Unimplemented` variant (2026-11-30).

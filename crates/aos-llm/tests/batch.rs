@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use aos_llm::advisor::{ADVISOR_BETA, AdvisorTool};
 use aos_llm::batch::{BatchClient, BatchRequest, BatchResult, ProcessingStatus};
 use aos_llm::model::Model;
 use aos_llm::retry::RetryPolicy;
@@ -129,6 +130,85 @@ async fn server_with_body(body: &str) -> MockServer {
         .mount(&server)
         .await;
     server
+}
+
+fn advisor_req(id: &str) -> BatchRequest {
+    let advisor = AdvisorTool::new(&Model::Sonnet55, Model::Opus55).unwrap();
+    let params = MessagesRequest::builder(Model::Sonnet55, 64)
+        .message(Message {
+            role: Role::User,
+            content: vec![ContentBlock::text("hi")],
+        })
+        .tool(advisor)
+        .build()
+        .unwrap();
+    BatchRequest {
+        custom_id: id.to_owned(),
+        params,
+    }
+}
+
+#[tokio::test]
+async fn create_sends_union_of_required_betas() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages/batches"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(CREATED, "application/json"))
+        .mount(&server)
+        .await;
+    client(&server)
+        .create(&[advisor_req("adv-a"), req("plain"), advisor_req("adv-b")])
+        .await
+        .unwrap();
+    let reqs = server.received_requests().await.unwrap();
+    assert_eq!(reqs.len(), 1);
+    let betas: Vec<&str> = reqs[0]
+        .headers
+        .get_all("anthropic-beta")
+        .iter()
+        .map(|v| v.to_str().unwrap())
+        .collect();
+    assert_eq!(betas, vec![ADVISOR_BETA]);
+}
+
+#[tokio::test]
+async fn results_by_custom_id_rejects_duplicate() {
+    let server = MockServer::start().await;
+    let body = concat!(
+        r#"{"custom_id":"dup","result":{"type":"canceled"}}"#,
+        "\n",
+        r#"{"custom_id":"dup","result":{"type":"expired"}}"#,
+        "\n",
+    );
+    Mock::given(method("GET"))
+        .and(path("/v1/messages/batches/msgbatch_01Ended/results"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(body, "application/x-jsonl"))
+        .mount(&server)
+        .await;
+    let err = client(&server)
+        .results_by_custom_id("msgbatch_01Ended")
+        .await
+        .unwrap_err();
+    assert!(matches!(err, aos_llm::Error::Stream(_)), "{err:?}");
+}
+
+#[tokio::test]
+async fn invalid_batch_id_sends_nothing() {
+    let server = MockServer::start().await;
+    let c = client(&server);
+    assert!(matches!(
+        c.retrieve("../x").await,
+        Err(aos_llm::Error::InvalidRequest(_))
+    ));
+    assert!(matches!(
+        c.results("a/b").await,
+        Err(aos_llm::Error::InvalidRequest(_))
+    ));
+    assert!(matches!(
+        c.results_by_custom_id("").await,
+        Err(aos_llm::Error::InvalidRequest(_))
+    ));
+    assert_eq!(server.received_requests().await.unwrap().len(), 0);
 }
 
 #[tokio::test]

@@ -128,10 +128,18 @@ impl<'de> Deserialize<'de> for BatchResult {
     }
 }
 
-/// Client for `/v1/messages/batches`. Invariant: every request goes to the base URL of `http`.
+/// Client for `/v1/messages/batches`. Invariant: every request goes to the base URL of the
+/// transport, and every batch id is checked before it is put in a URL path. The transport is
+/// private so no caller can skip [`validate_requests`].
+///
+/// ```compile_fail,E0616
+/// fn f(c: &aos_llm::batch::BatchClient) {
+///     let _ = &c.http;
+/// }
+/// ```
 #[derive(Debug)]
 pub struct BatchClient {
-    pub http: HttpClient,
+    http: HttpClient,
 }
 
 impl BatchClient {
@@ -438,5 +446,16 @@ mod tests {
             assert!(validate_requests(&[req(good)]).is_ok(), "{good:?}");
         }
         assert!(check_batch_id("../x").is_err());
+    }
+
+    #[test]
+    fn check_batch_id_rejects_path_characters() {
+        for bad in ["", "../x", "a/b", "a?b", "a#b", "a%2Fb", "a b", "é"] {
+            assert!(
+                matches!(check_batch_id(bad), Err(Error::InvalidRequest(_))),
+                "{bad:?}"
+            );
+        }
+        assert!(check_batch_id("msgbatch_01ABC-x").is_ok());
     }
 }

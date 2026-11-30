@@ -1,7 +1,7 @@
 {
   "id": "T-0022",
   "title": "Batch: private http, beta union, duplicate id and id path tests",
-  "status": "todo",
+  "status": "done",
   "milestone": "M1",
   "kind": "test",
   "goal": "In crates/aos-llm/src/batch.rs make `BatchClient.http` a private field (same reason as T-0019 for MessagesClient), and add a `compile_fail,E0616` doctest on `BatchClient` whose single function accesses `c.http`. Add unit test batch::tests::check_batch_id_rejects_path_characters: rejects \"\", \"../x\", \"a/b\", \"a?b\", \"a#b\", \"a%2Fb\", \"a b\", \"é\"; accepts \"msgbatch_01ABC-x\". Add wiremock tests in crates/aos-llm/tests/batch.rs: create_sends_union_of_required_betas (three requests: two Sonnet 5.5 requests each carrying `AdvisorTool::new(&Model::Sonnet55, Model::Opus55)` and one plain request; the POST has exactly one `anthropic-beta` header whose value is `advisor-tool-2026-03-01`, i.e. the union is non-empty and deduplicated; use `aos_llm::advisor::ADVISOR_BETA`); results_by_custom_id_rejects_duplicate (the results endpoint returns two JSONL lines with the same custom_id; `results_by_custom_id` returns `Error::Stream`); invalid_batch_id_sends_nothing (`retrieve(\"../x\")`, `results(\"a/b\")` and `results_by_custom_id(\"\")` all return `Error::InvalidRequest` and the server receives 0 requests). Write inline JSONL for the duplicate case; add no fixture file.",
@@ -47,5 +47,16 @@
     "cargo test -p aos-llm --test batch",
     "cargo clippy -p aos-llm --all-targets -- -D warnings"
   ],
-  "attempts": []
+  "attempts": [
+    {
+      "n": 1,
+      "tier": "haiku",
+      "effort": "high",
+      "advisor": false,
+      "result": "pass",
+      "reason": "BatchClient.http private; beta union, duplicate, id tests",
+      "date": "2026-11-30",
+      "report": "tasks/reports/T-0022.md"
+    }
+  ]
 }
