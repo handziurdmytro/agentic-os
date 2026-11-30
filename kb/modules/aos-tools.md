@@ -5,10 +5,10 @@ title: aos-tools
 summary: Model-callable tools with Risk (ReadOnly|Reversible|Irreversible): fs read/edit with staleness check, bash in sandbox, search, git; MCP via rmcp. Seam: Tool.
 tags: [module, tools]
 related: [aos-sandbox, aos-harness, path-canonicalize-dangling-symlink]
-sources: [crates/aos-tools/src/lib.rs, crates/aos-tools/src/path.rs, crates/aos-tools/src/tracker.rs, crates/aos-tools/src/toolset.rs, crates/aos-tools/src/schema.rs, crates/aos-tools/src/fs.rs, crates/aos-tools/tests/fs.rs, crates/aos-tools/Cargo.toml, T-0040, T-0043]
+sources: [crates/aos-tools/src/lib.rs, crates/aos-tools/src/path.rs, crates/aos-tools/src/tracker.rs, crates/aos-tools/src/toolset.rs, crates/aos-tools/src/schema.rs, crates/aos-tools/src/fs.rs, crates/aos-tools/src/search.rs, crates/aos-tools/tests/fs.rs, crates/aos-tools/tests/search.rs, crates/aos-tools/Cargo.toml, T-0040, T-0043, T-0044]
 status: active
 confidence: verified
-last_verified: 2026-11-30@98dcd44
+last_verified: 2026-11-30@ad8f637
 ---
 # aos-tools
 
@@ -58,12 +58,19 @@ Seam: `Tool` (spec, execute) — `crates/aos-tools/src/lib.rs`.
   aos-llm accepts with `strict: true`: closed objects (`additionalProperties: false`) and keywords
   type, properties, required, description, additionalProperties, items, enum only. test:
   crates/aos-tools/src/schema.rs::tests (accepts_closed_object, rejects_open_object_and_unknown_keyword).
+- `search` and `list_files` (ReadOnly, `search.rs`) walk with `ignore::WalkBuilder` (`require_git(false)`,
+  so .gitignore and .ignore apply without a git repo; hidden files included; `.git` skipped; no
+  symlink following). Files over 10 MiB and files with NUL in the first 8 KiB are skipped. Output is
+  sorted by root-relative path (full path, not per-directory order), then truncated to the cap with a
+  `[truncated at N matches]` footer. Invalid regex or glob is is_error; no match is not an error. test:
+  crates/aos-tools/tests/search.rs (search_respects_gitignore, results_are_capped, invalid_regex_is_error).
 - Tool failures return is_error tool_result, never an AOS error (check: M2 harness tests).
 
 ## Status
 M0: trait + types. T-0040 (M2): ToolContext root, path confinement, ReadTracker, ToolSet, strict
 schema check. T-0043 (M2): ReadFile (ReadOnly), WriteFile and EditFile (Reversible) in `fs.rs`, 11
-tests in tests/fs.rs. `search.rs` and `bash.rs` are stubs until T-0044 and T-0045.
+tests in tests/fs.rs. T-0044 (M2): Search (`search`) and ListFiles (`list_files`) in `search.rs`
+(ReadOnly), 8 tests in tests/search.rs. `bash.rs` is a stub until T-0045.
 M6: MCP client (rmcp, stateless spec 2026-07-28).
 
 ## Decisions (cheap to reverse)
@@ -75,3 +82,6 @@ M6: MCP client (rmcp, stateless spec 2026-07-28).
 - 2026-11-30 (T-0043): file writes go through a temp file plus rename, not an in-place write, so a
   symlink at the target is replaced rather than followed. Blocking fs I/O runs in `spawn_blocking`; a
   JoinError is `Error::Io`, not is_error.
+- 2026-11-30 (T-0044): search collects all candidate files, sorts them by root-relative path, and only
+  then applies the cap. WalkBuilder's per-directory name order would make the truncated set differ
+  from a full path sort. Glob uses globset defaults, so `*` crosses `/`.

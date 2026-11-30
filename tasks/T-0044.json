@@ -1,7 +1,7 @@
 {
   "id": "T-0044",
   "title": "aos-tools search: regex search and file listing (ignore-aware)",
-  "status": "todo",
+  "status": "done",
   "milestone": "M2",
   "kind": "tools",
   "goal": "Fill crates/aos-tools/src/search.rs (no lib.rs change). Both tools are Risk::ReadOnly and resolve `path` with `path::resolve` (default \".\"; outside root is is_error). Schemas are hand-written and pass `schema::check_strict_schema`. The walk uses `ignore::WalkBuilder` with `require_git(false)` (honours .gitignore and .ignore without a git repo), hidden files included, `.git` skipped, entries sorted by file name. It runs inside `tokio::task::spawn_blocking`. (1) `Search` (`search`) {pattern: string (Rust regex), path?: string, glob?: string (globset filter on root-relative path), max_results?: integer (default 200, clamped to 1000)}. It skips files over 10 MiB and binary files (NUL in the first 8 KiB). It outputs `rel/path:line: text`, sorted by path then line, with each line truncated to 500 chars. When the cap is hit it appends `[truncated at N matches]`. An invalid regex or glob is is_error. No matches gives `no matches` (not an error). (2) `ListFiles` (`list_files`) {path?: string, glob?: string, max_results?: integer (default 500, clamped to 5000)}: sorted root-relative file paths, with the same truncation footer. Tests in new crates/aos-tools/tests/search.rs (tokio, tempfile, file-level clippy allow): `search_finds_matches_sorted`, `search_respects_gitignore`, `search_glob_filters`, `invalid_regex_is_error`, `results_are_capped`, `list_files_sorted_and_globbed`, `path_outside_root_is_error`, `schemas_are_strict`.",
@@ -45,5 +45,16 @@
     "cargo test -p aos-tools --test search",
     "cargo clippy -p aos-tools --all-targets -- -D warnings"
   ],
-  "attempts": []
+  "attempts": [
+    {
+      "n": 1,
+      "tier": "sonnet",
+      "effort": "low",
+      "advisor": false,
+      "result": "pass",
+      "reason": "all verify green; ignore-aware search and list_files",
+      "date": "2026-11-30",
+      "report": "tasks/reports/T-0044.md"
+    }
+  ]
 }
