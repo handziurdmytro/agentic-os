@@ -92,7 +92,7 @@ impl HttpClient {
         let client = reqwest::Client::builder()
             .timeout(config.timeout)
             .build()
-            .map_err(Error::Transport)?;
+            .map_err(transport_err)?;
         Ok(Self {
             client,
             base_url: config.base_url.trim_end_matches('/').to_owned(),
@@ -129,7 +129,7 @@ impl HttpClient {
         let resp = self
             .send(Method::POST, path, Some(encode(body)?), betas)
             .await?;
-        Ok(resp.bytes_stream().map(|r| r.map_err(Error::Transport)))
+        Ok(resp.bytes_stream().map(|r| r.map_err(transport_err)))
     }
 
     pub async fn get_stream(
@@ -138,7 +138,7 @@ impl HttpClient {
         betas: &[&str],
     ) -> Result<impl Stream<Item = Result<Bytes>> + use<>> {
         let resp = self.send(Method::GET, path, None, betas).await?;
-        Ok(resp.bytes_stream().map(|r| r.map_err(Error::Transport)))
+        Ok(resp.bytes_stream().map(|r| r.map_err(transport_err)))
     }
 
     /// Sends with retries; returns only a 2xx response.
@@ -176,12 +176,12 @@ impl HttpClient {
                     tracing::debug!(%method, path, status, attempt, request_id = ?request_id, "error response");
                     match resp.bytes().await {
                         Ok(bytes) => api_error(Some(status), &bytes, meta),
-                        Err(e) => Error::Transport(e.without_url()),
+                        Err(e) => transport_err(e),
                     }
                 }
                 Err(e) => {
                     tracing::debug!(%method, path, attempt, "transport failure");
-                    Error::Transport(e.without_url())
+                    transport_err(e)
                 }
             };
             let delay = {
@@ -207,8 +207,14 @@ fn encode<B: Serialize>(body: &B) -> Result<Vec<u8>> {
         .map_err(|_| Error::InvalidRequest("request body is not serializable".into()))
 }
 
+/// Wraps a reqwest error with its URL removed; every reqwest error that reaches [`Error`]
+/// from this module goes through here, so error text never carries the request path.
+fn transport_err(e: reqwest::Error) -> Error {
+    Error::Transport(e.without_url())
+}
+
 async fn decode_response<T: DeserializeOwned>(resp: reqwest::Response) -> Result<T> {
-    let bytes = resp.bytes().await.map_err(Error::Transport)?;
+    let bytes = resp.bytes().await.map_err(transport_err)?;
     serde_json::from_slice(&bytes).map_err(|e| Error::decode("response body", &e))
 }
 

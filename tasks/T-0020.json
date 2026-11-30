@@ -1,7 +1,7 @@
 {
   "id": "T-0020",
   "title": "Transport: URL-free errors everywhere and stream retry tests",
-  "status": "todo",
+  "status": "done",
   "milestone": "M1",
   "kind": "test",
   "goal": "In crates/aos-llm/src/transport.rs add one private helper `fn transport_err(e: reqwest::Error) -> Error { Error::Transport(e.without_url()) }` and use it at every site that wraps a reqwest::Error: `decode_response`, the `post_stream` and `get_stream` body mappers, the client builder and the two existing sites in `send` (so `rg -n 'Error::Transport' crates/aos-llm/src/transport.rs` matches only the helper). No other behaviour change. Add tests in crates/aos-llm/tests/transport.rs: body_read_failure_has_no_url (a raw server answers 200 with `Content-Length: 100` but sends a short body and closes; `post_json` returns `Error::Transport(e)` with `e.url().is_none()`; the first `Err` item of `post_stream` and of `get_stream` is also `Error::Transport` with no URL); stream_retries_status_error_before_body (wiremock: one 529 with `retry-after: 0`, then 200 with a small SSE body; `post_stream` with max_retries 2 yields exactly that body; 2 requests received); stream_not_retried_after_body_started (raw server, 200 with a truncated body, max_retries 3: the stream yields an `Err(Error::Transport(_))` and the server accepted exactly 1 connection); get_stream_sends_betas (wiremock GET matched on header `anthropic-beta: a-1,b-2`; `get_stream(path, &[\"b-2\", \"a-1\"])` returns the body); error_body_read_failure_not_retried (raw server, first answer 503 with a truncated body, max_retries 2: result is `Error::Transport` with no URL and exactly 1 connection was accepted, pinning current behaviour: `Error::is_retryable` is true for Transport only on timeout/connect). The raw server is a test helper on `std::net::TcpListener` + `std::thread` (tokio has no `net` feature here; add no dependency): for each accepted connection it reads the request headers up to `\\r\\n\\r\\n` plus `Content-Length` body bytes before writing, counts connections in an `Arc<AtomicUsize>`, and drops the socket after writing.",
@@ -47,5 +47,16 @@
     "cargo test -p aos-llm --lib transport::",
     "cargo clippy -p aos-llm --all-targets -- -D warnings"
   ],
-  "attempts": []
+  "attempts": [
+    {
+      "n": 1,
+      "tier": "haiku",
+      "effort": "high",
+      "advisor": false,
+      "result": "pass",
+      "reason": "transport_err helper, URL-free errors; 14+6 transport tests",
+      "date": "2026-11-30",
+      "report": "tasks/reports/T-0020.md"
+    }
+  ]
 }
