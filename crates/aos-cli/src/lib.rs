@@ -8,7 +8,9 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod app;
 pub mod approve;
+pub mod args;
 pub mod render;
 
 /// Where the CLI sends requests. Invariant: `Remote` holds a base URL of a running aos-api.
