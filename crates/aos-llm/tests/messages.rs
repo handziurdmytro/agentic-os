@@ -176,6 +176,95 @@ async fn invalid_request_never_sent() {
 }
 
 #[tokio::test]
+async fn raw_methods_validate_before_io() {
+    let server = MockServer::start().await;
+    let mut req = request();
+    req.messages.clear();
+    let c = client(&server);
+    assert!(matches!(
+        c.create_raw(&req).await,
+        Err(Error::InvalidRequest(_))
+    ));
+    assert!(matches!(
+        c.stream_raw(&req).await,
+        Err(Error::InvalidRequest(_))
+    ));
+    assert!(matches!(
+        c.count_tokens_raw(&req).await,
+        Err(Error::InvalidRequest(_))
+    ));
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn create_raw_returns_body_verbatim() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_raw(fixture("messages/response_text.json"), "application/json"),
+        )
+        .mount(&server)
+        .await;
+    let mut req = request();
+    req.stream = Some(true);
+    let got = client(&server).create_raw(&req).await.unwrap();
+    let expected: Value = serde_json::from_str(&fixture("messages/response_text.json")).unwrap();
+    assert_eq!(got, expected);
+    let reqs = server.received_requests().await.unwrap();
+    assert!(sent_body(&reqs[0]).get("stream").is_none());
+}
+
+#[tokio::test]
+async fn stream_raw_returns_sse_bytes_with_stream_on() {
+    use futures_util::StreamExt;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(fixture("sse/text.sse"), "text/event-stream"),
+        )
+        .mount(&server)
+        .await;
+    let c = client(&server);
+    let stream = c.stream_raw(&request()).await.unwrap();
+    let mut stream = Box::pin(stream);
+    let mut raw = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        raw.extend_from_slice(&chunk.unwrap());
+    }
+    assert_eq!(String::from_utf8(raw).unwrap(), fixture("sse/text.sse"));
+    let reqs = server.received_requests().await.unwrap();
+    assert_eq!(sent_body(&reqs[0])["stream"], Value::Bool(true));
+}
+
+#[tokio::test]
+async fn count_tokens_raw_omits_max_tokens() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages/count_tokens"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_raw(fixture("count_tokens/response.json"), "application/json"),
+        )
+        .mount(&server)
+        .await;
+    let mut req = request();
+    req.stream = Some(true);
+    req.metadata = Some(serde_json::json!({"user_id": "u"}));
+    let got = client(&server).count_tokens_raw(&req).await.unwrap();
+    let expected: Value = serde_json::from_str(&fixture("count_tokens/response.json")).unwrap();
+    assert_eq!(got, expected);
+    let reqs = server.received_requests().await.unwrap();
+    let body = sent_body(&reqs[0]);
+    let obj = body.as_object().unwrap();
+    for k in ["max_tokens", "stream", "metadata"] {
+        assert!(!obj.contains_key(k), "{k} present");
+    }
+}
+
+#[tokio::test]
 async fn advisor_request_sends_beta_header() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))

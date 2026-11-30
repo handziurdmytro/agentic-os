@@ -1,5 +1,6 @@
 //! The Messages endpoint and count_tokens.
 
+use bytes::Bytes;
 use futures_util::{Stream, StreamExt};
 use serde::Deserialize;
 use serde_json::Value;
@@ -15,10 +16,17 @@ const MESSAGES_PATH: &str = "/v1/messages";
 const COUNT_TOKENS_PATH: &str = "/v1/messages/count_tokens";
 
 /// Client for the Messages endpoints. Invariant: every method validates the request before any
-/// network I/O and sends the betas the request requires.
+/// network I/O and sends the betas the request requires. The transport is private so no caller can
+/// skip validation.
+///
+/// ```compile_fail,E0616
+/// fn f(c: &aos_llm::messages::MessagesClient) {
+///     let _ = &c.http;
+/// }
+/// ```
 #[derive(Debug)]
 pub struct MessagesClient {
-    pub http: HttpClient,
+    http: HttpClient,
 }
 
 #[derive(Deserialize)]
@@ -68,20 +76,57 @@ impl MessagesClient {
 
     /// `POST /v1/messages/count_tokens`; the body omits `max_tokens`, `stream` and `metadata`.
     pub async fn count_tokens(&self, req: &MessagesRequest) -> Result<u64> {
-        req.validate()?;
-        let mut body =
-            serde_json::to_value(req).map_err(|e| Error::decode("count_tokens request", &e))?;
-        if let Value::Object(map) = &mut body {
-            for key in ["max_tokens", "stream", "metadata"] {
-                map.remove(key);
-            }
-        }
-        let resp: CountResponse = self
-            .http
-            .post_json(COUNT_TOKENS_PATH, &body, &req.required_betas())
-            .await?;
+        let resp: CountResponse = self.count_tokens_json(req).await?;
         Ok(resp.input_tokens)
     }
+
+    /// Like [`Self::create`] but returns the response body as raw JSON.
+    pub async fn create_raw(&self, req: &MessagesRequest) -> Result<Value> {
+        req.validate()?;
+        let body = with_stream(req, false);
+        self.http
+            .post_json(MESSAGES_PATH, &body, &req.required_betas())
+            .await
+    }
+
+    /// Like [`Self::stream`] but yields the undecoded SSE bytes.
+    pub async fn stream_raw(
+        &self,
+        req: &MessagesRequest,
+    ) -> Result<impl Stream<Item = Result<Bytes>> + use<>> {
+        req.validate()?;
+        let body = with_stream(req, true);
+        self.http
+            .post_stream(MESSAGES_PATH, &body, &req.required_betas())
+            .await
+    }
+
+    /// Like [`Self::count_tokens`] but returns the response body as raw JSON.
+    pub async fn count_tokens_raw(&self, req: &MessagesRequest) -> Result<Value> {
+        self.count_tokens_json(req).await
+    }
+
+    async fn count_tokens_json<T: serde::de::DeserializeOwned>(
+        &self,
+        req: &MessagesRequest,
+    ) -> Result<T> {
+        req.validate()?;
+        let body = count_tokens_body(req)?;
+        self.http
+            .post_json(COUNT_TOKENS_PATH, &body, &req.required_betas())
+            .await
+    }
+}
+
+fn count_tokens_body(req: &MessagesRequest) -> Result<Value> {
+    let mut body =
+        serde_json::to_value(req).map_err(|e| Error::decode("count_tokens request", &e))?;
+    if let Value::Object(map) = &mut body {
+        for key in ["max_tokens", "stream", "metadata"] {
+            map.remove(key);
+        }
+    }
+    Ok(body)
 }
 
 fn with_stream(req: &MessagesRequest, on: bool) -> MessagesRequest {

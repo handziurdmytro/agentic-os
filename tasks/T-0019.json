@@ -1,7 +1,7 @@
 {
   "id": "T-0019",
   "title": "Close the validate-before-I/O bypass; sanctioned raw path for the recorder",
-  "status": "todo",
+  "status": "done",
   "milestone": "M1",
   "kind": "refactor",
   "goal": "Make `MessagesClient.http` (src/messages.rs) and `AnthropicProvider.messages` (src/provider.rs) private fields; `AnthropicProvider.streaming` stays pub. Add three sanctioned raw-body methods to `MessagesClient`, each calling `req.validate()?` before any I/O and sending exactly the body and betas its typed sibling sends: `create_raw(&self, req: &MessagesRequest) -> Result<serde_json::Value>` (POST /v1/messages, stream forced off), `stream_raw(&self, req: &MessagesRequest) -> Result<impl Stream<Item = Result<Bytes>> + use<>>` (POST /v1/messages, stream forced on, raw SSE bytes undecoded), `count_tokens_raw(&self, req: &MessagesRequest) -> Result<serde_json::Value>` (POST /v1/messages/count_tokens, body without max_tokens/stream/metadata). Share the body building between typed and raw methods (e.g. move the count_tokens body into a private helper) so they cannot drift. Rewrite crates/aos-llm/examples/record_fixtures.rs to build its own `MessagesClient::new(HttpClient::new(ClientConfig::default(), ApiKey::from_env()?)?)` and use only the three raw methods; it no longer calls `post_json`/`post_stream` nor touches a field of another type. Keep the two-switch gate, `--out` refusal, output file names and `redact` exactly as they are. Add a `compile_fail,E0616` doctest on each type's doc comment proving the field is private: one on `AnthropicProvider` accessing `p.messages`, one on `MessagesClient` accessing `c.http` (each doctest body is a single function so the only compile error is the private-field access). Add wiremock tests in tests/messages.rs: raw_methods_validate_before_io (an invalid request, e.g. empty messages as the existing test does, makes all three raw methods return Error::InvalidRequest and the server receives 0 requests), create_raw_returns_body_verbatim (returns the fixture JSON as a Value, sent body has no `stream`), stream_raw_returns_sse_bytes_with_stream_on (concatenated bytes equal tests/fixtures/sse/text.sse; sent body has `\"stream\": true`), count_tokens_raw_omits_max_tokens (sent body has no max_tokens/stream/metadata; returns the count_tokens fixture as a Value). `HttpClient` and its pub methods are unchanged in this card.",
@@ -60,5 +60,16 @@
     "cargo test -p aos-llm",
     "cargo clippy -p aos-llm --all-targets -- -D warnings"
   ],
-  "attempts": []
+  "attempts": [
+    {
+      "n": 1,
+      "tier": "sonnet",
+      "effort": "medium",
+      "advisor": false,
+      "result": "pass",
+      "reason": "fields private, raw methods validate first; 11 messages tests",
+      "date": "2026-11-30",
+      "report": "tasks/reports/T-0019.md"
+    }
+  ]
 }

@@ -5,10 +5,10 @@ title: aos-llm provider adapter
 summary: AnthropicProvider implements aos_model::ModelProvider over MessagesClient: validate, provider check, capability check, stream or create, cost in the adapter, Opaque pass-through for thinking blocks.
 tags: [module, llm, provider, seam]
 related: [aos-llm, aos-model, adr-0009-provider-neutral-model-seam, aos-llm-messages, aos-llm-transport, api-thinking-blocks-model-bound, api-advisor-pairing, trait-seam]
-sources: [crates/aos-llm/src/provider.rs::AnthropicProvider, crates/aos-llm/src/convert.rs::to_wire, crates/aos-llm/src/convert.rs::from_wire, crates/aos-llm/src/convert.rs::map_error, crates/aos-llm/src/convert.rs::block_to_part, crates/aos-llm/tests/provider.rs, crates/aos-model/src/provider.rs::ModelProvider, tasks/T-0014.json, tasks/reports/T-0014.md]
+sources: [crates/aos-llm/src/provider.rs::AnthropicProvider, crates/aos-llm/src/convert.rs::to_wire, crates/aos-llm/src/convert.rs::from_wire, crates/aos-llm/src/convert.rs::map_error, crates/aos-llm/src/convert.rs::block_to_part, crates/aos-llm/tests/provider.rs, crates/aos-model/src/provider.rs::ModelProvider, tasks/T-0014.json, tasks/reports/T-0014.md, tasks/T-0019.json]
 status: active
 confidence: verified
-last_verified: 2026-11-30@eaaef9e
+last_verified: 2026-11-30@b53eae6
 ---
 # aos-llm provider adapter
 
@@ -24,6 +24,8 @@ in the working tree at HEAD 7fa828c, not yet committed when this card was writte
 
 ## Invariants
 - `provider()` is `anthropic`. `capabilities` serves only the static table for claude-fable-5-2, claude-mythos-5-2, claude-opus-5-5, claude-sonnet-5-5 and claude-haiku-5-5; any other id gives `None`, and `send` gives `Unsupported { feature: "model" }`. Test: none for the table itself (untested).
+- The `messages` field is private, so `send` is the only route from outside the crate that reaches a
+  Messages call through this type (T-0019; `compile_fail` doctest in `provider.rs`).
 - `send` runs in this order: `ChatRequest::validate`, `to_wire` (provider check), capability check, then I/O. So a wrong provider or an unknown model costs no request. Tests: `wrong_provider_rejected_without_request`, `foreign_opaque_rejected_without_request`.
 - `to_wire` builds the request through the builder, so `MessagesRequest::validate` runs on every send (see [aos-llm-request](aos-llm-request.md)).
 - Effort is always sent: the request's effort, or `Model::default_effort()`. A model with no default and no request effort is `InvalidRequest`. Test: untested.
@@ -40,10 +42,10 @@ in the working tree at HEAD 7fa828c, not yet committed when this card was writte
 
 ## Open items
 - `to_wire` mappings for cache hints (`after_message` on the last block), tools (`strict`), `output_schema` (`OutputFormat::JsonSchema`) and advisor (`Tool::Advisor`) are exercised only indirectly through `tests/provider.rs` and `tests/messages.rs`. Follow-up: direct unit tests in `convert.rs` (reviewer note, T-0014).
-- `AnthropicProvider.messages` is `pub`, and `MessagesClient.http` is `pub` (see [aos-llm-messages](aos-llm-messages.md)). A caller can reach `provider.messages.http.post_json` and skip validate, the provider check and the capability check. Untested. Follow-up: make the field private, or make the transport post methods `pub(crate)`, and add a test that the provider path is the only path.
-  T-0015 (2026-11-30): the fixture recorder (`examples/record_fixtures.rs::main`) reads raw bodies through
-  this same field, so closing the gap needs a sanctioned raw-bytes path for the recorder
-  ([gated-live-recording](../patterns/gated-live-recording.md)).
+- Closed by T-0019 (2026-11-30): `AnthropicProvider.messages` is private. A `compile_fail,E0616` doctest
+  on `AnthropicProvider` proves `p.messages` is unreachable (`provider.rs`), so no caller can skip
+  validate, the provider check or the capability check. The fixture recorder now uses its own
+  `MessagesClient` and the raw methods ([gated-live-recording](../patterns/gated-live-recording.md)).
 - If ADR-0009 is rejected, this card reverts to aos-llm's own trait over `MessagesRequest` (T-0014 `why`).
 
 ## Status

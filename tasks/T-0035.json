@@ -1,0 +1,42 @@
+{
+  "id": "T-0035",
+  "title": "worst_case refuses a request with more than one advisor tool",
+  "status": "todo",
+  "milestone": "M1",
+  "kind": "budget",
+  "goal": "In `cost::worst_case` (crates/aos-llm/src/cost.rs), count the `Tool::Advisor` entries in `req.tools` before any pricing. If there are more than one, return `Error::InvalidRequest(\"more than one advisor tool cannot be budgeted\")`. A request with zero or one advisor is priced exactly as today. Update the doc comment of `worst_case` to state the at-most-one-advisor rule. Add unit test cost::tests::worst_case_refuses_two_advisors: build a valid Sonnet 5.5 request, push two `Tool::Advisor` values onto `req.tools` directly (both Opus 5.5 with `max_uses` and `max_tokens` set, different limits), and assert `worst_case` returns `Error::InvalidRequest` for both `PricingMode::Standard` and `PricingMode::Batch`. Pushing directly avoids depending on whether `validate()` accepts two advisors. The existing single-advisor tests must pass unchanged.",
+  "why": "Gotcha worst-case-multi-advisor-underbound: with two advisors, each loop iteration overwrites executor_input with its own (U + 1) * ctx, so only the last advisor counts. The reservation can then fall below the real bill, and the ledger (T-0029, ADR-0011) would admit a call it must refuse. Refusing is the conservative fix chosen by the owner. No AOS path builds two advisors (to_wire adds at most one), so nothing legitimate is lost. Taking the maximum over advisors would also be sound, but it is more arithmetic to get right for no current use. T-0032 depends on this card so the guard never ships with the underbound.",
+  "acceptance": [
+    "`cargo test -p aos-llm --lib cost::` passes and includes worst_case_refuses_two_advisors and every earlier cost test",
+    "`git diff --stat` for the card touches only crates/aos-llm/src/cost.rs (reviewer check)",
+    "`cargo clippy -p aos-llm --all-targets -- -D warnings` passes"
+  ],
+  "scope": {
+    "read": [
+      "crates/aos-llm/src/cost.rs",
+      "crates/aos-llm/src/types/request.rs",
+      "crates/aos-llm/src/advisor.rs"
+    ],
+    "write": [
+      "crates/aos-llm/src/cost.rs"
+    ]
+  },
+  "deps": [],
+  "complexity": 2,
+  "risk": "medium",
+  "tier": "haiku",
+  "effort": "high",
+  "advisor": false,
+  "context_budget_tokens": 25000,
+  "kb_refs": [
+    "worst-case-multi-advisor-underbound",
+    "api-advisor-pairing"
+  ],
+  "verify": [
+    "cargo fmt --all --check",
+    "test \"$(cargo test -q -p aos-llm --lib -- --list 2>/dev/null | grep -cE '^cost::tests::worst_case_refuses_two_advisors: test$')\" -eq 1",
+    "cargo test -p aos-llm --lib cost::",
+    "cargo clippy -p aos-llm --all-targets -- -D warnings"
+  ],
+  "attempts": []
+}

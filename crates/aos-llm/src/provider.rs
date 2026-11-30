@@ -33,10 +33,17 @@ const SERVED_MODELS: &[&str] = &[
 
 /// The Anthropic adapter of the model seam. Invariant: `provider()` is `anthropic`; it serves only
 /// the models in the static capability table; `send` streams unless `streaming` is false, so long
-/// outputs do not hit HTTP timeouts.
+/// outputs do not hit HTTP timeouts. The Messages client is private so every call goes through the
+/// validating, capability-checked trait methods.
+///
+/// ```compile_fail,E0616
+/// fn f(p: &aos_llm::AnthropicProvider) {
+///     let _ = &p.messages;
+/// }
+/// ```
 #[derive(Debug)]
 pub struct AnthropicProvider {
-    pub messages: MessagesClient,
+    messages: MessagesClient,
     pub streaming: bool,
     id: ProviderId,
 }

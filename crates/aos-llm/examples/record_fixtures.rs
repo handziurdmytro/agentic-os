@@ -23,10 +23,11 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use aos_core::Effort;
+use aos_llm::messages::MessagesClient;
 use aos_llm::transport::HttpClient;
 use aos_llm::{
-    AnthropicProvider, ApiKey, ClientConfig, ContentBlock, GenerationConfig, Message,
-    MessagesRequest, Model, Role, ThinkingMode, ToolDefinition,
+    ApiKey, ClientConfig, ContentBlock, GenerationConfig, Message, MessagesRequest, Model, Role,
+    ThinkingMode, ToolDefinition,
 };
 use futures_util::StreamExt;
 use serde_json::{Value, json};
@@ -37,8 +38,6 @@ const LIVE_FLAG: &str = "--live";
 const LIVE_ENV: &str = "AOS_LLM_LIVE";
 const DISABLED_MESSAGE: &str = "live recording disabled: pass --live and set AOS_LLM_LIVE=1";
 const DEFAULT_OUT: &str = "target/fixture-recordings";
-const MESSAGES_PATH: &str = "/v1/messages";
-const COUNT_TOKENS_PATH: &str = "/v1/messages/count_tokens";
 
 /// Each entry is a token prefix and the fixed placeholder that replaces the whole token.
 const REDACTIONS: [(&str, &str); 4] = [
@@ -69,18 +68,17 @@ async fn main() -> ExitCode {
 async fn run(args: &[String]) -> Result<(), BoxError> {
     let out = out_dir(args)?;
     std::fs::create_dir_all(&out)?;
-    let provider = AnthropicProvider::new(ClientConfig::default(), ApiKey::from_env()?)?;
-    let http = &provider.messages.http;
+    let client = MessagesClient::new(HttpClient::new(
+        ClientConfig::default(),
+        ApiKey::from_env()?,
+    )?);
 
     let plain = request("Reply with the single word: pong", 64, Vec::new())?;
-    let body = serde_json::to_value(&plain)?;
-    let resp: Value = http
-        .post_json(MESSAGES_PATH, &body, &plain.required_betas())
-        .await?;
+    let resp = client.create_raw(&plain).await?;
     write_json(&out, "plain_text.json", &resp)?;
 
     let streamed = request("Reply with the single word: pong", 64, Vec::new())?;
-    record_stream(http, &streamed, &out.join("stream_text.sse")).await?;
+    record_stream(&client, &streamed, &out.join("stream_text.sse")).await?;
 
     let tool = weather_tool()?;
     let tool_req = request(
@@ -88,34 +86,20 @@ async fn run(args: &[String]) -> Result<(), BoxError> {
         256,
         vec![tool],
     )?;
-    record_stream(http, &tool_req, &out.join("stream_tool_use.sse")).await?;
+    record_stream(&client, &tool_req, &out.join("stream_tool_use.sse")).await?;
 
-    let mut count_body = serde_json::to_value(&plain)?;
-    if let Value::Object(map) = &mut count_body {
-        for key in ["max_tokens", "stream", "metadata"] {
-            map.remove(key);
-        }
-    }
-    let counted: Value = http
-        .post_json(COUNT_TOKENS_PATH, &count_body, &plain.required_betas())
-        .await?;
+    let counted = client.count_tokens_raw(&plain).await?;
     write_json(&out, "count_tokens.json", &counted)?;
     Ok(())
 }
 
 /// Sends `req` with `stream` on and writes the raw SSE bytes, decoded as UTF-8 and redacted.
 async fn record_stream(
-    http: &HttpClient,
+    client: &MessagesClient,
     req: &MessagesRequest,
     path: &Path,
 ) -> Result<(), BoxError> {
-    let mut streamed = req.clone();
-    streamed.stream = Some(true);
-    streamed.validate()?;
-    let body = serde_json::to_value(&streamed)?;
-    let chunks = http
-        .post_stream(MESSAGES_PATH, &body, &streamed.required_betas())
-        .await?;
+    let chunks = client.stream_raw(req).await?;
     let mut chunks = Box::pin(chunks);
     let mut raw = Vec::new();
     while let Some(chunk) = chunks.next().await {
