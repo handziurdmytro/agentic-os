@@ -5,10 +5,10 @@ title: aos-llm wire types and tools
 summary: aos-llm Messages wire types (content blocks, usage, cache control) and tool definitions, tool_choice auto/none and tool-use helpers; forward-compat rules per type.
 tags: [module, llm, wire, tools]
 related: [aos-llm, api-forced-tool-choice-rejected, forward-compatible-serde, serde-error-text-quotes-values, api-known-block-malformed-fails-message, adr-0006-structured-output-over-forced-tools]
-sources: [crates/aos-llm/src/types/content.rs::ContentBlock, crates/aos-llm/src/types/response.rs::Usage, crates/aos-llm/src/types/cache.rs::CacheControl, crates/aos-llm/src/tools.rs::ToolDefinition, crates/aos-llm/src/tools.rs::ToolDefinition::new, crates/aos-llm/src/tools.rs::ToolChoice, crates/aos-llm/src/tools.rs::parse_tool_input, crates/aos-llm/src/tools.rs::tool_result, tasks/T-0002.json, tasks/T-0006.json, tasks/T-0017.json, tasks/T-0018.json, tasks/T-0024.json]
+sources: [crates/aos-llm/src/types/content.rs::ContentBlock, crates/aos-llm/src/types/response.rs::Usage, crates/aos-llm/src/types/cache.rs::CacheControl, crates/aos-llm/src/tools.rs::ToolDefinition, crates/aos-llm/src/tools.rs::ToolDefinition::new, crates/aos-llm/src/tools.rs::ToolChoice, crates/aos-llm/src/tools.rs::parse_tool_input, crates/aos-llm/src/tools.rs::tool_result, crates/aos-llm/src/types/cache.rs::CacheTtl, crates/aos-llm/src/types/cache.rs::CacheKind, crates/aos-llm/src/types/cache.rs::tests::unknown_ttl_round_trips_verbatim, tasks/T-0002.json, tasks/T-0006.json, tasks/T-0017.json, tasks/T-0018.json, tasks/T-0024.json, tasks/T-0027.json]
 status: active
 confidence: verified
-last_verified: 2026-11-30@960b172
+last_verified: 2026-11-30@b59ef93
 ---
 # aos-llm wire types and tools
 
@@ -24,12 +24,20 @@ Parent module: [aos-llm](aos-llm.md). Forward-compat rules for every type here: 
 - `Message.content` accepts a plain string (becomes one Text block) and always serializes as an array;
   test: `content::tests::string_content_becomes_text_block`.
 - `Role::Unknown` and `StopReason::Unknown` absorb unknown strings (`#[serde(other)]`); test:
-  `response::tests::stop_reason_refusal_and_unknown`. `CacheKind::Unknown` does the same for `cache_control.type`.
+  `response::tests::stop_reason_refusal_and_unknown`.
+- T-0027 (verified by tests): `CacheKind` and `CacheTtl` hold an unknown string as `Unknown(String)` and
+  serialize it back unchanged, so a received `cache_control` round-trips verbatim. Only `"ephemeral"`,
+  `"5m"` and `"1h"` are known. A non-string ttl is still a deserialize error. Both types and
+  `CacheControl` are no longer `Copy`. `is_sendable` is false for any `Unknown`. Tests:
+  `cache::tests::unknown_ttl_round_trips_verbatim`, `cache::tests::unknown_kind_round_trips_verbatim`,
+  `cache::tests::non_string_ttl_is_error`, `content::tests::text_block_unknown_ttl_round_trips`.
+  Gotcha: `serde-unit-unknown-variant-rewrites-value`.
 - `Usage.prompt_tokens()` = input + cache_creation + cache_read. Null or missing cache counters read as 0.
   Test: `response::tests::usage_cache_creation_breakdown`.
 - T-0017 (verified by tests): `CacheTtl::Unknown` + `is_sendable` on `CacheTtl`/`CacheControl`; malformed
   text/image/tool_use/tool_result blocks fall back to raw (gotchas `api-known-block-malformed-fails-message`,
-  `serde-error-text-quotes-values`). Open: an echoed unknown ttl re-serializes as `"Unknown"`; guard with `is_sendable`.
+  `serde-error-text-quotes-values`). `is_sendable` guards unknown ttl/kind values before a request is built.
+  The open item (an echoed unknown ttl re-serialized as `"Unknown"`) is resolved by T-0027 (see above).
 - Fixtures: `crates/aos-llm/tests/fixtures/messages/response_{text,tool_use,thinking,refusal,unknown}.json`,
   loaded with `include_str!`. Hand-written, not captured from the live API.
 

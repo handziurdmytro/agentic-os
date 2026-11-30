@@ -27,7 +27,9 @@ Entry point for every caller: `types/request.rs::MessagesRequest::builder(model,
   (including blocks nested in tool_result content) and the top-level `cache_control`. Raw tools and
   Unknown blocks are counted through their raw `cache_control`; a missing ttl counts as 5m.
   Tests: `tests::four_breakpoints_accepted`, `tests::five_breakpoints_rejected`, `tests::nested_tool_result_breakpoint_counted`.
-- Every breakpoint must be sendable (`CacheControl::is_sendable`, T-0017).
+- Every breakpoint must be sendable (`CacheControl::is_sendable`, T-0017). An unknown ttl or kind string
+  is kept verbatim on deserialize (T-0027) and rejected here with `InvalidRequest`. Test:
+  `tests::unknown_ttl_breakpoint_rejected`.
 - TTL order in render order (tools, system, messages, top-level): no 1h breakpoint after a 5m one.
   Test: `tests::ttl_1h_after_5m_rejected`.
 

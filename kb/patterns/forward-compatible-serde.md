@@ -5,10 +5,10 @@ title: Forward-compatible serde for wire and log types
 summary: Wire and persisted types must survive unknown fields and enum variants - serde(other) Unknown variants, raw Value passthrough, never deny_unknown_fields.
 tags: [pattern, serde, api, aos-llm, compatibility]
 related: [invariants, adr-0003-own-anthropic-client, adr-0002-event-log-source-of-truth, api-known-block-malformed-fails-message, serde-error-text-quotes-values]
-sources: [crates/aos-core/src/event.rs::EventKind, crates/aos-llm/src/types/content.rs::ContentBlock, crates/aos-llm/src/types/cache.rs::CacheKind, crates/aos-llm/src/config.rs::ThinkingParam, .claude/rules/rust.md, tasks/T-0002.json, tasks/T-0004.json, tasks/T-0017.json]
+sources: [crates/aos-core/src/event.rs::EventKind, crates/aos-llm/src/types/content.rs::ContentBlock, crates/aos-llm/src/types/cache.rs::CacheKind, crates/aos-llm/src/types/cache.rs::CacheTtl, crates/aos-llm/src/config.rs::ThinkingParam, .claude/rules/rust.md, tasks/T-0002.json, tasks/T-0004.json, tasks/T-0017.json, tasks/T-0027.json]
 status: active
 confidence: verified
-last_verified: 2026-11-30@05b3ea0
+last_verified: 2026-11-30@b59ef93
 ---
 # Forward-compatible serde for wire and log types
 
@@ -28,9 +28,12 @@ Any type deserialized from the Anthropic API, MCP, or the event log (written by 
   for the rest. A typed block with malformed fields falls back to `Unknown(RawBlock)` with a value-free
   `warn!` (T-0017; test `content::tests::malformed_text_block_falls_back_to_raw`). Gotchas:
   `api-known-block-malformed-fails-message` (resolved), `serde-error-text-quotes-values`.
-- Unknown unit variant (T-0017, inferred from serde derive behaviour, not separately tested): it
-  serializes by its variant name, so `CacheTtl::Unknown` writes `"Unknown"`. Guard every outgoing
-  value with `is_sendable` (e.g. `cache.rs::CacheControl::is_sendable`) before a request is built.
+- Unknown **string values** that must round-trip (T-0027, verified by tests): a unit `Unknown` variant
+  serializes by its variant name and rewrites the received value (gotcha
+  `serde-unit-unknown-variant-rewrites-value`). Hold the string instead: `Unknown(String)` with
+  hand-written serde that maps known strings to variants and anything else to `Unknown(s)`, writing `s`
+  back unchanged (`cache.rs::CacheTtl`, `cache.rs::CacheKind`). Such a type cannot be `Copy`. Guard every
+  outgoing value with `is_sendable` (e.g. `cache.rs::CacheControl::is_sendable`) before a request is built.
 - Mark public enums `#[non_exhaustive]` so adding variants is not a breaking change.
 - Received vs send-only types (T-0004, `aos-llm` config):
   - Received (we deserialize what the API sends): unit variant `#[serde(other)] Unknown`.

@@ -254,6 +254,14 @@ mod tests {
     }
 
     #[test]
+    fn text_block_unknown_ttl_round_trips() {
+        round_trip(json!({
+            "type":"text","text":"hi",
+            "cache_control":{"type":"ephemeral","ttl":"24h"}
+        }));
+    }
+
+    #[test]
     fn text_block_round_trips() {
         let b = round_trip(json!({"type":"text","text":"hi"}));
         assert_eq!(b, ContentBlock::text("hi"));
@@ -262,7 +270,7 @@ mod tests {
             "cache_control":{"type":"ephemeral","ttl":"1h"}
         }));
         let slot = b.cache_control_mut().unwrap();
-        assert_eq!(slot.unwrap().ttl, Some(CacheTtl::OneHour));
+        assert_eq!(slot.as_ref().unwrap().ttl, Some(CacheTtl::OneHour));
     }
 
     #[test]

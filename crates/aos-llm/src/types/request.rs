@@ -51,7 +51,7 @@ impl Tool {
 
     fn cache_control(&self) -> Option<CacheControl> {
         match self {
-            Self::Custom(t) => t.cache_control,
+            Self::Custom(t) => t.cache_control.clone(),
             Self::Advisor(_) => None,
             Self::Raw(v) => raw_cache_control(v),
         }
@@ -138,7 +138,7 @@ fn ser_system<S: serde::Serializer>(
     s.collect_seq(blocks.iter().map(|b| SystemWire {
         kind: "text",
         text: &b.text,
-        cache_control: b.cache_control,
+        cache_control: b.cache_control.clone(),
     }))
 }
 
@@ -164,11 +164,11 @@ fn invalid(reason: impl Into<String>) -> Error {
 /// Cache breakpoints of a content block, depth first (nested tool_result content included).
 fn block_breakpoints(b: &ContentBlock, out: &mut Vec<CacheControl>) {
     match b {
-        ContentBlock::Text(x) => out.extend(x.cache_control),
-        ContentBlock::Image(x) => out.extend(x.cache_control),
-        ContentBlock::ToolUse(x) => out.extend(x.cache_control),
+        ContentBlock::Text(x) => out.extend(x.cache_control.clone()),
+        ContentBlock::Image(x) => out.extend(x.cache_control.clone()),
+        ContentBlock::ToolUse(x) => out.extend(x.cache_control.clone()),
         ContentBlock::ToolResult(x) => {
-            out.extend(x.cache_control);
+            out.extend(x.cache_control.clone());
             if let ToolResultContent::Blocks(inner) = &x.content {
                 for i in inner {
                     block_breakpoints(i, out);
@@ -215,13 +215,13 @@ impl MessagesRequest {
     fn breakpoints(&self) -> Vec<CacheControl> {
         let mut out = Vec::new();
         out.extend(self.tools.iter().filter_map(Tool::cache_control));
-        out.extend(self.system.iter().filter_map(|s| s.cache_control));
+        out.extend(self.system.iter().filter_map(|s| s.cache_control.clone()));
         for m in &self.messages {
             for b in &m.content {
                 block_breakpoints(b, &mut out);
             }
         }
-        out.extend(self.cache_control);
+        out.extend(self.cache_control.clone());
         out
     }
 
@@ -587,5 +587,13 @@ mod tests {
         assert!(matches!(back.tools[0], Tool::Custom(_)));
         assert!(matches!(back.tools[1], Tool::Advisor(_)));
         assert!(matches!(back.tools[2], Tool::Raw(_)));
+    }
+
+    #[test]
+    fn unknown_ttl_breakpoint_rejected() {
+        let cc: CacheControl =
+            serde_json::from_value(json!({"type":"ephemeral","ttl":"24h"})).unwrap();
+        let req = base().message(cached_user(cc)).build();
+        assert!(matches!(req, Err(Error::InvalidRequest(_))));
     }
 }
