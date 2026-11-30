@@ -5,10 +5,10 @@ title: System invariants
 summary: What must always hold in AOS (secrets, tests offline, serde forward-compat, errors, deps, event log, model switching, scopes, money) and how each is checked.
 tags: [invariants, security, architecture]
 related: [overview, aos-llm-transport, adr-0002-event-log-source-of-truth, adr-0003-own-anthropic-client, adr-0004-routing-ladder, adr-0009-provider-neutral-model-seam, adr-0011-per-run-spend-ledger]
-sources: [CLAUDE.md, Cargo.toml, crates/aos-core/src/event.rs, crates/aos-core/src/budget.rs, .claude/hooks/scope-guard.sh, .claude/hooks/impl-stop.sh, scripts/check.sh]
+sources: [CLAUDE.md, Cargo.toml, crates/aos-core/src/event.rs, crates/aos-core/src/budget.rs, crates/aos-llm/src/messages.rs, crates/aos-llm/src/provider.rs, .claude/hooks/scope-guard.sh, .claude/hooks/impl-stop.sh, scripts/check.sh]
 status: active
 confidence: verified
-last_verified: 2026-11-30@eaaef9e
+last_verified: 2026-11-30@64c9851
 ---
 # System invariants
 
@@ -26,7 +26,7 @@ candidate for automation.
 | I7 | The event log is append-only, `seq` gap-free per session; all state is a projection of it. | `crates/aos-store/src/lib.rs::EventLog` contract; tests from M2 |
 | I8 | A node conversation runs on one model with fixed tools and fixed top-level effort; escalation = fresh session with the failure reason. | `crates/aos-core/src/model.rs::ModelChoice` contract; harness tests from M2 |
 | I9 | Deterministic before probabilistic: a check that can be a command is a command. | verifier runs commands before any judge (aos-verify); review |
-| I10 | Money is integer micro-USD (`aos_core::MicroUsd`), never floating point. Proposed (ADR-0011, not yet enforced): a per-run spend cap (`AOS_MAX_SPEND_USD`, default 5.00, no unlimited value) refuses a billed send before I/O when its worst case would exceed the cap. | type system; `crates/aos-llm/src/cost.rs` has no f32/f64; `cost::tests::*` (T-0008); ledger: `crates/aos-model/src/spend.rs::tests::*` (T-0029); worst-case bound: `cost::tests::worst_case_bounds_every_usage_split` (T-0031; more than one advisor is refused, `cost::tests::worst_case_refuses_two_advisors`, T-0035, see gotcha `worst-case-multi-advisor-underbound`). Adapters do not call the ledger yet (T-0032), so the cap is not enforced end to end |
+| I10 | Money is integer micro-USD (`aos_core::MicroUsd`), never floating point. Per-run spend cap (ADR-0011, still proposed): `AOS_MAX_SPEND_USD` (default 5.00, no unlimited value) refuses a billed send before I/O when its worst case would exceed the cap. Enforced on every Messages path: `MessagesClient` and `AnthropicProvider` take `Arc<SpendLedger>` (no ledger-free constructor), and each billed call runs count_tokens (free, unguarded), then reserves `worst_case` before the POST (test: `crates/aos-llm/tests/messages.rs::over_cap_request_sends_nothing`, `create_settles_to_actual_cost`; T-0032). Not yet: BatchClient is unguarded until T-0033; stream methods keep the full reservation until T-0034 (settle on final usage). Type and cost tests: `crates/aos-llm/src/cost.rs` has no f32/f64; `cost::tests::*` (T-0008); ledger: `crates/aos-model/src/spend.rs::tests::*` (T-0029); worst-case bound: `cost::tests::worst_case_bounds_every_usage_split` (T-0031), more than one advisor refused by `cost::tests::worst_case_refuses_two_advisors` (T-0035, see gotcha `worst-case-multi-advisor-underbound`). |
 | I11 | Writes stay inside the active card's scope (dev harness). | `.claude/hooks/scope-guard.sh`, `.claude/hooks/impl-stop.sh`; `scripts/test-hooks.sh` |
 | I12 | Haiku prompts stay ≤90k tokens (price ×5 above 100k); budgets use count_tokens, not characters. | aos-context (M5), router (M4) |
 | I13 | No `unsafe` without an ADR. | `unsafe_code = "forbid"` in `[workspace.lints.rust]` |

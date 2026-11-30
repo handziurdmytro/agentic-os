@@ -31,6 +31,10 @@ pub enum Error {
     /// No price-table entry for this model id.
     #[error("no price for model {0}")]
     UnknownPrice(String),
+    /// The per-run spend ledger refused the call before the billed request was sent. Never
+    /// retryable: repeating the same request cannot fit a cap that is already spent.
+    #[error("spend limit: {0}")]
+    Spend(#[from] aos_model::SpendError),
 }
 
 /// Result alias for aos-llm.

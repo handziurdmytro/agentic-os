@@ -1,14 +1,18 @@
 //! The Messages endpoint and count_tokens.
 
+use std::sync::Arc;
+
+use aos_model::{Reservation, SpendError, SpendLedger};
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt};
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::cost::{self, PricingMode};
 use crate::sse;
 use crate::stream::{self, StreamEvent};
 use crate::transport::HttpClient;
-use crate::types::request::MessagesRequest;
+use crate::types::request::{MessagesRequest, Tool};
 use crate::types::response::MessageResponse;
 use crate::{Error, Result};
 
@@ -16,8 +20,10 @@ const MESSAGES_PATH: &str = "/v1/messages";
 const COUNT_TOKENS_PATH: &str = "/v1/messages/count_tokens";
 
 /// Client for the Messages endpoints. Invariant: every method validates the request before any
-/// network I/O and sends the betas the request requires. The transport is private so no caller can
-/// skip validation.
+/// network I/O and sends the betas the request requires. Every billed method (`create`, `stream`,
+/// `stream_to_message`, `create_raw`, `stream_raw`) reserves its worst-case cost on the shared
+/// spend ledger before the billed POST; `count_tokens` is free and not guarded. The transport and
+/// the ledger are private so no caller can skip validation or the spend guard.
 ///
 /// ```compile_fail,E0616
 /// fn f(c: &aos_llm::messages::MessagesClient) {
@@ -27,6 +33,7 @@ const COUNT_TOKENS_PATH: &str = "/v1/messages/count_tokens";
 #[derive(Debug)]
 pub struct MessagesClient {
     http: HttpClient,
+    ledger: Arc<SpendLedger>,
 }
 
 #[derive(Deserialize)]
@@ -35,8 +42,9 @@ struct CountResponse {
 }
 
 impl MessagesClient {
-    pub fn new(http: HttpClient) -> Self {
-        Self { http }
+    /// `ledger` is the run's shared spend ledger; every billed call reserves on it.
+    pub fn new(http: HttpClient, ledger: Arc<SpendLedger>) -> Self {
+        Self { http, ledger }
     }
 
     /// Replaces every occurrence of the exact API key value in `text` by `<api-key>`; never
@@ -45,21 +53,31 @@ impl MessagesClient {
         self.http.redact_key(text)
     }
 
-    /// `POST /v1/messages` with `stream` forced off.
+    /// `POST /v1/messages` with `stream` forced off. On success the reservation is settled to
+    /// the usage's cost, except for advisor requests (advisor iterations are not priced from
+    /// usage yet), which stay charged at the worst case. An error keeps the full reservation.
     pub async fn create(&self, req: &MessagesRequest) -> Result<MessageResponse> {
-        req.validate()?;
+        let reservation = self.reserve(req).await?;
         let body = with_stream(req, false);
-        self.http
+        let resp: MessageResponse = self
+            .http
             .post_json(MESSAGES_PATH, &body, &req.required_betas())
-            .await
+            .await?;
+        if !has_advisor(req)
+            && let Ok(actual) = cost::cost(&req.model, &resp.usage, PricingMode::Standard)
+        {
+            reservation.settle(actual);
+        }
+        Ok(resp)
     }
 
-    /// `POST /v1/messages` with `stream` forced on; yields decoded events.
+    /// `POST /v1/messages` with `stream` forced on; yields decoded events. The reservation is
+    /// kept in full.
     pub async fn stream(
         &self,
         req: &MessagesRequest,
     ) -> Result<impl Stream<Item = Result<StreamEvent>> + use<>> {
-        req.validate()?;
+        let _reservation = self.reserve(req).await?;
         let body = with_stream(req, true);
         let bytes = self
             .http
@@ -69,7 +87,7 @@ impl MessagesClient {
     }
 
     /// Streams and folds the events into the final message; a mid-stream `error` event is
-    /// returned as its `Error::Api`.
+    /// returned as its `Error::Api`. Reserves once, through [`Self::stream`].
     pub async fn stream_to_message(&self, req: &MessagesRequest) -> Result<MessageResponse> {
         let events = self.stream(req).await?;
         let mut events = Box::pin(events);
@@ -81,26 +99,27 @@ impl MessagesClient {
     }
 
     /// `POST /v1/messages/count_tokens`; the body omits `max_tokens`, `stream` and `metadata`.
+    /// Free, so not guarded by the ledger.
     pub async fn count_tokens(&self, req: &MessagesRequest) -> Result<u64> {
-        let resp: CountResponse = self.count_tokens_json(req).await?;
-        Ok(resp.input_tokens)
+        count_input_tokens(&self.http, req).await
     }
 
-    /// Like [`Self::create`] but returns the response body as raw JSON.
+    /// Like [`Self::create`] but returns the response body as raw JSON; the reservation is kept
+    /// in full.
     pub async fn create_raw(&self, req: &MessagesRequest) -> Result<Value> {
-        req.validate()?;
+        let _reservation = self.reserve(req).await?;
         let body = with_stream(req, false);
         self.http
             .post_json(MESSAGES_PATH, &body, &req.required_betas())
             .await
     }
 
-    /// Like [`Self::stream`] but yields the undecoded SSE bytes.
+    /// Like [`Self::stream`] but yields the undecoded SSE bytes; the reservation is kept in full.
     pub async fn stream_raw(
         &self,
         req: &MessagesRequest,
     ) -> Result<impl Stream<Item = Result<Bytes>> + use<>> {
-        req.validate()?;
+        let _reservation = self.reserve(req).await?;
         let body = with_stream(req, true);
         self.http
             .post_stream(MESSAGES_PATH, &body, &req.required_betas())
@@ -109,19 +128,50 @@ impl MessagesClient {
 
     /// Like [`Self::count_tokens`] but returns the response body as raw JSON.
     pub async fn count_tokens_raw(&self, req: &MessagesRequest) -> Result<Value> {
-        self.count_tokens_json(req).await
+        count_tokens_json(&self.http, req).await
     }
 
-    async fn count_tokens_json<T: serde::de::DeserializeOwned>(
-        &self,
-        req: &MessagesRequest,
-    ) -> Result<T> {
+    /// The spend guard shared by every billed method. Order: validate; refuse with no I/O when
+    /// the output-only part of the worst case exceeds the ledger's headroom; count the input
+    /// (free, not rate-counted); reserve the worst case for `input_ceiling(count)` input tokens.
+    /// An unpriced model or an unbudgetable tool refuses the send. Retries of the billed POST
+    /// reuse the returned reservation.
+    async fn reserve(&self, req: &MessagesRequest) -> Result<Reservation> {
         req.validate()?;
-        let body = count_tokens_body(req)?;
-        self.http
-            .post_json(COUNT_TOKENS_PATH, &body, &req.required_betas())
-            .await
+        let output_only = cost::worst_case(req, 0, PricingMode::Standard)?;
+        if output_only > self.ledger.remaining() {
+            return Err(SpendError::BudgetExceeded {
+                cap: self.ledger.limit().cap,
+                spent: self.ledger.charged(),
+                requested: output_only,
+            }
+            .into());
+        }
+        let counted = count_input_tokens(&self.http, req).await?;
+        let worst = cost::worst_case(req, cost::input_ceiling(counted), PricingMode::Standard)?;
+        Ok(self.ledger.reserve(worst)?)
     }
+}
+
+/// `POST /v1/messages/count_tokens` for `req`, validated first; returns `input_tokens`. Free and
+/// never charged to a spend ledger.
+pub(crate) async fn count_input_tokens(http: &HttpClient, req: &MessagesRequest) -> Result<u64> {
+    let resp: CountResponse = count_tokens_json(http, req).await?;
+    Ok(resp.input_tokens)
+}
+
+async fn count_tokens_json<T: serde::de::DeserializeOwned>(
+    http: &HttpClient,
+    req: &MessagesRequest,
+) -> Result<T> {
+    req.validate()?;
+    let body = count_tokens_body(req)?;
+    http.post_json(COUNT_TOKENS_PATH, &body, &req.required_betas())
+        .await
+}
+
+fn has_advisor(req: &MessagesRequest) -> bool {
+    req.tools.iter().any(|t| matches!(t, Tool::Advisor(_)))
 }
 
 fn count_tokens_body(req: &MessagesRequest) -> Result<Value> {

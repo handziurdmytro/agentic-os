@@ -5,10 +5,10 @@ title: aos-llm provider adapter
 summary: AnthropicProvider implements aos_model::ModelProvider over MessagesClient: validate, provider check, capability check, stream or create, cost in the adapter, Opaque pass-through for thinking blocks.
 tags: [module, llm, provider, seam]
 related: [aos-llm, aos-model, adr-0009-provider-neutral-model-seam, aos-llm-messages, aos-llm-transport, api-thinking-blocks-model-bound, api-advisor-pairing, trait-seam]
-sources: [crates/aos-llm/src/provider.rs::AnthropicProvider, crates/aos-llm/src/convert.rs::to_wire, crates/aos-llm/src/convert.rs::from_wire, crates/aos-llm/src/convert.rs::map_error, crates/aos-llm/src/convert.rs::block_to_part, crates/aos-llm/src/convert.rs::tests, crates/aos-llm/tests/provider.rs, crates/aos-model/src/provider.rs::ModelProvider, tasks/T-0014.json, tasks/reports/T-0014.md, tasks/T-0019.json, tasks/T-0023.json, tasks/reports/T-0023.md]
+sources: [crates/aos-llm/src/provider.rs::AnthropicProvider, crates/aos-llm/src/provider.rs::AnthropicProvider::new, crates/aos-llm/src/error.rs::Error, crates/aos-llm/tests/provider.rs::provider_over_cap_is_spend_error, tasks/T-0032.json, tasks/reports/T-0032.md, crates/aos-llm/src/convert.rs::to_wire, crates/aos-llm/src/convert.rs::from_wire, crates/aos-llm/src/convert.rs::map_error, crates/aos-llm/src/convert.rs::block_to_part, crates/aos-llm/src/convert.rs::tests, crates/aos-llm/tests/provider.rs, crates/aos-model/src/provider.rs::ModelProvider, tasks/T-0014.json, tasks/reports/T-0014.md, tasks/T-0019.json, tasks/T-0023.json, tasks/reports/T-0023.md]
 status: active
 confidence: verified
-last_verified: 2026-11-30@4d38ff4
+last_verified: 2026-11-30@64c9851
 ---
 # aos-llm provider adapter
 
@@ -23,6 +23,14 @@ in the working tree at HEAD 7fa828c, not yet committed when this card was writte
 - Used by the harness, planner and verify only through `Arc<dyn ModelProvider>`; they never name this type.
 
 ## Invariants
+- Constructors take the run's ledger: `AnthropicProvider::new(config, key, Arc<SpendLedger>)` and
+  `from_env(config, Arc<SpendLedger>)`. There is no constructor without one (T-0032). Every billed send
+  goes through the guard of [aos-llm-messages](aos-llm-messages.md).
+- An over-cap send returns `aos_model::Error::Spend(SpendError::BudgetExceeded { .. })` with no request
+  sent (`provider_over_cap_is_spend_error`, streaming and non-streaming). `convert::map_error` maps
+  `Error::Spend` unchanged, and it is not retryable.
+- Advisor requests get `max_uses` 3 and `max_tokens` 2048 in `to_wire` (`convert::ADVISOR_MAX_USES`,
+  `ADVISOR_MAX_TOKENS`), because `worst_case` refuses an advisor without limits.
 - `provider()` is `anthropic`. `capabilities` serves only the static table for claude-fable-5-2, claude-mythos-5-2, claude-opus-5-5, claude-sonnet-5-5 and claude-haiku-5-5; any other id gives `None`, and `send` gives `Unsupported { feature: "model" }`. Test: none for the table itself (untested).
 - The `messages` field is private, so `send` is the only route from outside the crate that reaches a
   Messages call through this type (T-0019; `compile_fail` doctest in `provider.rs`).
@@ -33,7 +41,7 @@ in the working tree at HEAD 7fa828c, not yet committed when this card was writte
 - Effort is always sent: the request's effort, or `Model::default_effort()`. A model with no default and no request effort is `InvalidRequest`. Test: untested.
 - Response blocks other than Text, ToolUse and ToolResult (Thinking, RedactedThinking, Unknown, image) become `Part::Opaque` holding the received JSON, so the next request sends the same bytes back. Test: `thinking_round_trips_as_opaque` (compares the JSON Value in the recorded request body). Reason: [api-thinking-blocks-model-bound](../gotchas/api-thinking-blocks-model-bound.md).
 - Cost is computed here: `cost::cost(model, usage, Standard)` gives `Cost::Priced`, and an unknown price gives `Cost::Unknown`. Test: `response_cost_is_priced`.
-- `map_error`: `Error::InvalidRequest` stays `InvalidRequest`. Every other aos-llm error becomes `Provider { retryable: is_retryable(), message }`. Messages carry no API key (see [aos-llm-transport](aos-llm-transport.md)).
+- `map_error`: `Error::InvalidRequest` stays `InvalidRequest`, and `Error::Spend` stays `Spend`. Every other aos-llm error becomes `Provider { retryable: is_retryable(), message }`. Messages carry no API key (see [aos-llm-transport](aos-llm-transport.md)).
 - The key is read only in `ApiKey::from_env`, reached through `AnthropicProvider::from_env`. `ANTHROPIC_API_KEY` appears in no other crate. Verified by the card's grep (T-0014 report).
 
 ## Decisions (cheap to reverse)
@@ -53,4 +61,6 @@ in the working tree at HEAD 7fa828c, not yet committed when this card was writte
 - If ADR-0009 is rejected, this card reverts to aos-llm's own trait over `MessagesRequest` (T-0014 `why`).
 
 ## Status
+T-0032 (2026-11-30, review): constructors take the ledger; `Spend` error mapping; advisor limits in `to_wire`.
+Provider tests in `tests/provider.rs` (9 pass) mount the count_tokens fixture for billed sends.
 T-0014 (2026-11-30, working tree): adapter and eight provider tests in `tests/provider.rs`, which pass with `scripts/check.sh` (report). The OpenAI-compatible adapter is not written.

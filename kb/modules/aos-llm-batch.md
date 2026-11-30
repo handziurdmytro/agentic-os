@@ -70,6 +70,7 @@ added the tests listed below; its changes are in the working tree until committe
 - 2026-11-30: `created_at`, `ended_at`, `expires_at` are `Option<String>` (no date parsing yet).
 
 ## Open items
+- Not guarded by the spend ledger yet: batch submissions are not reserved until T-0033 (ADR-0011, invariant I10). Reuse `messages::count_input_tokens` there.
 - Rustdoc warning (T-0022 reviewer note, not blocking): the `BatchClient` doc comment links to the
   private fn `validate_requests`, so `cargo doc` warns "public documentation links to private item".
   The gate does not run rustdoc (gotcha `rustdoc-private-links-ungated`). Fix: write the link as plain

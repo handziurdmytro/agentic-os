@@ -5,10 +5,10 @@ title: Refresh fixtures from live traffic behind two switches
 summary: Live API recordings are made only by a human-run example gated by --live and AOS_LLM_LIVE=1, written to target/, and copied into tests/fixtures/ after review. Never by tests or CI.
 tags: [pattern, llm, fixtures, testing, cost]
 related: [aos-llm-messages, aos-llm-provider, aos-llm-transport, invariants, fixture-redaction-by-shape, adr-0003-own-anthropic-client]
-sources: [crates/aos-llm/examples/record_fixtures.rs, crates/aos-llm/examples/record_fixtures.rs::main, crates/aos-llm/examples/record_fixtures.rs::redact, tasks/T-0015.json, tasks/reports/T-0015.md, tasks/T-0019.json, b53eae6, tasks/T-0028.json, tasks/reports/T-0028.md]
+sources: [crates/aos-llm/examples/record_fixtures.rs, tasks/T-0032.json, crates/aos-llm/examples/record_fixtures.rs::main, crates/aos-llm/examples/record_fixtures.rs::redact, tasks/T-0015.json, tasks/reports/T-0015.md, tasks/T-0019.json, b53eae6, tasks/T-0028.json, tasks/reports/T-0028.md]
 status: active
 confidence: verified
-last_verified: 2026-11-30@944674b
+last_verified: 2026-11-30@64c9851
 ---
 # Refresh fixtures from live traffic behind two switches
 
@@ -40,6 +40,9 @@ new endpoint needs a real response shape. A recording costs real money, so only 
 - The live path has not been run as of 2026-11-30 (T-0015 needs the owner's budget approval).
 
 ## Known limits
+- Spend: the recorder builds its own ledger `RECORDER_LIMIT` (`SpendLimit { cap: MicroUsd(50_000) }`, 10 requests per minute,
+  $0.05), not `from_env`, so it cannot be raised by the environment. Each billed call is preceded by the free count_tokens
+  call. Test: `record_fixtures::tests::recorder_calls_fit_the_cap` (T-0032).
 - Raw bodies come from `MessagesClient::{create_raw, stream_raw, count_tokens_raw}`, which validate before
   I/O (T-0019, test `raw_methods_validate_before_io`). The recorder builds its own client and never touches
   a field of another type; the bypass is closed (see [aos-llm-messages](../modules/aos-llm-messages.md)).

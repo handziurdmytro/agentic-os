@@ -39,7 +39,7 @@ Responsibility: one shared per-run cap and request rate limit that every adapter
 - Rate limit: at most `max_requests_per_minute` admitted reservations in any sliding 60 s window; a rejected call records no timestamp. Counts logical calls, not HTTP retries. test: spend::tests::rate_limit_trips_and_recovers
 - `SpendLimit` has no unlimited value (cap > 0, rpm > 0). USD is parsed with integer arithmetic only (ASCII digits, optional dot and 1 to 6 fractional digits); a rejected value is never echoed in the error. Defaults: `AOS_MAX_SPEND_USD` 5.00, `AOS_MAX_REQUESTS_PER_MINUTE` 30. tests: spend::tests::env_defaults_to_five_dollars_and_30_rpm, env_parses_decimal_usd, env_rejects_invalid_and_zero
 - Lock poisoning is recovered with `into_inner`; no unwrap or expect outside tests. `SpendError` Display shows micro-USD numbers only. test: spend::tests::spend_error_display_shows_amounts_only
-- Not yet enforced by any adapter: the guard is wired into aos-llm by T-0032. Until then no code path calls `reserve`.
+- Enforced by aos-llm `MessagesClient` and `AnthropicProvider` since T-0032 (every Messages path reserves before the POST). Not yet by `BatchClient` (T-0033) or stream settlement (T-0034).
 
 ## Decisions (cheap to reverse)
 - 2026-11-29: `ModelRefError` lives in aos-core `model.rs`, not in aos-model `error.rs`, because T-0016 could not write error.rs.

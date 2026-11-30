@@ -3,11 +3,13 @@
 //! Checks every rung of `aos_router::LADDER` against the aos-llm validity rules, so an edit to
 //! the ladder that the API would reject fails here instead of as a billed 400. Nothing is sent.
 
-use aos_core::{ModelChoice, Rung};
+use std::sync::Arc;
+
+use aos_core::{MicroUsd, ModelChoice, Rung};
 use aos_llm::{
     AdvisorTool, AnthropicProvider, ApiKey, ClientConfig, GenerationConfig, Model, ThinkingMode,
 };
-use aos_model::ModelProvider;
+use aos_model::{ModelProvider, SpendLedger, SpendLimit};
 use aos_router::LADDER;
 
 /// Every model rung of the ladder, in ladder order.
@@ -66,7 +68,11 @@ fn every_ladder_model_is_served() {
         ..ClientConfig::default()
     };
     let key = ApiKey::from_lookup(|_| Some("sk-test".to_owned())).expect("test key is set");
-    let provider = AnthropicProvider::new(config, key).expect("provider builds offline");
+    let ledger = Arc::new(SpendLedger::new(SpendLimit {
+        cap: MicroUsd(1_000_000_000),
+        max_requests_per_minute: 1_000,
+    }));
+    let provider = AnthropicProvider::new(config, key, ledger).expect("provider builds offline");
 
     let mut models: Vec<Model> = Vec::new();
     for choice in model_rungs() {

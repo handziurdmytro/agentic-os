@@ -3,15 +3,35 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use aos_core::{ModelRef, ProviderId};
+use aos_core::{MicroUsd, ModelRef, ProviderId};
 use aos_llm::retry::RetryPolicy;
 use aos_llm::{AnthropicProvider, ApiKey, ClientConfig};
-use aos_model::{ChatMessage, ChatRequest, Cost, Error, ModelProvider, Part, Role, StopReason};
+use aos_model::{
+    ChatMessage, ChatRequest, Cost, Error, ModelProvider, Part, Role, SpendError, SpendLedger,
+    SpendLimit, StopReason,
+};
 use serde_json::Value;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+const MESSAGES: &str = "/v1/messages";
+
+fn ledger(cap: u64) -> Arc<SpendLedger> {
+    Arc::new(SpendLedger::new(SpendLimit {
+        cap: MicroUsd(cap),
+        max_requests_per_minute: 1_000,
+    }))
+}
+
 fn provider(server: &MockServer, streaming: bool) -> AnthropicProvider {
+    provider_with(server, streaming, ledger(1_000_000_000))
+}
+
+fn provider_with(
+    server: &MockServer,
+    streaming: bool,
+    ledger: Arc<SpendLedger>,
+) -> AnthropicProvider {
     let config = ClientConfig {
         base_url: server.uri(),
         timeout: Duration::from_secs(5),
@@ -23,7 +43,7 @@ fn provider(server: &MockServer, streaming: bool) -> AnthropicProvider {
         },
     };
     let key = ApiKey::from_lookup(|_| Some("sk-test".to_owned())).unwrap();
-    let mut p = AnthropicProvider::new(config, key).unwrap();
+    let mut p = AnthropicProvider::new(config, key, ledger).unwrap();
     p.streaming = streaming;
     p
 }
@@ -66,6 +86,27 @@ async fn mock_json(server: &MockServer, p: &str, body: String) {
         .await;
 }
 
+/// Mounts the count_tokens fixture; every billed send counts its input first.
+async fn mount_count_tokens(server: &MockServer) {
+    mock_json(
+        server,
+        "/v1/messages/count_tokens",
+        fixture("count_tokens/response.json"),
+    )
+    .await;
+}
+
+/// Received requests to `/v1/messages` only, in order.
+async fn message_requests(server: &MockServer) -> Vec<wiremock::Request> {
+    server
+        .received_requests()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.url.path() == MESSAGES)
+        .collect()
+}
+
 #[tokio::test]
 async fn provider_is_dyn_compatible() {
     let server = MockServer::start().await;
@@ -78,6 +119,7 @@ async fn provider_is_dyn_compatible() {
 #[tokio::test]
 async fn send_streams_and_accumulates() {
     let server = MockServer::start().await;
+    mount_count_tokens(&server).await;
     Mock::given(method("POST"))
         .and(path("/v1/messages"))
         .respond_with(
@@ -90,7 +132,7 @@ async fn send_streams_and_accumulates() {
     assert_eq!(resp.model, sonnet());
     assert_eq!(resp.stop, StopReason::EndTurn);
     assert!(matches!(&resp.parts[0], Part::Text { text } if text.starts_with("Hello")));
-    let reqs = server.received_requests().await.unwrap();
+    let reqs = message_requests(&server).await;
     let body: Value = serde_json::from_slice(&reqs[0].body).unwrap();
     assert_eq!(body["stream"], Value::Bool(true));
 }
@@ -98,6 +140,7 @@ async fn send_streams_and_accumulates() {
 #[tokio::test]
 async fn send_non_streaming_mode() {
     let server = MockServer::start().await;
+    mount_count_tokens(&server).await;
     mock_json(
         &server,
         "/v1/messages",
@@ -112,7 +155,7 @@ async fn send_non_streaming_mode() {
             text: "Hello! How can I help?".into()
         }]
     );
-    let reqs = server.received_requests().await.unwrap();
+    let reqs = message_requests(&server).await;
     let body: Value = serde_json::from_slice(&reqs[0].body).unwrap();
     assert_ne!(body["stream"], Value::Bool(true));
     assert_eq!(body["output_config"]["effort"], "high");
@@ -121,12 +164,7 @@ async fn send_non_streaming_mode() {
 #[tokio::test]
 async fn count_tokens_via_provider() {
     let server = MockServer::start().await;
-    mock_json(
-        &server,
-        "/v1/messages/count_tokens",
-        fixture("count_tokens/response.json"),
-    )
-    .await;
+    mount_count_tokens(&server).await;
     let p = provider(&server, true);
     assert_eq!(p.count_tokens(request(sonnet())).await.unwrap(), 2095);
 }
@@ -134,6 +172,7 @@ async fn count_tokens_via_provider() {
 #[tokio::test]
 async fn response_cost_is_priced() {
     let server = MockServer::start().await;
+    mount_count_tokens(&server).await;
     mock_json(
         &server,
         "/v1/messages",
@@ -166,6 +205,7 @@ async fn wrong_provider_rejected_without_request() {
 #[tokio::test]
 async fn thinking_round_trips_as_opaque() {
     let server = MockServer::start().await;
+    mount_count_tokens(&server).await;
     mock_json(
         &server,
         "/v1/messages",
@@ -191,7 +231,7 @@ async fn thinking_round_trips_as_opaque() {
     p.send(next).await.unwrap();
 
     let raw: Value = serde_json::from_str(&fixture("messages/response_thinking.json")).unwrap();
-    let reqs = server.received_requests().await.unwrap();
+    let reqs = message_requests(&server).await;
     let body: Value = serde_json::from_slice(&reqs[1].body).unwrap();
     assert_eq!(body["messages"][1]["content"], raw["content"]);
 }
@@ -219,5 +259,24 @@ async fn foreign_opaque_rejected_without_request() {
     });
     let err = p.send(req).await.unwrap_err();
     assert!(matches!(err, Error::ForeignOpaque { .. }), "{err:?}");
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn provider_over_cap_is_spend_error() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&server)
+        .await;
+    for streaming in [true, false] {
+        let p = provider_with(&server, streaming, ledger(1));
+        let err = p.send(request(sonnet())).await.unwrap_err();
+        assert!(
+            matches!(err, Error::Spend(SpendError::BudgetExceeded { .. })),
+            "{err:?}"
+        );
+    }
     assert!(server.received_requests().await.unwrap().is_empty());
 }

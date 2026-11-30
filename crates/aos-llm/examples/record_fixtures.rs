@@ -10,25 +10,34 @@
 //! both, the program prints `live recording disabled: pass --live and set AOS_LLM_LIVE=1`, exits 0,
 //! and neither reads `ANTHROPIC_API_KEY` nor touches the network.
 //!
-//! Cost: four calls on `claude-haiku-5-5` at effort low with `max_tokens` at most 256 (plain text,
-//! streamed text, streamed tool use, count_tokens); approximately < $0.01 in total.
+//! Cost: three billed calls on `claude-haiku-5-5` at effort low with `max_tokens` at most 256
+//! (plain text, streamed text, streamed tool use), each preceded by a free count_tokens call, plus
+//! one count_tokens recording; approximately < $0.01 in total.
 //!
-//! Output: raw response bodies only, never headers, passed through `MessagesClient::redact_key` (the exact key value, any format) and then [`redact`] (token shapes). Files go to `--out`
+//! Spend cap: the recorder uses its own spend ledger, not `SpendLimit::from_env`: a hard cap of
+//! $0.05 (`MicroUsd(50_000)`) and 10 requests per minute. Each billed call reserves its worst case
+//! before it is sent and the raw methods keep that reservation, so the run stops with a spend
+//! error before it could exceed $0.05.
+//!
+//! Output: raw response bodies only, never headers, passed through `MessagesClient::redact_key`
+//! (the exact key value, any format) and then [`redact`] (token shapes). Files go to `--out`
 //! (default `target/fixture-recordings/`); a `--out` path inside `tests/fixtures/` is refused. A
-//! human reviews every file and copies the ones that are wanted into `crates/aos-llm/tests/fixtures/`
-//! by hand; nothing here writes into the repository's fixtures.
+//! human reviews every file and copies the ones that are wanted into
+//! `crates/aos-llm/tests/fixtures/` by hand; nothing here writes into the repository's fixtures.
 
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 
-use aos_core::Effort;
+use aos_core::{Effort, MicroUsd};
 use aos_llm::messages::MessagesClient;
 use aos_llm::transport::HttpClient;
 use aos_llm::{
     ApiKey, ClientConfig, ContentBlock, GenerationConfig, Message, MessagesRequest, Model, Role,
     ThinkingMode, ToolDefinition,
 };
+use aos_model::{SpendLedger, SpendLimit};
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 
@@ -38,6 +47,12 @@ const LIVE_FLAG: &str = "--live";
 const LIVE_ENV: &str = "AOS_LLM_LIVE";
 const DISABLED_MESSAGE: &str = "live recording disabled: pass --live and set AOS_LLM_LIVE=1";
 const DEFAULT_OUT: &str = "target/fixture-recordings";
+
+/// The recorder's own hard limits ($0.05, 10 requests/minute), independent of the environment.
+const RECORDER_LIMIT: SpendLimit = SpendLimit {
+    cap: MicroUsd(50_000),
+    max_requests_per_minute: 10,
+};
 
 /// Each entry is a token prefix and the fixed placeholder that replaces the whole token.
 const REDACTIONS: [(&str, &str); 4] = [
@@ -68,10 +83,11 @@ async fn main() -> ExitCode {
 async fn run(args: &[String]) -> Result<(), BoxError> {
     let out = out_dir(args)?;
     std::fs::create_dir_all(&out)?;
-    let client = MessagesClient::new(HttpClient::new(
-        ClientConfig::default(),
-        ApiKey::from_env()?,
-    )?);
+    let ledger = Arc::new(SpendLedger::new(RECORDER_LIMIT));
+    let client = MessagesClient::new(
+        HttpClient::new(ClientConfig::default(), ApiKey::from_env()?)?,
+        ledger,
+    );
 
     let plain = request("Reply with the single word: pong", 64, Vec::new())?;
     let resp = client.create_raw(&plain).await?;
@@ -226,10 +242,27 @@ fn is_token_char(c: char) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::redact;
+    use super::{RECORDER_LIMIT, redact, request, weather_tool};
+    use aos_core::MicroUsd;
+    use aos_llm::cost::{PricingMode, input_ceiling, worst_case};
     use aos_llm::messages::MessagesClient;
     use aos_llm::transport::HttpClient;
     use aos_llm::{ApiKey, ClientConfig};
+    use aos_model::SpendLedger;
+    use std::sync::Arc;
+
+    #[test]
+    fn recorder_calls_fit_the_cap() {
+        assert_eq!(RECORDER_LIMIT.cap, MicroUsd(50_000));
+        let plain = request("Reply with the single word: pong", 64, Vec::new()).unwrap();
+        let tool = request("weather", 256, vec![weather_tool().unwrap()]).unwrap();
+        let ceiling = input_ceiling(2_000);
+        let total: u64 = [&plain, &plain, &tool]
+            .iter()
+            .map(|r| worst_case(r, ceiling, PricingMode::Standard).unwrap().0)
+            .sum();
+        assert!(total <= RECORDER_LIMIT.cap.0, "{total}");
+    }
 
     #[test]
     fn redact_removes_unprefixed_key() {
@@ -238,7 +271,8 @@ mod tests {
             base_url: "http://127.0.0.1:1".into(),
             ..Default::default()
         };
-        let client = MessagesClient::new(HttpClient::new(config, key).unwrap());
+        let ledger = Arc::new(SpendLedger::new(RECORDER_LIMIT));
+        let client = MessagesClient::new(HttpClient::new(config, key).unwrap(), ledger);
         let out = redact(&client.redact_key(r#"{"k":"plainkey-123ABC"}"#));
         assert!(!out.contains("plainkey-123ABC"), "{out}");
         assert!(out.contains("<api-key>"), "{out}");

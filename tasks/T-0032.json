@@ -1,7 +1,7 @@
 {
   "id": "T-0032",
   "title": "Spend guard in MessagesClient and AnthropicProvider (reserve before send)",
-  "status": "todo",
+  "status": "done",
   "milestone": "M1",
   "kind": "budget",
   "goal": "Wire the T-0029 ledger into every billed Messages path. (1) `MessagesClient::new(http: HttpClient, ledger: Arc<aos_model::SpendLedger>)`; `AnthropicProvider::new(config, key, ledger)` and `from_env(config, ledger)`. There is no constructor without a ledger. (2) Guard sequence, in a private helper shared by `create`, `stream`, `stream_to_message`, `create_raw` and `stream_raw`: validate; pre-check that the output-only part (`max_tokens` at the model's output price, from `cost::worst_case` with `input_ceiling` 0) fits `ledger.remaining()`, else return `BudgetExceeded` with no I/O at all; POST count_tokens (free, exempt from the ledger, not rate-counted); `worst = cost::worst_case(req, cost::input_ceiling(count), PricingMode::Standard)` (an `UnknownPrice` or InvalidRequest refuses the send); `ledger.reserve(worst)`; send (HttpClient retries reuse this one reservation). Expose `pub(crate) async fn count_input_tokens(http: &HttpClient, req: &MessagesRequest) -> Result<u64>` for reuse by T-0033. (3) Settlement in this card: `create` settles with `cost(model, &resp.usage, Standard)` unless the request carries an advisor tool (cost.rs does not price advisor iterations yet, so those stay charged in full). The stream methods and both raw methods keep the full reservation (T-0034 adds stream settlement). Any error after the reservation keeps it in full. `count_tokens` itself is unchanged and unguarded. (4) `Error::Spend(#[from] aos_model::SpendError)` in src/error.rs, not retryable; `convert::map_error` maps it to `aos_model::Error::Spend` unchanged. (5) `convert::to_wire` sets advisor limits `max_uses: Some(ADVISOR_MAX_USES)` = 3 and `max_tokens: Some(ADVISOR_MAX_TOKENS)` = 2048 (crate constants with a doc comment), because unbounded advisors are refused by `worst_case`. (6) Recorder (examples/record_fixtures.rs): its own ledger with `SpendLimit { cap: MicroUsd(50_000), max_requests_per_minute: 10 }` ($0.05), not `from_env`; update its doc comment. (7) Update existing tests for the new constructors: tests/messages.rs, tests/provider.rs and tests/ladder.rs (ledger with a generous cap). Every wiremock test that sends a billed call mounts the count_tokens fixture through one shared helper. New tests in tests/messages.rs: over_cap_request_sends_nothing (cap below the output-only part: 0 requests of any kind), over_cap_after_count_sends_no_message (cap between output-only and the full worst case: exactly one count_tokens request, no POST /v1/messages), create_settles_to_actual_cost (`ledger.charged()` equals `cost()` of the fixture usage), retries_reuse_one_reservation (529 then 200 with max_retries 2: charged equals the actual cost, and an rpm of 1 is not tripped), error_keeps_reservation (a 400 response leaves exactly the worst case charged), spend_error_display_has_no_key (key `sk-ant-test-SECRETKEY`: Display and Debug of the BudgetExceeded error contain no key). In tests/provider.rs: provider_over_cap_is_spend_error (`aos_model::Error::Spend(SpendError::BudgetExceeded { .. })`, 0 requests).",
@@ -77,5 +77,16 @@
     "cargo test -p aos-llm",
     "cargo clippy -p aos-llm --all-targets -- -D warnings"
   ],
-  "attempts": []
+  "attempts": [
+    {
+      "n": 1,
+      "tier": "opus",
+      "effort": "high",
+      "advisor": false,
+      "result": "pass",
+      "reason": "every billed Messages path reserves first; over-cap sends nothing",
+      "date": "2026-11-30",
+      "report": "tasks/reports/T-0032.md"
+    }
+  ]
 }

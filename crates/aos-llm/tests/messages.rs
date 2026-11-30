@@ -1,8 +1,11 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::sync::Arc;
 use std::time::Duration;
 
+use aos_core::MicroUsd;
 use aos_llm::advisor::{ADVISOR_BETA, AdvisorTool};
+use aos_llm::cost::{self, PricingMode};
 use aos_llm::messages::MessagesClient;
 use aos_llm::model::Model;
 use aos_llm::retry::RetryPolicy;
@@ -10,23 +13,50 @@ use aos_llm::transport::{ApiKey, ClientConfig, HttpClient};
 use aos_llm::types::content::{ContentBlock, Message, Role};
 use aos_llm::types::request::MessagesRequest;
 use aos_llm::{ApiErrorKind, Error};
+use aos_model::{SpendError, SpendLedger, SpendLimit};
 use serde_json::Value;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-fn client(server: &MockServer) -> MessagesClient {
+const MESSAGES: &str = "/v1/messages";
+const COUNT_TOKENS: &str = "/v1/messages/count_tokens";
+/// `input_tokens` in `fixtures/count_tokens/response.json`.
+const FIXTURE_COUNT: u64 = 2095;
+
+fn ledger(cap: u64, rpm: u32) -> Arc<SpendLedger> {
+    Arc::new(SpendLedger::new(SpendLimit {
+        cap: MicroUsd(cap),
+        max_requests_per_minute: rpm,
+    }))
+}
+
+fn generous() -> Arc<SpendLedger> {
+    ledger(1_000_000_000, 1_000)
+}
+
+fn client_with(
+    server: &MockServer,
+    ledger: Arc<SpendLedger>,
+    max_retries: u32,
+    key: &str,
+) -> MessagesClient {
     let config = ClientConfig {
         base_url: server.uri(),
         timeout: Duration::from_secs(5),
         retry: RetryPolicy {
-            max_retries: 0,
+            max_retries,
             base_delay: Duration::from_millis(1),
             max_delay: Duration::from_millis(5),
             max_retry_after: Duration::from_secs(60),
         },
     };
-    let key = ApiKey::from_lookup(|_| Some("sk-test".to_owned())).unwrap();
-    MessagesClient::new(HttpClient::new(config, key).unwrap())
+    let key = key.to_owned();
+    let key = ApiKey::from_lookup(move |_| Some(key)).unwrap();
+    MessagesClient::new(HttpClient::new(config, key).unwrap(), ledger)
+}
+
+fn client(server: &MockServer) -> MessagesClient {
+    client_with(server, generous(), 0, "sk-test")
 }
 
 fn user(text: &str) -> Message {
@@ -43,6 +73,21 @@ fn request() -> MessagesRequest {
         .unwrap()
 }
 
+/// Output-only part of the worst case: no input tokens.
+fn output_only(req: &MessagesRequest) -> MicroUsd {
+    cost::worst_case(req, 0, PricingMode::Standard).unwrap()
+}
+
+/// The full worst case for the count_tokens fixture.
+fn full_worst(req: &MessagesRequest) -> MicroUsd {
+    cost::worst_case(
+        req,
+        cost::input_ceiling(FIXTURE_COUNT),
+        PricingMode::Standard,
+    )
+    .unwrap()
+}
+
 fn fixture(rel: &str) -> String {
     let p = format!("{}/tests/fixtures/{rel}", env!("CARGO_MANIFEST_DIR"));
     std::fs::read_to_string(p).unwrap()
@@ -52,22 +97,52 @@ fn sent_body(req: &wiremock::Request) -> Value {
     serde_json::from_slice(&req.body).unwrap()
 }
 
+/// Mounts the count_tokens fixture; every billed call counts its input first.
+async fn mount_count_tokens(server: &MockServer) {
+    Mock::given(method("POST"))
+        .and(path(COUNT_TOKENS))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_raw(fixture("count_tokens/response.json"), "application/json"),
+        )
+        .mount(server)
+        .await;
+}
+
+async fn mount_messages(server: &MockServer, template: ResponseTemplate) {
+    Mock::given(method("POST"))
+        .and(path(MESSAGES))
+        .respond_with(template)
+        .mount(server)
+        .await;
+}
+
+fn text_response() -> ResponseTemplate {
+    ResponseTemplate::new(200)
+        .set_body_raw(fixture("messages/response_text.json"), "application/json")
+}
+
+/// Received requests to `p` only.
+async fn requests_to(server: &MockServer, p: &str) -> Vec<wiremock::Request> {
+    server
+        .received_requests()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.url.path() == p)
+        .collect()
+}
+
 #[tokio::test]
 async fn create_non_streaming_returns_response() {
     let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/v1/messages"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_raw(fixture("messages/response_text.json"), "application/json"),
-        )
-        .mount(&server)
-        .await;
+    mount_count_tokens(&server).await;
+    mount_messages(&server, text_response()).await;
     let mut req = request();
     req.stream = Some(true);
     let resp = client(&server).create(&req).await.unwrap();
     assert_eq!(resp.id, "msg_01Text");
-    let reqs = server.received_requests().await.unwrap();
+    let reqs = requests_to(&server, MESSAGES).await;
     let body = sent_body(&reqs[0]);
     assert_ne!(body["stream"], Value::Bool(true));
     assert_eq!(body["max_tokens"], 256);
@@ -76,33 +151,31 @@ async fn create_non_streaming_returns_response() {
 #[tokio::test]
 async fn stream_to_message_accumulates_fixture() {
     let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/v1/messages"))
-        .respond_with(
-            ResponseTemplate::new(200).set_body_raw(fixture("sse/text.sse"), "text/event-stream"),
-        )
-        .mount(&server)
-        .await;
+    mount_count_tokens(&server).await;
+    mount_messages(
+        &server,
+        ResponseTemplate::new(200).set_body_raw(fixture("sse/text.sse"), "text/event-stream"),
+    )
+    .await;
     let msg = client(&server).stream_to_message(&request()).await.unwrap();
     let expected: Value = serde_json::from_str(&fixture("sse/text.expected.json")).unwrap();
     let got = serde_json::to_value(&msg).unwrap();
     assert_eq!(got["content"], expected["content"]);
     assert_eq!(got["id"], expected["id"]);
-    let reqs = server.received_requests().await.unwrap();
+    let reqs = requests_to(&server, MESSAGES).await;
     assert_eq!(sent_body(&reqs[0])["stream"], Value::Bool(true));
 }
 
 #[tokio::test]
 async fn stream_error_event_is_api_error() {
     let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/v1/messages"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_raw(fixture("sse/error_overloaded.sse"), "text/event-stream"),
-        )
-        .mount(&server)
-        .await;
+    mount_count_tokens(&server).await;
+    mount_messages(
+        &server,
+        ResponseTemplate::new(200)
+            .set_body_raw(fixture("sse/error_overloaded.sse"), "text/event-stream"),
+    )
+    .await;
     let err = client(&server)
         .stream_to_message(&request())
         .await
@@ -116,31 +189,17 @@ async fn stream_error_event_is_api_error() {
 #[tokio::test]
 async fn count_tokens_returns_input_tokens() {
     let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/v1/messages/count_tokens"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_raw(fixture("count_tokens/response.json"), "application/json"),
-        )
-        .mount(&server)
-        .await;
+    mount_count_tokens(&server).await;
     assert_eq!(
         client(&server).count_tokens(&request()).await.unwrap(),
-        2095
+        FIXTURE_COUNT
     );
 }
 
 #[tokio::test]
 async fn count_tokens_body_has_no_max_tokens_or_stream() {
     let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/v1/messages/count_tokens"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_raw(fixture("count_tokens/response.json"), "application/json"),
-        )
-        .mount(&server)
-        .await;
+    mount_count_tokens(&server).await;
     let mut req = request();
     req.stream = Some(true);
     req.metadata = Some(serde_json::json!({"user_id": "u"}));
@@ -199,20 +258,14 @@ async fn raw_methods_validate_before_io() {
 #[tokio::test]
 async fn create_raw_returns_body_verbatim() {
     let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/v1/messages"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_raw(fixture("messages/response_text.json"), "application/json"),
-        )
-        .mount(&server)
-        .await;
+    mount_count_tokens(&server).await;
+    mount_messages(&server, text_response()).await;
     let mut req = request();
     req.stream = Some(true);
     let got = client(&server).create_raw(&req).await.unwrap();
     let expected: Value = serde_json::from_str(&fixture("messages/response_text.json")).unwrap();
     assert_eq!(got, expected);
-    let reqs = server.received_requests().await.unwrap();
+    let reqs = requests_to(&server, MESSAGES).await;
     assert!(sent_body(&reqs[0]).get("stream").is_none());
 }
 
@@ -220,13 +273,12 @@ async fn create_raw_returns_body_verbatim() {
 async fn stream_raw_returns_sse_bytes_with_stream_on() {
     use futures_util::StreamExt;
     let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/v1/messages"))
-        .respond_with(
-            ResponseTemplate::new(200).set_body_raw(fixture("sse/text.sse"), "text/event-stream"),
-        )
-        .mount(&server)
-        .await;
+    mount_count_tokens(&server).await;
+    mount_messages(
+        &server,
+        ResponseTemplate::new(200).set_body_raw(fixture("sse/text.sse"), "text/event-stream"),
+    )
+    .await;
     let c = client(&server);
     let stream = c.stream_raw(&request()).await.unwrap();
     let mut stream = Box::pin(stream);
@@ -235,21 +287,14 @@ async fn stream_raw_returns_sse_bytes_with_stream_on() {
         raw.extend_from_slice(&chunk.unwrap());
     }
     assert_eq!(String::from_utf8(raw).unwrap(), fixture("sse/text.sse"));
-    let reqs = server.received_requests().await.unwrap();
+    let reqs = requests_to(&server, MESSAGES).await;
     assert_eq!(sent_body(&reqs[0])["stream"], Value::Bool(true));
 }
 
 #[tokio::test]
 async fn count_tokens_raw_omits_max_tokens() {
     let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/v1/messages/count_tokens"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_raw(fixture("count_tokens/response.json"), "application/json"),
-        )
-        .mount(&server)
-        .await;
+    mount_count_tokens(&server).await;
     let mut req = request();
     req.stream = Some(true);
     req.metadata = Some(serde_json::json!({"user_id": "u"}));
@@ -267,22 +312,149 @@ async fn count_tokens_raw_omits_max_tokens() {
 #[tokio::test]
 async fn advisor_request_sends_beta_header() {
     let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/v1/messages"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_raw(fixture("messages/response_text.json"), "application/json"),
-        )
-        .mount(&server)
-        .await;
-    let advisor = AdvisorTool::new(&Model::Sonnet55, Model::Opus55).unwrap();
+    mount_count_tokens(&server).await;
+    mount_messages(&server, text_response()).await;
+    let mut advisor = AdvisorTool::new(&Model::Sonnet55, Model::Opus55).unwrap();
+    advisor.max_uses = Some(2);
+    advisor.max_tokens = Some(512);
     let req = MessagesRequest::builder(Model::Sonnet55, 256)
         .message(user("hi"))
         .tool(advisor)
         .build()
         .unwrap();
-    client(&server).create(&req).await.unwrap();
-    let reqs = server.received_requests().await.unwrap();
+    let ledger = generous();
+    client_with(&server, Arc::clone(&ledger), 0, "sk-test")
+        .create(&req)
+        .await
+        .unwrap();
+    let reqs = requests_to(&server, MESSAGES).await;
     let h = reqs[0].headers.get("anthropic-beta").unwrap();
     assert_eq!(h.to_str().unwrap(), ADVISOR_BETA);
+    // Advisor iterations are not priced from usage yet, so the reservation stays in full.
+    assert_eq!(ledger.charged(), full_worst(&req));
+}
+
+#[tokio::test]
+async fn over_cap_request_sends_nothing() {
+    let server = MockServer::start().await;
+    let req = request();
+    let ledger = ledger(output_only(&req).0 - 1, 1_000);
+    let c = client_with(&server, Arc::clone(&ledger), 0, "sk-test");
+    let over =
+        |r: &Result<_, Error>| matches!(r, Err(Error::Spend(SpendError::BudgetExceeded { .. })));
+    assert!(over(&c.create(&req).await.map(|_| ())));
+    assert!(over(&c.stream(&req).await.map(|_| ())));
+    assert!(over(&c.stream_to_message(&req).await.map(|_| ())));
+    assert!(over(&c.create_raw(&req).await.map(|_| ())));
+    assert!(over(&c.stream_raw(&req).await.map(|_| ())));
+    assert!(server.received_requests().await.unwrap().is_empty());
+    assert_eq!(ledger.charged(), MicroUsd(0));
+}
+
+#[tokio::test]
+async fn over_cap_after_count_sends_no_message() {
+    let server = MockServer::start().await;
+    mount_count_tokens(&server).await;
+    mount_messages(&server, text_response()).await;
+    let req = request();
+    let cap = output_only(&req).0 + 1;
+    assert!(MicroUsd(cap) < full_worst(&req));
+    let ledger = ledger(cap, 1_000);
+    let err = client_with(&server, Arc::clone(&ledger), 0, "sk-test")
+        .create(&req)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, Error::Spend(SpendError::BudgetExceeded { .. })),
+        "{err:?}"
+    );
+    let all = server.received_requests().await.unwrap();
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].url.path(), COUNT_TOKENS);
+    assert_eq!(ledger.charged(), MicroUsd(0));
+}
+
+#[tokio::test]
+async fn create_settles_to_actual_cost() {
+    let server = MockServer::start().await;
+    mount_count_tokens(&server).await;
+    mount_messages(&server, text_response()).await;
+    let req = request();
+    let ledger = generous();
+    let resp = client_with(&server, Arc::clone(&ledger), 0, "sk-test")
+        .create(&req)
+        .await
+        .unwrap();
+    let actual = cost::cost(&Model::Sonnet55, &resp.usage, PricingMode::Standard).unwrap();
+    assert!(actual < full_worst(&req));
+    assert_eq!(ledger.charged(), actual);
+}
+
+#[tokio::test]
+async fn retries_reuse_one_reservation() {
+    let server = MockServer::start().await;
+    mount_count_tokens(&server).await;
+    Mock::given(method("POST"))
+        .and(path(MESSAGES))
+        .respond_with(ResponseTemplate::new(529).set_body_raw(
+            r#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#,
+            "application/json",
+        ))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    mount_messages(&server, text_response()).await;
+    let req = request();
+    let ledger = ledger(1_000_000_000, 1);
+    let resp = client_with(&server, Arc::clone(&ledger), 2, "sk-test")
+        .create(&req)
+        .await
+        .unwrap();
+    assert_eq!(requests_to(&server, MESSAGES).await.len(), 2);
+    let actual = cost::cost(&Model::Sonnet55, &resp.usage, PricingMode::Standard).unwrap();
+    assert_eq!(ledger.charged(), actual);
+}
+
+#[tokio::test]
+async fn error_keeps_reservation() {
+    let server = MockServer::start().await;
+    mount_count_tokens(&server).await;
+    mount_messages(
+        &server,
+        ResponseTemplate::new(400).set_body_raw(
+            r#"{"type":"error","error":{"type":"invalid_request_error","message":"bad"}}"#,
+            "application/json",
+        ),
+    )
+    .await;
+    let req = request();
+    let ledger = generous();
+    let err = client_with(&server, Arc::clone(&ledger), 2, "sk-test")
+        .create(&req)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::Api(_)), "{err:?}");
+    assert_eq!(requests_to(&server, MESSAGES).await.len(), 1);
+    assert_eq!(ledger.charged(), full_worst(&req));
+}
+
+#[tokio::test]
+async fn spend_error_display_has_no_key() {
+    let server = MockServer::start().await;
+    let req = request();
+    let ledger = ledger(1, 1_000);
+    let err = client_with(&server, ledger, 0, "sk-ant-test-SECRETKEY")
+        .create(&req)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, Error::Spend(SpendError::BudgetExceeded { .. })),
+        "{err:?}"
+    );
+    for text in [err.to_string(), format!("{err:?}")] {
+        assert!(!text.contains("SECRETKEY"), "{text}");
+        assert!(!text.contains("sk-ant-"), "{text}");
+    }
+    assert!(!err.is_retryable());
 }

@@ -1,7 +1,9 @@
 //! `aos_model::ModelProvider` implementation backed by the Anthropic Messages API.
 
+use std::sync::Arc;
+
 use aos_core::{BoxFuture, MicroUsd, ModelRef, ProviderId};
-use aos_model::{ChatRequest, ChatResponse, Cost, ModelCapabilities, ModelProvider};
+use aos_model::{ChatRequest, ChatResponse, Cost, ModelCapabilities, ModelProvider, SpendLedger};
 
 use crate::convert::{from_wire, map_error, to_wire};
 use crate::cost::{PricingMode, cost};
@@ -34,7 +36,8 @@ const SERVED_MODELS: &[&str] = &[
 /// The Anthropic adapter of the model seam. Invariant: `provider()` is `anthropic`; it serves only
 /// the models in the static capability table; `send` streams unless `streaming` is false, so long
 /// outputs do not hit HTTP timeouts. The Messages client is private so every call goes through the
-/// validating, capability-checked trait methods.
+/// validating, capability-checked trait methods. There is no constructor without a spend ledger,
+/// so every billed send is guarded by it (an over-cap send is `aos_model::Error::Spend`).
 ///
 /// ```compile_fail,E0616
 /// fn f(p: &aos_llm::AnthropicProvider) {
@@ -49,15 +52,17 @@ pub struct AnthropicProvider {
 }
 
 impl AnthropicProvider {
-    /// Reads the key from `ANTHROPIC_API_KEY`; the only place the key is read.
-    pub fn from_env(config: ClientConfig) -> Result<Self> {
-        Self::new(config, ApiKey::from_env()?)
+    /// Reads the key from `ANTHROPIC_API_KEY`; the only place the key is read. `ledger` is the
+    /// run's shared spend ledger (one per run, the same `Arc` for every adapter).
+    pub fn from_env(config: ClientConfig, ledger: Arc<SpendLedger>) -> Result<Self> {
+        Self::new(config, ApiKey::from_env()?, ledger)
     }
 
-    pub fn new(config: ClientConfig, key: ApiKey) -> Result<Self> {
+    /// Every billed send reserves its worst-case cost on `ledger` before any billed I/O.
+    pub fn new(config: ClientConfig, key: ApiKey, ledger: Arc<SpendLedger>) -> Result<Self> {
         let id = ProviderId::new(PROVIDER_ID).map_err(|e| Error::InvalidRequest(e.to_string()))?;
         Ok(Self {
-            messages: MessagesClient::new(HttpClient::new(config, key)?),
+            messages: MessagesClient::new(HttpClient::new(config, key)?, ledger),
             streaming: true,
             id,
         })

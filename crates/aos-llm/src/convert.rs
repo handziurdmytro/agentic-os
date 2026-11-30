@@ -19,11 +19,21 @@ use crate::types::response::{MessageResponse, StopReason};
 
 type ModelResult<T> = aos_model::Result<T>;
 
+/// `max_uses` set on every advisor tool `to_wire` builds. `cost::worst_case` refuses an advisor
+/// without limits, so an unbounded advisor could never be sent under the spend ledger. Planner
+/// default (T-0032), cheap to change.
+pub(crate) const ADVISOR_MAX_USES: u32 = 3;
+
+/// `max_tokens` (advisor output per call) set on every advisor tool `to_wire` builds; see
+/// [`ADVISOR_MAX_USES`].
+pub(crate) const ADVISOR_MAX_TOKENS: u32 = 2048;
+
 /// Maps an aos-llm error into the seam's error. Invariant: the result never contains the API key
 /// (aos-llm errors never carry it).
 pub(crate) fn map_error(err: Error) -> aos_model::Error {
     match err {
         Error::InvalidRequest(m) => aos_model::Error::InvalidRequest(m),
+        Error::Spend(e) => aos_model::Error::Spend(e),
         other => aos_model::Error::Provider {
             retryable: other.is_retryable(),
             message: other.to_string(),
@@ -147,7 +157,10 @@ pub(crate) fn to_wire(req: &ChatRequest) -> ModelResult<MessagesRequest> {
                 got: advisor.clone(),
             });
         }
-        let tool = AdvisorTool::new(&model, Model::from_id(&advisor.model)).map_err(map_error)?;
+        let mut tool =
+            AdvisorTool::new(&model, Model::from_id(&advisor.model)).map_err(map_error)?;
+        tool.max_uses = Some(ADVISOR_MAX_USES);
+        tool.max_tokens = Some(ADVISOR_MAX_TOKENS);
         builder = builder.tool(tool);
     }
 
@@ -354,7 +367,10 @@ mod tests {
         let v = to_value(&wire).unwrap();
         assert_eq!(v["tools"][0]["type"], "advisor_20260301");
         assert_eq!(v["tools"][0]["model"], "claude-opus-5-5");
+        assert_eq!(v["tools"][0]["max_uses"], ADVISOR_MAX_USES);
+        assert_eq!(v["tools"][0]["max_tokens"], ADVISOR_MAX_TOKENS);
         assert!(wire.required_betas().contains(&ADVISOR_BETA));
+        assert!(crate::cost::worst_case(&wire, 1_000, crate::cost::PricingMode::Standard).is_ok());
 
         req.advisor = Some(model_ref("other", "claude-opus-5-5"));
         assert!(matches!(

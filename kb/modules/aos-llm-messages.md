@@ -5,10 +5,10 @@ title: aos-llm Messages client
 summary: MessagesClient in aos-llm: create, stream, stream_to_message, count_tokens and three validating raw methods. Each call validates before I/O, forces stream on or off, sends the request's betas.
 tags: [module, llm, messages, api]
 related: [aos-llm, aos-llm-request, aos-llm-stream, aos-llm-transport, api-forced-tool-choice-rejected, api-advisor-pairing, adr-0003-own-anthropic-client, gated-live-recording, invariants]
-sources: [crates/aos-llm/src/messages.rs::MessagesClient, crates/aos-llm/src/messages.rs::MessagesClient::count_tokens, crates/aos-llm/src/messages.rs::MessagesClient::create_raw, crates/aos-llm/src/messages.rs::MessagesClient::stream_raw, crates/aos-llm/src/messages.rs::MessagesClient::count_tokens_raw, crates/aos-llm/src/messages.rs::with_stream, crates/aos-llm/src/messages.rs::MessagesClient::redact_key, tasks/T-0028.json, crates/aos-llm/tests/messages.rs, crates/aos-llm/tests/fixtures/count_tokens/response.json, tasks/T-0012.json, tasks/reports/T-0012.md, tasks/T-0019.json, tasks/reports/T-0019.md]
+sources: [crates/aos-llm/src/messages.rs::MessagesClient, crates/aos-llm/src/messages.rs::MessagesClient::reserve, crates/aos-llm/src/messages.rs::count_input_tokens, crates/aos-llm/tests/messages.rs, tasks/T-0032.json, tasks/reports/T-0032.md, crates/aos-llm/src/messages.rs::MessagesClient::count_tokens, crates/aos-llm/src/messages.rs::MessagesClient::create_raw, crates/aos-llm/src/messages.rs::MessagesClient::stream_raw, crates/aos-llm/src/messages.rs::MessagesClient::count_tokens_raw, crates/aos-llm/src/messages.rs::with_stream, crates/aos-llm/src/messages.rs::MessagesClient::redact_key, tasks/T-0028.json, crates/aos-llm/tests/messages.rs, crates/aos-llm/tests/fixtures/count_tokens/response.json, tasks/T-0012.json, tasks/reports/T-0012.md, tasks/T-0019.json, tasks/reports/T-0019.md]
 status: active
 confidence: verified
-last_verified: 2026-11-30@944674b
+last_verified: 2026-11-30@64c9851
 ---
 # aos-llm Messages client
 
@@ -17,6 +17,22 @@ the provider need, built on [aos-llm-transport](aos-llm-transport.md). Written b
 the validate-bypass was closed by T-0019 (sonnet/medium, PASS, 2026-11-30).
 
 ## Invariants
+- Constructor takes the run's ledger: `MessagesClient::new(http, Arc<SpendLedger>)` is the only
+  constructor (T-0032). The ledger is shared by every adapter of one run (ADR-0011).
+- Spend guard on every billed method (`create`, `stream`, `stream_to_message`, `create_raw`,
+  `stream_raw`), via the private `reserve` in this order: `validate`; output-only pre-check
+  (`cost::worst_case(req, 0, Standard)` against `ledger.remaining()`, `BudgetExceeded` with no I/O);
+  `count_input_tokens` (POST count_tokens, free, not rate-counted); `cost::worst_case` with
+  `input_ceiling(count)`, where `UnknownPrice` or `InvalidRequest` refuses the send; `ledger.reserve`;
+  then the POST. HttpClient retries reuse that one reservation. Tests: `over_cap_request_sends_nothing`
+  (0 requests), `over_cap_after_count_sends_no_message` (one count_tokens, no POST /v1/messages),
+  `retries_reuse_one_reservation`.
+- Settlement: `create` settles to `cost::cost(req.model, usage, Standard)` unless the request has an
+  advisor tool, which stays at the full reservation. `stream`, `stream_to_message` and both raw methods
+  keep the full reservation (streams settle in T-0034). Any error after the reservation keeps it.
+  Tests: `create_settles_to_actual_cost`, `error_keeps_reservation`.
+- `count_tokens` and `count_tokens_raw` are unguarded and do not touch the ledger. `count_input_tokens`
+  is `pub(crate)` for T-0033 (batch) reuse.
 - Validate before I/O: every method, typed or raw, calls `MessagesRequest::validate()` first, so an
   invalid request never reaches the network. Tests: `invalid_request_never_sent`,
   `raw_methods_validate_before_io` (all three raw methods return `Error::InvalidRequest`, 0 requests received).
@@ -48,6 +64,12 @@ the validate-bypass was closed by T-0019 (sonnet/medium, PASS, 2026-11-30).
   client nor the request (inferred from the signature; untested).
 
 ## Maintenance
+- Every billed call makes two HTTP requests: count_tokens, then POST /v1/messages. Wiremock tests must
+  mount the count_tokens fixture (shared helper `mount_count_tokens` in `tests/messages.rs`) and read
+  received requests by path (`requests_to`). See gotcha `billed-call-sends-count-tokens-first`.
+- A hand-built advisor request must set `max_uses` and `max_tokens`. `to_wire` sets 3 and 2048
+  (`convert.rs::ADVISOR_MAX_USES` / `ADVISOR_MAX_TOKENS`), but `worst_case` refuses a bare advisor as
+  `InvalidRequest`. Test for the limits on the wire: `convert::tests::advisor_maps_to_advisor_tool_and_beta`.
 - count_tokens removes keys by name from the serialized Value (`messages.rs::MessagesClient::count_tokens`).
   A new request field that count_tokens must not receive is sent unless it is added to that list.
   Detect: extend `count_tokens_body_has_no_max_tokens_or_stream` with the new key.
@@ -55,9 +77,9 @@ the validate-bypass was closed by T-0019 (sonnet/medium, PASS, 2026-11-30).
   `ToolChoice` and `validate()` (see [aos-llm-request](aos-llm-request.md)) stop it before the call.
 
 ## Open items
-- `HttpClient` and its `post_json` / `post_stream` / `get_stream` methods stay `pub` (`transport.rs`) until
-  T-0030. The bypass is closed at `MessagesClient` only; a crate-internal caller can still reach them.
-- `MessagesClient::new(http)` was added by T-0012; there is no other constructor.
+- Closed by T-0030: `HttpClient` request methods are `pub(crate)`, so only `MessagesClient` (and the
+  batch client, guarded from T-0033) can send.
+- Batch submissions are not guarded by the ledger until T-0033 (see [aos-llm-batch](aos-llm-batch.md)).
 
 ## Decisions (cheap to reverse)
 - 2026-11-30: `stream_to_message` loops over `stream()` with `stream::Accumulator` directly instead of a
@@ -66,6 +88,8 @@ the validate-bypass was closed by T-0019 (sonnet/medium, PASS, 2026-11-30).
   skip validation by choosing the raw path (T-0019).
 
 ## Status
+T-0032 (2026-11-30, review): constructor takes `Arc<SpendLedger>`, guard on all five billed methods;
+six new tests in `tests/messages.rs`, 17 tests pass with `cargo test -p aos-llm --test messages`.
 T-0012 (2026-11-30): create, stream, stream_to_message and count_tokens; 7 wiremock tests
 in `crates/aos-llm/tests/messages.rs` with fixtures in `tests/fixtures/messages/`, `sse/` and
 `count_tokens/`. T-0019 (2026-11-30): three raw methods and four more wiremock tests (11 in total),
