@@ -5,10 +5,10 @@ title: aos-llm Messages client
 summary: MessagesClient in aos-llm: create, stream, stream_to_message, count_tokens and three validating raw methods. Each call validates before I/O, forces stream on or off, sends the request's betas.
 tags: [module, llm, messages, api]
 related: [aos-llm, aos-llm-request, aos-llm-stream, aos-llm-transport, api-forced-tool-choice-rejected, api-advisor-pairing, adr-0003-own-anthropic-client, gated-live-recording, invariants]
-sources: [crates/aos-llm/src/messages.rs::MessagesClient, crates/aos-llm/src/messages.rs::MessagesClient::reserve, crates/aos-llm/src/messages.rs::count_input_tokens, crates/aos-llm/tests/messages.rs, tasks/T-0032.json, tasks/reports/T-0032.md, crates/aos-llm/src/messages.rs::MessagesClient::count_tokens, crates/aos-llm/src/messages.rs::MessagesClient::create_raw, crates/aos-llm/src/messages.rs::MessagesClient::stream_raw, crates/aos-llm/src/messages.rs::MessagesClient::count_tokens_raw, crates/aos-llm/src/messages.rs::with_stream, crates/aos-llm/src/messages.rs::MessagesClient::redact_key, tasks/T-0028.json, crates/aos-llm/tests/messages.rs, crates/aos-llm/tests/fixtures/count_tokens/response.json, tasks/T-0012.json, tasks/reports/T-0012.md, tasks/T-0019.json, tasks/reports/T-0019.md]
+sources: [crates/aos-llm/src/messages.rs::MessagesClient, crates/aos-llm/src/messages.rs::MessagesClient::reserve, crates/aos-llm/src/messages.rs::count_input_tokens, crates/aos-llm/tests/messages.rs, crates/aos-llm/src/messages.rs::Settle, crates/aos-llm/src/stream.rs::merge_usage, crates/aos-llm/src/messages.rs::MessagesClient::stream, tasks/T-0034.json, tasks/reports/T-0034.md, tasks/T-0032.json, tasks/reports/T-0032.md, crates/aos-llm/src/messages.rs::MessagesClient::count_tokens, crates/aos-llm/src/messages.rs::MessagesClient::create_raw, crates/aos-llm/src/messages.rs::MessagesClient::stream_raw, crates/aos-llm/src/messages.rs::MessagesClient::count_tokens_raw, crates/aos-llm/src/messages.rs::with_stream, crates/aos-llm/src/messages.rs::MessagesClient::redact_key, tasks/T-0028.json, crates/aos-llm/tests/messages.rs, crates/aos-llm/tests/fixtures/count_tokens/response.json, tasks/T-0012.json, tasks/reports/T-0012.md, tasks/T-0019.json, tasks/reports/T-0019.md]
 status: active
 confidence: verified
-last_verified: 2026-11-30@299c8a8
+last_verified: 2026-11-30@e2a9539
 ---
 # aos-llm Messages client
 
@@ -28,9 +28,16 @@ the validate-bypass was closed by T-0019 (sonnet/medium, PASS, 2026-11-30).
   (0 requests), `over_cap_after_count_sends_no_message` (one count_tokens, no POST /v1/messages),
   `retries_reuse_one_reservation`.
 - Settlement: `create` settles to `cost::cost(req.model, usage, Standard)` unless the request has an
-  advisor tool, which stays at the full reservation. `stream`, `stream_to_message` and both raw methods
-  keep the full reservation (streams settle in T-0034). Any error after the reservation keeps it.
+  advisor tool, which stays at the full reservation. Any error after the reservation keeps it.
   Tests: `create_settles_to_actual_cost`, `error_keeps_reservation`.
+- Streams (T-0034): `stream` moves the reservation into the returned stream's state (`Settle`). It
+  settles on `message_stop` only after a `message_delta` with usage, using the merged usage from
+  `stream::merge_usage`, and not for advisor requests. Any `Err` item, `error` event, failed merge,
+  delta before start or second start poisons it (drops it unsettled). A stream without `message_stop`
+  or dropped early keeps the full reservation. Pattern: [settle-on-clean-completion](../patterns/settle-on-clean-completion.md).
+  Tests: `stream_settles_on_message_stop`, `stream_to_message_settles`, `stream_error_keeps_reservation`,
+  `stream_dropped_early_keeps_reservation`, and the inline-body `*_then_stop_keeps_reservation` tests.
+  `stream_raw` keeps the full reservation (raw bytes are not parsed).
 - `count_tokens` and `count_tokens_raw` are unguarded and do not touch the ledger. `count_input_tokens`
   is `pub(crate)` and reused by the batch client (T-0033).
 - Validate before I/O: every method, typed or raw, calls `MessagesRequest::validate()` first, so an
@@ -80,6 +87,10 @@ the validate-bypass was closed by T-0019 (sonnet/medium, PASS, 2026-11-30).
 - Closed by T-0030: `HttpClient` request methods are `pub(crate)`, so only `MessagesClient` (and the
   batch client, guarded since T-0033) can send.
 - Batch submissions are guarded by the same ledger since T-0033 (see [aos-llm-batch](aos-llm-batch.md)).
+- Open (T-0034 follow-up): a stream test for the advisor exclusion (an advisor stream with usage must
+  keep the full reservation) and a truncated-stream test (body ends mid-event, no `message_stop`).
+  Neither is covered by a test yet.
+- Open (T-0034): advisor iterations are not priced, so advisor streams stay at the full reservation (ADR-0011).
 
 ## Decisions (cheap to reverse)
 - 2026-11-30: `stream_to_message` loops over `stream()` with `stream::Accumulator` directly instead of a
@@ -88,6 +99,7 @@ the validate-bypass was closed by T-0019 (sonnet/medium, PASS, 2026-11-30).
   skip validation by choosing the raw path (T-0019).
 
 ## Status
+T-0034 (2026-11-30, review, opus/high after one sonnet/medium FAIL): stream settlement and poisoning, four card tests and four inline-body tests in `tests/messages.rs`.
 T-0032 (2026-11-30, review): constructor takes `Arc<SpendLedger>`, guard on all five billed methods;
 six new tests in `tests/messages.rs`, 17 tests pass with `cargo test -p aos-llm --test messages`.
 T-0012 (2026-11-30): create, stream, stream_to_message and count_tokens; 7 wiremock tests

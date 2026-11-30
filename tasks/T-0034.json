@@ -1,7 +1,7 @@
 {
   "id": "T-0034",
   "title": "Settle streamed calls on reported usage; keep reservation on failure",
-  "status": "todo",
+  "status": "done",
   "milestone": "M1",
   "kind": "budget",
   "goal": "In crates/aos-llm/src/messages.rs, `stream` (and therefore `stream_to_message`) moves the T-0032 reservation into the returned stream's state. The wrapper tracks usage: the `usage` of `message_start`, then fields overwritten by each `message_delta` usage, with the same merge rule as the accumulator. Make `stream.rs::merge_usage`, or an equivalent helper, `pub(crate)` instead of duplicating it. When `message_stop` arrives after at least one `message_delta` with usage, settle with `cost(model, &usage, Standard)`, unless the request has an advisor tool (then keep the full reservation, as in T-0032). If the stream yields an error, ends without message_stop, or is dropped early, the reservation is dropped unsettled and stays charged in full. `stream_raw` keeps the full reservation (raw bytes are not parsed). New tests in crates/aos-llm/tests/messages.rs: stream_settles_on_message_stop (text.sse: `ledger.charged()` equals `cost()` of the usage in text.expected.json), stream_error_keeps_reservation (error_overloaded.sse: charged equals the worst case), stream_dropped_early_keeps_reservation (take one event, drop the stream: charged equals the worst case), stream_to_message_settles (same as the first, through `stream_to_message`).",
@@ -52,5 +52,26 @@
     "cargo test -p aos-llm",
     "cargo clippy -p aos-llm --all-targets -- -D warnings"
   ],
-  "attempts": []
+  "attempts": [
+    {
+      "n": 1,
+      "tier": "sonnet",
+      "effort": "medium",
+      "advisor": true,
+      "result": "fail",
+      "reason": "errored or bad-merge stream can still settle (under-charge)",
+      "date": "2026-11-30",
+      "report": "tasks/reports/T-0034.md"
+    },
+    {
+      "n": 2,
+      "tier": "opus",
+      "effort": "high",
+      "advisor": true,
+      "result": "pass",
+      "reason": "stream settles only on clean message_stop; poison on any error",
+      "date": "2026-11-30",
+      "report": "tasks/reports/T-0034.md"
+    }
+  ]
 }

@@ -1,5 +1,6 @@
 //! The Messages endpoint and count_tokens.
 
+use std::pin::Pin;
 use std::sync::Arc;
 
 use aos_model::{Reservation, SpendError, SpendLedger};
@@ -9,11 +10,12 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::cost::{self, PricingMode};
+use crate::model::Model;
 use crate::sse;
 use crate::stream::{self, StreamEvent};
 use crate::transport::HttpClient;
 use crate::types::request::{MessagesRequest, Tool};
-use crate::types::response::MessageResponse;
+use crate::types::response::{MessageResponse, Usage};
 use crate::{Error, Result};
 
 const MESSAGES_PATH: &str = "/v1/messages";
@@ -71,19 +73,38 @@ impl MessagesClient {
         Ok(resp)
     }
 
-    /// `POST /v1/messages` with `stream` forced on; yields decoded events. The reservation is
-    /// kept in full.
+    /// `POST /v1/messages` with `stream` forced on; yields decoded events. The reservation moves
+    /// into the returned stream. On `message_stop` after at least one `message_delta` with usage
+    /// it is settled to the cost of the merged usage, except for advisor requests. An error item
+    /// or `error` event or a failed usage merge anywhere before `message_stop`, a stream that
+    /// ends without `message_stop`, or an early drop keeps it in full.
     pub async fn stream(
         &self,
         req: &MessagesRequest,
     ) -> Result<impl Stream<Item = Result<StreamEvent>> + use<>> {
-        let _reservation = self.reserve(req).await?;
+        let reservation = self.reserve(req).await?;
         let body = with_stream(req, true);
         let bytes = self
             .http
             .post_stream(MESSAGES_PATH, &body, &req.required_betas())
             .await?;
-        Ok(sse::events(bytes).map(|item| StreamEvent::from_sse(&item?)))
+        let events = Box::pin(sse::events(bytes).map(|item| StreamEvent::from_sse(&item?)));
+        let state = Settle {
+            events,
+            reservation: Some(reservation),
+            model: req.model.clone(),
+            advisor: has_advisor(req),
+            usage: None,
+            saw_delta: false,
+        };
+        Ok(futures_util::stream::unfold(state, |mut st| async move {
+            let item = st.events.next().await?;
+            match &item {
+                Ok(ev) => st.observe(ev),
+                Err(_) => st.poison(),
+            }
+            Some((item, st))
+        }))
     }
 
     /// Streams and folds the events into the final message; a mid-stream `error` event is
@@ -168,6 +189,59 @@ async fn count_tokens_json<T: serde::de::DeserializeOwned>(
     let body = count_tokens_body(req)?;
     http.post_json(COUNT_TOKENS_PATH, &body, &req.required_betas())
         .await
+}
+
+/// State of a streamed call. Invariant: `reservation` is settled at most once, only on
+/// `message_stop` after a usage-carrying `message_delta`, and only if no error item, `error`
+/// event, failed usage merge or out-of-order usage event came first. Any of those drops it
+/// unsettled at once (a `Reservation` has no refunding `Drop`, so it stays charged in full).
+struct Settle {
+    events: Pin<Box<dyn Stream<Item = Result<StreamEvent>> + Send>>,
+    reservation: Option<Reservation>,
+    model: Model,
+    advisor: bool,
+    usage: Option<Usage>,
+    saw_delta: bool,
+}
+
+impl Settle {
+    /// Gives up settling: the reservation is dropped and stays charged at the worst case.
+    fn poison(&mut self) {
+        self.reservation = None;
+    }
+
+    fn observe(&mut self, ev: &StreamEvent) {
+        match ev {
+            StreamEvent::MessageStart { message } => {
+                if self.usage.is_some() {
+                    self.poison();
+                }
+                self.usage = Some(message.usage.clone());
+            }
+            StreamEvent::MessageDelta { usage, .. } => {
+                let merged = self
+                    .usage
+                    .as_mut()
+                    .is_some_and(|cur| stream::merge_usage(cur, usage).is_ok());
+                if !merged {
+                    self.poison();
+                } else if usage.is_object() {
+                    self.saw_delta = true;
+                }
+            }
+            StreamEvent::Error(_) => self.poison(),
+            StreamEvent::MessageStop => {
+                if self.saw_delta
+                    && !self.advisor
+                    && let (Some(usage), Some(res)) = (&self.usage, self.reservation.take())
+                    && let Ok(actual) = cost::cost(&self.model, usage, PricingMode::Standard)
+                {
+                    res.settle(actual);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 fn has_advisor(req: &MessagesRequest) -> bool {

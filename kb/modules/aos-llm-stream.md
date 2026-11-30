@@ -5,10 +5,10 @@ title: aos-llm stream events and accumulation
 summary: Typed StreamEvent/Delta decoding over SSE and Accumulator that rebuilds the MessageResponse a non-streaming call would return; chunking-invariant, unknown events kept or counted, errors typed.
 tags: [module, llm, stream, sse]
 related: [aos-llm, aos-llm-wire, adr-0008-own-sse-parser, forward-compatible-serde, api-thinking-blocks-model-bound, serde-error-text-quotes-values, api-known-block-malformed-fails-message]
-sources: [crates/aos-llm/src/stream.rs::StreamEvent, crates/aos-llm/src/stream.rs::Delta, crates/aos-llm/src/stream.rs::StreamEvent::from_sse, crates/aos-llm/src/stream.rs::Accumulator, crates/aos-llm/src/stream.rs::Accumulator::push, crates/aos-llm/src/stream.rs::Accumulator::finish, crates/aos-llm/src/stream.rs::Accumulator::ignored_deltas, crates/aos-llm/src/stream.rs::accumulate, crates/aos-llm/src/stream.rs::tests::citations_delta_appends_to_block, crates/aos-llm/tests/stream_fixtures.rs, crates/aos-llm/tests/stream_fixtures.rs::unterminated_final_event_is_incomplete, crates/aos-llm/tests/fixtures/sse/, tasks/T-0010.json, tasks/reports/T-0010.md, tasks/T-0021.json, tasks/reports/T-0021.md]
+sources: [crates/aos-llm/src/stream.rs::merge_usage, crates/aos-llm/src/stream.rs::StreamEvent, crates/aos-llm/src/stream.rs::Delta, crates/aos-llm/src/stream.rs::StreamEvent::from_sse, crates/aos-llm/src/stream.rs::Accumulator, crates/aos-llm/src/stream.rs::Accumulator::push, crates/aos-llm/src/stream.rs::Accumulator::finish, crates/aos-llm/src/stream.rs::Accumulator::ignored_deltas, crates/aos-llm/src/stream.rs::accumulate, crates/aos-llm/src/stream.rs::tests::citations_delta_appends_to_block, crates/aos-llm/tests/stream_fixtures.rs, crates/aos-llm/tests/stream_fixtures.rs::unterminated_final_event_is_incomplete, crates/aos-llm/tests/fixtures/sse/, tasks/T-0010.json, tasks/reports/T-0010.md, tasks/T-0021.json, tasks/reports/T-0021.md, tasks/T-0034.json, tasks/reports/T-0034.md]
 status: active
 confidence: verified
-last_verified: 2026-11-30@0842ec7
+last_verified: 2026-11-30@e2a9539
 ---
 # aos-llm stream events and accumulation
 
@@ -39,6 +39,10 @@ response, including thinking blocks sent back later ([api-thinking-blocks-model-
   (source only, no dedicated test).
 - An `error` event returns `api_error(None, data, default meta)` from `push()`. Test:
   `error_event_returns_api_error`; fixture: `error_transcript_is_overloaded`.
+- `merge_usage(&mut Usage, &Value)` (`pub(crate)`, T-0034) is the one cumulative `message_delta` usage
+  rule: non-null fields overwrite, a non-object delta is a no-op, and a merged value that does not
+  deserialize as `Usage` returns Err without changing the usage. The accumulator and
+  `MessagesClient::stream` (settlement) both call it. Test: `bad_usage_merge_then_stop_keeps_reservation` (tests/messages.rs).
 - `finish()` without `message_stop` gives `Error::Stream("incomplete stream")`. Test:
   `missing_message_stop_is_incomplete`.
 - End of input: the SSE parser drops an event without a final blank line (SSE spec), so a transcript

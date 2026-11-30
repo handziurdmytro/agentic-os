@@ -8,7 +8,7 @@ related: [adr-0009-provider-neutral-model-seam, adr-0003-own-anthropic-client, a
 sources: [tasks/T-0029.json, tasks/T-0030.json, tasks/T-0031.json, tasks/T-0032.json, tasks/T-0033.json, tasks/T-0034.json, crates/aos-model/src/lib.rs, crates/aos-model/src/spend.rs, crates/aos-llm/src/cost.rs, crates/aos-llm/src/transport.rs, crates/aos-llm/src/cost.rs::tests::worst_case_refuses_two_advisors, tasks/T-0035.json, CLAUDE.md]
 status: draft
 confidence: inferred
-last_verified: 2026-11-30@299c8a8
+last_verified: 2026-11-30@e2a9539
 decision: proposed
 ---
 # ADR-0011: Per-run spend ledger with hard cap and request rate limit in aos-model
@@ -21,7 +21,7 @@ A bug in an agent loop can issue many billed Messages calls in a short time. Wit
 in-process guard, the only backstop is the Anthropic Console workspace spend limit, which acts
 outside AOS and only after money is spent. The owner wants a run to be unable to exceed a small
 budget by construction. ADR-0009 puts every adapter behind `aos-model`, so a guard placed there
-caps all providers with one object. Status as of 2026-11-30: T-0029 (SpendLedger), T-0030 (crate-private HttpClient methods) and T-0031 (worst-case bound) are done. T-0032 passed review: `MessagesClient` and `AnthropicProvider` reserve before every billed send, so the cap is enforced on all Messages paths. T-0033 passed review: `BatchClient::create` reserves the batch-price worst case of every item once before its POST, and the reservation is never settled. Stream settlement (T-0034) is still `todo`. This ADR stays `decision: proposed` until the owner accepts it.
+caps all providers with one object. Status as of 2026-11-30: T-0029 (SpendLedger), T-0030 (crate-private HttpClient methods) and T-0031 (worst-case bound) are done. T-0032 passed review: `MessagesClient` and `AnthropicProvider` reserve before every billed send, so the cap is enforced on all Messages paths. T-0033 passed review: `BatchClient::create` reserves the batch-price worst case of every item once before its POST, and the reservation is never settled. T-0034 passed review (opus/high, after one sonnet/medium FAIL): streams settle on `message_stop` after a usage-carrying delta and keep the full reservation on any anomaly. All six spend-cap cards (T-0029..T-0034) are done. This ADR stays `decision: proposed` until the owner accepts it.
 
 ## Decision
 1. `aos-model` gets a `SpendLedger` (std only, integer micro-USD per invariant I10). It is created

@@ -13,7 +13,7 @@ use serde_json::{Map, Value};
 use crate::api_error::{ResponseMeta, api_error};
 use crate::sse::SseEvent;
 use crate::types::content::ContentBlock;
-use crate::types::response::{MessageResponse, StopReason};
+use crate::types::response::{MessageResponse, StopReason, Usage};
 use crate::{Error, Result};
 
 /// One decoded stream event. Invariant: unknown event types are `Unknown` (never an error);
@@ -261,7 +261,7 @@ impl Accumulator {
                 if stop_details.is_some() {
                     msg.stop_details = stop_details;
                 }
-                merge_usage(msg, &usage)?;
+                merge_usage(&mut msg.usage, &usage)?;
             }
             StreamEvent::MessageStop => {
                 self.require_started()?;
@@ -357,17 +357,19 @@ fn append(block: &mut Value, field: &str, s: &str, index: usize) -> Result<()> {
     Ok(())
 }
 
-fn merge_usage(msg: &mut MessageResponse, delta: &Value) -> Result<()> {
+/// Overwrites the fields of `usage` that `delta` carries (non-null); the rule for cumulative
+/// `message_delta` usage.
+pub(crate) fn merge_usage(usage: &mut Usage, delta: &Value) -> Result<()> {
     let Some(d) = delta.as_object() else {
         return Ok(());
     };
-    let mut cur = serde_json::to_value(&msg.usage).map_err(|e| Error::decode("usage", &e))?;
+    let mut cur = serde_json::to_value(&*usage).map_err(|e| Error::decode("usage", &e))?;
     if let Some(o) = cur.as_object_mut() {
         for (k, v) in d.iter().filter(|(_, v)| !v.is_null()) {
             o.insert(k.clone(), v.clone());
         }
     }
-    msg.usage = serde_json::from_value(cur).map_err(|e| Error::decode("usage", &e))?;
+    *usage = serde_json::from_value(cur).map_err(|e| Error::decode("usage", &e))?;
     Ok(())
 }
 

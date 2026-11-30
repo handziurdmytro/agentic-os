@@ -458,3 +458,129 @@ async fn spend_error_display_has_no_key() {
     }
     assert!(!err.is_retryable());
 }
+
+async fn mount_sse(server: &MockServer, name: &str) {
+    mount_sse_body(server, fixture(&format!("sse/{name}"))).await;
+}
+
+async fn mount_sse_body(server: &MockServer, body: String) {
+    mount_count_tokens(server).await;
+    mount_messages(
+        server,
+        ResponseTemplate::new(200).set_body_raw(body, "text/event-stream"),
+    )
+    .await;
+}
+
+const SSE_START: &str = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_01X\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-4-5\",\"content\":[],\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{\"input_tokens\":25,\"output_tokens\":1}}}\n\n";
+const SSE_DELTA: &str = "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":15}}\n\n";
+const SSE_ERROR: &str = "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n";
+const SSE_STOP: &str = "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
+
+/// Drains an inline SSE body through `stream` (item errors ignored) and returns the charge.
+async fn charged_after_stream(body: String) -> (MicroUsd, MicroUsd) {
+    use futures_util::StreamExt;
+    let server = MockServer::start().await;
+    mount_sse_body(&server, body).await;
+    let req = request();
+    let ledger = generous();
+    let c = client_with(&server, Arc::clone(&ledger), 0, "sk-test");
+    let mut s = Box::pin(c.stream(&req).await.unwrap());
+    while let Some(ev) = s.next().await {
+        let _ = ev;
+    }
+    drop(s);
+    (ledger.charged(), full_worst(&req))
+}
+
+#[tokio::test]
+async fn inline_complete_stream_settles() {
+    let (charged, worst) = charged_after_stream([SSE_START, SSE_DELTA, SSE_STOP].concat()).await;
+    assert!(charged < worst);
+    assert_eq!(charged, text_usage_cost());
+}
+
+#[tokio::test]
+async fn error_event_then_stop_keeps_reservation() {
+    let body = [SSE_START, SSE_DELTA, SSE_ERROR, SSE_DELTA, SSE_STOP].concat();
+    let (charged, worst) = charged_after_stream(body).await;
+    assert_eq!(charged, worst);
+}
+
+#[tokio::test]
+async fn bad_usage_merge_then_stop_keeps_reservation() {
+    let bad = "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":\"many\"}}\n\n";
+    let body = [SSE_START, SSE_DELTA, bad, SSE_STOP].concat();
+    let (charged, worst) = charged_after_stream(body).await;
+    assert_eq!(charged, worst);
+}
+
+#[tokio::test]
+async fn err_item_then_stop_keeps_reservation() {
+    let bad = "event: message_delta\ndata: not json\n\n";
+    let body = [SSE_START, SSE_DELTA, bad, SSE_DELTA, SSE_STOP].concat();
+    let (charged, worst) = charged_after_stream(body).await;
+    assert_eq!(charged, worst);
+}
+
+fn text_usage_cost() -> MicroUsd {
+    let expected: aos_llm::types::response::MessageResponse =
+        serde_json::from_str(&fixture("sse/text.expected.json")).unwrap();
+    cost::cost(&Model::Sonnet55, &expected.usage, PricingMode::Standard).unwrap()
+}
+
+#[tokio::test]
+async fn stream_settles_on_message_stop() {
+    use futures_util::StreamExt;
+    let server = MockServer::start().await;
+    mount_sse(&server, "text.sse").await;
+    let req = request();
+    let ledger = generous();
+    let c = client_with(&server, Arc::clone(&ledger), 0, "sk-test");
+    let mut s = Box::pin(c.stream(&req).await.unwrap());
+    while let Some(ev) = s.next().await {
+        ev.unwrap();
+    }
+    assert!(text_usage_cost() < full_worst(&req));
+    assert_eq!(ledger.charged(), text_usage_cost());
+}
+
+#[tokio::test]
+async fn stream_error_keeps_reservation() {
+    use futures_util::StreamExt;
+    let server = MockServer::start().await;
+    mount_sse(&server, "error_overloaded.sse").await;
+    let req = request();
+    let ledger = generous();
+    let c = client_with(&server, Arc::clone(&ledger), 0, "sk-test");
+    let mut s = Box::pin(c.stream(&req).await.unwrap());
+    while let Some(ev) = s.next().await {
+        let _ = ev;
+    }
+    drop(s);
+    assert_eq!(ledger.charged(), full_worst(&req));
+}
+
+#[tokio::test]
+async fn stream_dropped_early_keeps_reservation() {
+    use futures_util::StreamExt;
+    let server = MockServer::start().await;
+    mount_sse(&server, "text.sse").await;
+    let req = request();
+    let ledger = generous();
+    let c = client_with(&server, Arc::clone(&ledger), 0, "sk-test");
+    let mut s = Box::pin(c.stream(&req).await.unwrap());
+    s.next().await.unwrap().unwrap();
+    drop(s);
+    assert_eq!(ledger.charged(), full_worst(&req));
+}
+
+#[tokio::test]
+async fn stream_to_message_settles() {
+    let server = MockServer::start().await;
+    mount_sse(&server, "text.sse").await;
+    let ledger = generous();
+    let c = client_with(&server, Arc::clone(&ledger), 0, "sk-test");
+    c.stream_to_message(&request()).await.unwrap();
+    assert_eq!(ledger.charged(), text_usage_cost());
+}
