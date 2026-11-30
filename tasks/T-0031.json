@@ -1,7 +1,7 @@
 {
   "id": "T-0031",
   "title": "Worst-case cost of a Messages request (upper bound for reservations)",
-  "status": "todo",
+  "status": "done",
   "milestone": "M1",
   "kind": "budget",
   "goal": "In crates/aos-llm/src/cost.rs add two pure functions and their tests; no other file changes. (1) `pub fn input_ceiling(counted: u64) -> u64` = `counted + counted / 10 + 1_024`, saturating: the input-token bound derived from a `count_tokens` result. (2) `pub fn worst_case(req: &MessagesRequest, input_ceiling: u64, mode: PricingMode) -> Result<MicroUsd>`: an upper bound of what the request can be billed, built only by calling the existing `cost()` on synthetic `Usage` values so the rate table, the Haiku prompt tier and the single rounding are reused. Executor part: all `input_ceiling` tokens priced as 1-hour cache writes (`cache_creation` 1h, the most expensive input kind: 2x input) plus `req.max_tokens` output tokens (thinking is part of output). Advisor part, when `req.tools` holds `Tool::Advisor(a)`: requires `a.max_uses` and `a.max_tokens` to be `Some`, else `Error::InvalidRequest(\"advisor without max_uses and max_tokens cannot be budgeted\")`; with U = max_uses and A = advisor max_tokens, ctx = input_ceiling + max_tokens + U*A; the executor input becomes (U + 1) * ctx (each server-tool iteration re-reads the context) and the advisor adds U * cost(advisor model, ctx 1h-write input + A output). Any `Tool::Raw` is `Error::InvalidRequest` (a raw tool may be a server tool with per-use fees that cannot be bounded). An unknown model or advisor price is the existing `Error::UnknownPrice`. All arithmetic saturates; a saturated bound is simply refused later by the ledger. Unit tests in `cost::tests`: input_ceiling_margin_and_saturation; worst_case_bounds_every_usage_split (for Sonnet 5.5 and Haiku 5.5, ceiling N and max_tokens M, `worst_case` >= `cost()` of each usage with input + cache_read + cache writes (5m and 1h) <= N and output <= M, including all-1h-write and a Haiku prompt across the 100k threshold); worst_case_batch_is_half_of_standard (within rounding: batch*2 >= standard - 1 and batch <= standard); worst_case_unknown_price_errors; worst_case_advisor_requires_limits; worst_case_advisor_adds_bounded_iterations (with limits set the bound is > the executor-only bound and >= a hand-computed value); worst_case_raw_tool_refused.",
@@ -44,5 +44,16 @@
     "cargo test -p aos-llm --lib cost::",
     "cargo clippy -p aos-llm --all-targets -- -D warnings"
   ],
-  "attempts": []
+  "attempts": [
+    {
+      "n": 1,
+      "tier": "sonnet",
+      "effort": "medium",
+      "advisor": true,
+      "result": "pass",
+      "reason": "17 cost tests; worst_case bounds every usage split",
+      "date": "2026-11-30",
+      "report": "tasks/reports/T-0031.md"
+    }
+  ]
 }

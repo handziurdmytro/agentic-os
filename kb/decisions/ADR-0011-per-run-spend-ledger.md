@@ -8,7 +8,7 @@ related: [adr-0009-provider-neutral-model-seam, adr-0003-own-anthropic-client, a
 sources: [tasks/T-0029.json, tasks/T-0030.json, tasks/T-0031.json, tasks/T-0032.json, tasks/T-0033.json, tasks/T-0034.json, crates/aos-model/src/lib.rs, crates/aos-model/src/spend.rs, crates/aos-llm/src/cost.rs, crates/aos-llm/src/transport.rs, CLAUDE.md]
 status: draft
 confidence: inferred
-last_verified: 2026-11-30@b12663d
+last_verified: 2026-11-30@6f665cc
 decision: proposed
 ---
 # ADR-0011: Per-run spend ledger with hard cap and request rate limit in aos-model
@@ -21,7 +21,7 @@ A bug in an agent loop can issue many billed Messages calls in a short time. Wit
 in-process guard, the only backstop is the Anthropic Console workspace spend limit, which acts
 outside AOS and only after money is spent. The owner wants a run to be unable to exceed a small
 budget by construction. ADR-0009 puts every adapter behind `aos-model`, so a guard placed there
-caps all providers with one object. Today no code enforces any limit: T-0029..T-0034 are `todo`.
+caps all providers with one object. Today no adapter enforces any limit: T-0029 (SpendLedger) is done, T-0031 (worst-case bound) passed review, and T-0030 and T-0032..T-0034 are `todo`.
 
 ## Decision
 1. `aos-model` gets a `SpendLedger` (std only, integer micro-USD per invariant I10). It is created

@@ -1,7 +1,8 @@
 //! Price table and cost accounting from usage.
 
 use crate::model::Model;
-use crate::types::response::Usage;
+use crate::types::request::{MessagesRequest, Tool};
+use crate::types::response::{CacheCreation, Usage};
 use crate::{Error, Result};
 use aos_core::{MicroUsd, Spend};
 use serde::{Deserialize, Serialize};
@@ -172,10 +173,83 @@ pub fn spend(model: &Model, usage: &Usage, mode: PricingMode) -> Result<Spend> {
     })
 }
 
+/// Input-token ceiling for a `count_tokens` result: `counted + counted / 10 + 1_024`, saturating.
+///
+/// Invariant: the margin (10% plus 1_024 tokens) covers that `count_tokens` is documented as an
+/// estimate that can differ slightly from billed input. The ceiling is for reservations only,
+/// which are settled on real usage, so the margin costs headroom, never money.
+pub fn input_ceiling(counted: u64) -> u64 {
+    counted.saturating_add(counted / 10).saturating_add(1_024)
+}
+
+/// Upper bound of what `req` can be billed, in micro-USD.
+///
+/// Invariant: the result is never below the real bill when the billed input is at most
+/// `input_ceiling` tokens. Every input token is priced as a 1-hour cache write (the most
+/// expensive input kind) and `req.max_tokens` output tokens are added (thinking is output). With
+/// an advisor tool of limits `U = max_uses` and `A = max_tokens`, the context
+/// `input_ceiling + max_tokens + U * A` is re-read by each of the `U + 1` executor iterations and
+/// by each of the `U` advisor calls, which are priced at the advisor model's rates. All
+/// arithmetic saturates. Everything is priced through [`cost`], so the rate table, the Haiku
+/// prompt tier and the single rounding are shared.
+///
+/// Errors: `UnknownPrice` for an unpriced executor or advisor model; `InvalidRequest` for an
+/// advisor without `max_uses` and `max_tokens`, and for any raw tool (it may carry per-use fees).
+pub fn worst_case(
+    req: &MessagesRequest,
+    input_ceiling: u64,
+    mode: PricingMode,
+) -> Result<MicroUsd> {
+    let output = u64::from(req.max_tokens);
+    let mut executor_input = input_ceiling;
+    let mut advisor_cost = 0u64;
+    for tool in &req.tools {
+        match tool {
+            Tool::Raw(_) => {
+                return Err(Error::InvalidRequest(
+                    "raw tool cannot be budgeted: it may carry per-use fees".to_owned(),
+                ));
+            }
+            Tool::Advisor(a) => {
+                let (Some(uses), Some(advisor_max)) = (a.max_uses, a.max_tokens) else {
+                    return Err(Error::InvalidRequest(
+                        "advisor without max_uses and max_tokens cannot be budgeted".to_owned(),
+                    ));
+                };
+                let (uses, advisor_max) = (u64::from(uses), u64::from(advisor_max));
+                let ctx = input_ceiling
+                    .saturating_add(output)
+                    .saturating_add(uses.saturating_mul(advisor_max));
+                executor_input = uses.saturating_add(1).saturating_mul(ctx);
+                let one = cost(&a.model, &worst_usage(ctx, advisor_max), mode)?;
+                advisor_cost = advisor_cost.saturating_add(uses.saturating_mul(one.0));
+            }
+            _ => {}
+        }
+    }
+    let executor = cost(&req.model, &worst_usage(executor_input, output), mode)?;
+    Ok(MicroUsd(executor.0.saturating_add(advisor_cost)))
+}
+
+/// Synthetic usage: `input` tokens all as 1-hour cache writes plus `output` tokens.
+fn worst_usage(input: u64, output: u64) -> Usage {
+    Usage {
+        input_tokens: 0,
+        output_tokens: output,
+        cache_creation_input_tokens: input,
+        cache_read_input_tokens: 0,
+        cache_creation: Some(CacheCreation {
+            ephemeral_5m_input_tokens: 0,
+            ephemeral_1h_input_tokens: input,
+        }),
+        service_tier: None,
+        server_tool_use: None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::response::CacheCreation;
 
     fn usage(input: u64, output: u64, cache_write: u64, cache_read: u64) -> Usage {
         Usage {
@@ -320,5 +394,126 @@ mod tests {
         assert_eq!(s.output_tokens, 20);
         assert_eq!(s.cache_write_tokens, 30);
         assert_eq!(s.cache_read_tokens, 40);
+    }
+
+    fn req(model: Model, max_tokens: u32) -> MessagesRequest {
+        MessagesRequest::builder(model, max_tokens)
+            .message(crate::Message {
+                role: crate::Role::User,
+                content: vec![crate::ContentBlock::text("hi")],
+            })
+            .build()
+            .expect("valid request")
+    }
+
+    fn with_advisor(
+        mut r: MessagesRequest,
+        max_uses: Option<u32>,
+        max_tokens: Option<u32>,
+    ) -> MessagesRequest {
+        r.tools.push(Tool::Advisor(crate::AdvisorTool {
+            model: Model::Opus55,
+            max_uses,
+            max_tokens,
+            caching: None,
+        }));
+        r
+    }
+
+    #[test]
+    fn input_ceiling_margin_and_saturation() {
+        assert_eq!(input_ceiling(0), 1_024);
+        assert_eq!(input_ceiling(100), 100 + 10 + 1_024);
+        assert_eq!(input_ceiling(10_000), 10_000 + 1_000 + 1_024);
+        assert_eq!(input_ceiling(u64::MAX), u64::MAX);
+        assert_eq!(input_ceiling(u64::MAX - 5), u64::MAX);
+    }
+
+    #[test]
+    fn worst_case_bounds_every_usage_split() {
+        for model in [Model::Sonnet55, Model::Haiku55] {
+            for (n, m) in [
+                (1_000u64, 500u32),
+                (99_000, 2_000),
+                (100_001, 1_000),
+                (250_000, 64_000),
+            ] {
+                let r = req(model.clone(), m);
+                let bound = worst_case(&r, n, PricingMode::Standard).unwrap();
+                let m = u64::from(m);
+                let q = n / 4;
+                let splits = [
+                    usage(n, m, 0, 0),
+                    usage(0, m, 0, n),
+                    usage(0, m, n, 0),
+                    with_ttl(usage(0, m, n, 0), 0, n),
+                    with_ttl(usage(0, m, n, 0), n, 0),
+                    with_ttl(usage(0, m, n, 0), n / 2, n - n / 2),
+                    with_ttl(usage(q, m, q * 2, n - q * 3), q, q),
+                    usage(0, 0, 0, 0),
+                ];
+                for u in &splits {
+                    let real = cost(&model, u, PricingMode::Standard).unwrap();
+                    assert!(bound >= real, "{model:?} n={n}: {bound:?} < {real:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn worst_case_batch_is_half_of_standard() {
+        for model in [Model::Sonnet55, Model::Haiku55, Model::Opus55] {
+            let r = req(model, 1_234);
+            let s = worst_case(&r, 5_001, PricingMode::Standard).unwrap().0;
+            let b = worst_case(&r, 5_001, PricingMode::Batch).unwrap().0;
+            assert!(b * 2 >= s - 1 && b <= s, "batch {b} standard {s}");
+        }
+    }
+
+    #[test]
+    fn worst_case_unknown_price_errors() {
+        let r = req(Model::Other("claude-future-9".into()), 10);
+        let err = worst_case(&r, 100, PricingMode::Standard).unwrap_err();
+        assert!(matches!(err, Error::UnknownPrice(_)));
+        let mut r = with_advisor(req(Model::Sonnet55, 10), Some(1), Some(10));
+        if let Some(Tool::Advisor(a)) = r.tools.first_mut() {
+            a.model = Model::Other("claude-future-9".into());
+        }
+        let err = worst_case(&r, 100, PricingMode::Standard).unwrap_err();
+        assert!(matches!(err, Error::UnknownPrice(_)));
+    }
+
+    #[test]
+    fn worst_case_advisor_requires_limits() {
+        for (u, a) in [(None, None), (Some(2), None), (None, Some(100))] {
+            let r = with_advisor(req(Model::Sonnet55, 10), u, a);
+            let err = worst_case(&r, 100, PricingMode::Standard).unwrap_err();
+            assert!(matches!(err, Error::InvalidRequest(ref m)
+                if m == "advisor without max_uses and max_tokens cannot be budgeted"));
+        }
+    }
+
+    #[test]
+    fn worst_case_advisor_adds_bounded_iterations() {
+        let base = req(Model::Sonnet55, 1_000);
+        let plain = worst_case(&base, 10_000, PricingMode::Standard).unwrap();
+        let r = with_advisor(base, Some(2), Some(500));
+        let got = worst_case(&r, 10_000, PricingMode::Standard).unwrap();
+        assert!(got > plain);
+        // ctx = 10_000 + 1_000 + 2 * 500 = 12_000. Executor: 3 * ctx = 36_000 1h-write tokens
+        // at 4 uUSD = 144_000, plus 1_000 output at 10 = 10_000. Each advisor call (Opus):
+        // 12_000 at 8 + 500 output at 20 = 106_000; two calls = 212_000.
+        let hand = 144_000 + 10_000 + 212_000;
+        assert!(got >= MicroUsd(hand), "{got:?} < {hand}");
+    }
+
+    #[test]
+    fn worst_case_raw_tool_refused() {
+        let mut r = req(Model::Sonnet55, 10);
+        r.tools.push(Tool::Raw(
+            serde_json::json!({"type": "web_search_20250305"}),
+        ));
+        let err = worst_case(&r, 100, PricingMode::Standard).unwrap_err();
+        assert!(matches!(err, Error::InvalidRequest(_)));
     }
 }
