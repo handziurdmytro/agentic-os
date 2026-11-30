@@ -102,6 +102,16 @@ impl HttpClient {
         })
     }
 
+    /// Returns `text` with every occurrence of the exact key value replaced by `<api-key>`.
+    /// Contract: never returns, logs or formats the key itself; only a whole-value match is
+    /// replaced, so a text holding just part of the key is returned unchanged.
+    pub fn redact_key(&self, text: &str) -> String {
+        match self.key.to_str() {
+            Ok(key) if !key.is_empty() => text.replace(key, "<api-key>"),
+            _ => text.to_owned(),
+        }
+    }
+
     pub async fn post_json<B: Serialize, T: DeserializeOwned>(
         &self,
         path: &str,
@@ -267,6 +277,18 @@ mod tests {
         let client = HttpClient::new(ClientConfig::default(), key).unwrap();
         let s = format!("{client:?} {:?}", ClientConfig::default());
         assert!(!s.contains("SECRET"), "{s}");
+    }
+
+    #[test]
+    fn redact_key_replaces_exact_value() {
+        let key = ApiKey::from_lookup(|_| Some("plainkey-123ABC".into())).unwrap();
+        let client = HttpClient::new(ClientConfig::default(), key).unwrap();
+        let text = r#"{"a":"plainkey-123ABC","b":"x plainkey-123ABC y"}"#;
+        let out = client.redact_key(text);
+        assert!(!out.contains("plainkey-123ABC"), "{out}");
+        assert_eq!(out.matches("<api-key>").count(), 2, "{out}");
+        let partial = r#"{"a":"plainkey-123"}"#;
+        assert_eq!(client.redact_key(partial), partial);
     }
 
     #[test]

@@ -13,7 +13,7 @@
 //! Cost: four calls on `claude-haiku-5-5` at effort low with `max_tokens` at most 256 (plain text,
 //! streamed text, streamed tool use, count_tokens); approximately < $0.01 in total.
 //!
-//! Output: raw response bodies only, never headers, passed through [`redact`]. Files go to `--out`
+//! Output: raw response bodies only, never headers, passed through `MessagesClient::redact_key` (the exact key value, any format) and then [`redact`] (token shapes). Files go to `--out`
 //! (default `target/fixture-recordings/`); a `--out` path inside `tests/fixtures/` is refused. A
 //! human reviews every file and copies the ones that are wanted into `crates/aos-llm/tests/fixtures/`
 //! by hand; nothing here writes into the repository's fixtures.
@@ -75,7 +75,7 @@ async fn run(args: &[String]) -> Result<(), BoxError> {
 
     let plain = request("Reply with the single word: pong", 64, Vec::new())?;
     let resp = client.create_raw(&plain).await?;
-    write_json(&out, "plain_text.json", &resp)?;
+    write_json(&client, &out, "plain_text.json", &resp)?;
 
     let streamed = request("Reply with the single word: pong", 64, Vec::new())?;
     record_stream(&client, &streamed, &out.join("stream_text.sse")).await?;
@@ -89,7 +89,7 @@ async fn run(args: &[String]) -> Result<(), BoxError> {
     record_stream(&client, &tool_req, &out.join("stream_tool_use.sse")).await?;
 
     let counted = client.count_tokens_raw(&plain).await?;
-    write_json(&out, "count_tokens.json", &counted)?;
+    write_json(&client, &out, "count_tokens.json", &counted)?;
     Ok(())
 }
 
@@ -106,7 +106,7 @@ async fn record_stream(
         raw.extend_from_slice(&chunk?);
     }
     let text = String::from_utf8(raw)?;
-    write_text(path, &text)
+    write_text(client, path, &text)
 }
 
 fn request(
@@ -159,12 +159,21 @@ fn out_dir(args: &[String]) -> Result<PathBuf, BoxError> {
     Ok(dir)
 }
 
-fn write_json(dir: &Path, name: &str, value: &Value) -> Result<(), BoxError> {
-    write_text(&dir.join(name), &serde_json::to_string_pretty(value)?)
+fn write_json(
+    client: &MessagesClient,
+    dir: &Path,
+    name: &str,
+    value: &Value,
+) -> Result<(), BoxError> {
+    write_text(
+        client,
+        &dir.join(name),
+        &serde_json::to_string_pretty(value)?,
+    )
 }
 
-fn write_text(path: &Path, body: &str) -> Result<(), BoxError> {
-    std::fs::write(path, redact(body))?;
+fn write_text(client: &MessagesClient, path: &Path, body: &str) -> Result<(), BoxError> {
+    std::fs::write(path, redact(&client.redact_key(body)))?;
     println!("wrote {}", path.display());
     Ok(())
 }
@@ -218,6 +227,22 @@ fn is_token_char(c: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::redact;
+    use aos_llm::messages::MessagesClient;
+    use aos_llm::transport::HttpClient;
+    use aos_llm::{ApiKey, ClientConfig};
+
+    #[test]
+    fn redact_removes_unprefixed_key() {
+        let key = ApiKey::from_lookup(|_| Some("plainkey-123ABC".into())).unwrap();
+        let config = ClientConfig {
+            base_url: "http://127.0.0.1:1".into(),
+            ..Default::default()
+        };
+        let client = MessagesClient::new(HttpClient::new(config, key).unwrap());
+        let out = redact(&client.redact_key(r#"{"k":"plainkey-123ABC"}"#));
+        assert!(!out.contains("plainkey-123ABC"), "{out}");
+        assert!(out.contains("<api-key>"), "{out}");
+    }
 
     #[test]
     fn redact_removes_api_key() {

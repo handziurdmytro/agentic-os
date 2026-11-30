@@ -39,6 +39,12 @@ impl MessagesClient {
         Self { http }
     }
 
+    /// Replaces every occurrence of the exact API key value in `text` by `<api-key>`; never
+    /// returns or logs the key. See [`HttpClient::redact_key`].
+    pub fn redact_key(&self, text: &str) -> String {
+        self.http.redact_key(text)
+    }
+
     /// `POST /v1/messages` with `stream` forced off.
     pub async fn create(&self, req: &MessagesRequest) -> Result<MessageResponse> {
         req.validate()?;

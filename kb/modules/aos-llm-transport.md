@@ -5,10 +5,10 @@ title: aos-llm HTTP transport
 summary: HttpClient and ApiKey in aos-llm: the only holder of ANTHROPIC_API_KEY, URL-free transport errors, retry loop on RetryPolicy; no retry once a stream has its status or a body read fails.
 tags: [module, llm, transport, security, retry]
 related: [aos-llm, adr-0003-own-anthropic-client, adr-0008-own-sse-parser, invariants, serde-error-text-quotes-values, api-sampling-and-prefill-removed, wiremock-dropped-server-keeps-port, wiremock-header-matcher-splits-commas, raw-socket-truncation-server]
-sources: [crates/aos-llm/src/transport.rs::ApiKey, crates/aos-llm/src/transport.rs::ApiKey::from_lookup, crates/aos-llm/src/transport.rs::ClientConfig, crates/aos-llm/src/transport.rs::HttpClient, crates/aos-llm/src/transport.rs::HttpClient::send, crates/aos-llm/src/transport.rs::transport_err, crates/aos-llm/src/transport.rs::beta_header, crates/aos-llm/src/transport.rs::tests::api_key_debug_is_redacted, crates/aos-llm/src/transport.rs::tests::api_key_only_from_anthropic_api_key, crates/aos-llm/src/transport.rs::tests::client_debug_has_no_key, crates/aos-llm/src/transport.rs::tests::client_config_serde_round_trip, crates/aos-llm/src/error.rs::Error::is_retryable, crates/aos-llm/tests/transport.rs::error_display_never_contains_key, crates/aos-llm/tests/transport.rs::retries_429_then_succeeds, crates/aos-llm/tests/transport.rs::does_not_retry_400, crates/aos-llm/tests/transport.rs::body_read_failure_has_no_url, crates/aos-llm/tests/transport.rs::stream_retries_status_error_before_body, crates/aos-llm/tests/transport.rs::stream_not_retried_after_body_started, crates/aos-llm/tests/transport.rs::get_stream_sends_betas, crates/aos-llm/tests/transport.rs::error_body_read_failure_not_retried, crates/aos-llm/src/retry.rs::RetryPolicy::next_delay, tasks/T-0011.json, tasks/reports/T-0011.md, tasks/T-0020.json, tasks/reports/T-0020.md]
+sources: [crates/aos-llm/src/transport.rs::ApiKey, crates/aos-llm/src/transport.rs::ApiKey::from_lookup, crates/aos-llm/src/transport.rs::ClientConfig, crates/aos-llm/src/transport.rs::HttpClient, crates/aos-llm/src/transport.rs::HttpClient::send, crates/aos-llm/src/transport.rs::transport_err, crates/aos-llm/src/transport.rs::beta_header, crates/aos-llm/src/transport.rs::tests::api_key_debug_is_redacted, crates/aos-llm/src/transport.rs::tests::api_key_only_from_anthropic_api_key, crates/aos-llm/src/transport.rs::tests::client_debug_has_no_key, crates/aos-llm/src/transport.rs::tests::client_config_serde_round_trip, crates/aos-llm/src/transport.rs::HttpClient::redact_key, crates/aos-llm/src/transport.rs::tests::redact_key_replaces_exact_value, tasks/T-0028.json, tasks/reports/T-0028.md, crates/aos-llm/src/error.rs::Error::is_retryable, crates/aos-llm/tests/transport.rs::error_display_never_contains_key, crates/aos-llm/tests/transport.rs::retries_429_then_succeeds, crates/aos-llm/tests/transport.rs::does_not_retry_400, crates/aos-llm/tests/transport.rs::body_read_failure_has_no_url, crates/aos-llm/tests/transport.rs::stream_retries_status_error_before_body, crates/aos-llm/tests/transport.rs::stream_not_retried_after_body_started, crates/aos-llm/tests/transport.rs::get_stream_sends_betas, crates/aos-llm/tests/transport.rs::error_body_read_failure_not_retried, crates/aos-llm/src/retry.rs::RetryPolicy::next_delay, tasks/T-0011.json, tasks/reports/T-0011.md, tasks/T-0020.json, tasks/reports/T-0020.md]
 status: active
 confidence: verified
-last_verified: 2026-11-30@1469b14
+last_verified: 2026-11-30@944674b
 ---
 # aos-llm HTTP transport
 
@@ -27,6 +27,11 @@ after the commit.
   header. Requests go only to `ClientConfig.base_url`.
 - `HttpClient` Debug and `ClientConfig` Debug contain no key. Tests: `client_debug_has_no_key`,
   `error_display_never_contains_key` (Display and Debug of `Error` from 401, 400 and transport failure).
+- Exact-value redaction (T-0028): `HttpClient::redact_key(text)` replaces every whole occurrence of the
+  key with `<api-key>` and returns the key to no caller. A partial prefix is left unchanged. It is the
+  only public way to act on the key value; the recorder uses it through `MessagesClient::redact_key`.
+  Test: `transport::tests::redact_key_replaces_exact_value`. Non-visible-ASCII keys cannot reach it:
+  `HttpClient::new` rejects them via `HeaderValue::from_str` (inferred from the http crate contract).
 
 ## Request and retry contract
 - Every request sends `anthropic-version: ANTHROPIC_VERSION` (`2026-10-21`). POST also sends

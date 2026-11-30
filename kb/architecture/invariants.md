@@ -18,7 +18,7 @@ candidate for automation.
 | # | Invariant | Check |
 |---|---|---|
 | I1 | Each provider key is read only from its own env var (`ANTHROPIC_API_KEY` in aos-llm, others in their adapter, ADR-0009) and never appears in code, logs, tests, kb/, commits or sandboxes. | review; tests `transport::tests::api_key_debug_is_redacted`, `client_debug_has_no_key`, `error_display_never_contains_key` (T-0011) |
-| I2 | Tests never call the real API: wiremock + recorded fixtures. Live calls only in `examples/` behind an explicit flag. | review; `examples/record_fixtures.rs::main` two-switch gate (pattern gated-live-recording, T-0015); test `record_fixtures::tests::redact_removes_api_key` |
+| I2 | Tests never call the real API: wiremock + recorded fixtures. Live calls only in `examples/` behind an explicit flag. | review; `examples/record_fixtures.rs::main` two-switch gate (pattern gated-live-recording, T-0015); test `record_fixtures::tests::redact_removes_api_key`; exact-value redaction `transport::tests::redact_key_replaces_exact_value` (T-0028) |
 | I3 | Unknown API fields and enum variants deserialize (`#[serde(other)]` or raw `Value`); `deny_unknown_fields` is forbidden on wire types. | unit tests per wire type; events: `crates/aos-core/src/event.rs::tests::unknown_event_kind_deserializes` |
 | I4 | No `unwrap`/`expect`/`panic!` outside tests and binaries; typed `thiserror` errors. | `clippy::{unwrap_used, expect_used, panic}` = deny in root `Cargo.toml` |
 | I5 | Public cross-crate types are `Serialize + Deserialize` and carry an invariant doc comment (error enums exempt). | aos-reviewer (missing_docs is off: fields and variants are documented only when the name is not enough) |

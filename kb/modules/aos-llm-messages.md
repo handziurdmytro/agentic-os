@@ -5,10 +5,10 @@ title: aos-llm Messages client
 summary: MessagesClient in aos-llm: create, stream, stream_to_message, count_tokens and three validating raw methods. Each call validates before I/O, forces stream on or off, sends the request's betas.
 tags: [module, llm, messages, api]
 related: [aos-llm, aos-llm-request, aos-llm-stream, aos-llm-transport, api-forced-tool-choice-rejected, api-advisor-pairing, adr-0003-own-anthropic-client, gated-live-recording, invariants]
-sources: [crates/aos-llm/src/messages.rs::MessagesClient, crates/aos-llm/src/messages.rs::MessagesClient::count_tokens, crates/aos-llm/src/messages.rs::MessagesClient::create_raw, crates/aos-llm/src/messages.rs::MessagesClient::stream_raw, crates/aos-llm/src/messages.rs::MessagesClient::count_tokens_raw, crates/aos-llm/src/messages.rs::with_stream, crates/aos-llm/tests/messages.rs, crates/aos-llm/tests/fixtures/count_tokens/response.json, tasks/T-0012.json, tasks/reports/T-0012.md, tasks/T-0019.json, tasks/reports/T-0019.md]
+sources: [crates/aos-llm/src/messages.rs::MessagesClient, crates/aos-llm/src/messages.rs::MessagesClient::count_tokens, crates/aos-llm/src/messages.rs::MessagesClient::create_raw, crates/aos-llm/src/messages.rs::MessagesClient::stream_raw, crates/aos-llm/src/messages.rs::MessagesClient::count_tokens_raw, crates/aos-llm/src/messages.rs::with_stream, crates/aos-llm/src/messages.rs::MessagesClient::redact_key, tasks/T-0028.json, crates/aos-llm/tests/messages.rs, crates/aos-llm/tests/fixtures/count_tokens/response.json, tasks/T-0012.json, tasks/reports/T-0012.md, tasks/T-0019.json, tasks/reports/T-0019.md]
 status: active
 confidence: verified
-last_verified: 2026-11-30@b53eae6
+last_verified: 2026-11-30@944674b
 ---
 # aos-llm Messages client
 
@@ -28,6 +28,8 @@ the validate-bypass was closed by T-0019 (sonnet/medium, PASS, 2026-11-30).
   `create_raw_returns_body_verbatim`); `stream_raw` returns the undecoded SSE bytes with `"stream": true`
   (test `stream_raw_returns_sse_bytes_with_stream_on`); `count_tokens_raw` returns the count_tokens
   response as a `Value` and omits max_tokens, stream and metadata (test `count_tokens_raw_omits_max_tokens`).
+- `redact_key(text)` (T-0028) delegates to `HttpClient::redact_key`: the exact key value becomes `<api-key>`
+  and the key is never returned. It does not send anything. Test: `transport::tests::redact_key_replaces_exact_value`.
   Typed and raw siblings share the body builders (`count_tokens_body`, `count_tokens_json`), so they cannot drift.
 - Betas come from the request: every method passes `req.required_betas()` to the transport, so the
   advisor header cannot be forgotten. Test: `advisor_request_sends_beta_header`. Rules: gotcha `api-advisor-pairing`.
