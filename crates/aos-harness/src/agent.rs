@@ -27,6 +27,8 @@ When the task is done, end with a short summary of what you changed.";
 /// Longest wait for a provider rate limit before the single retry, in milliseconds.
 const MAX_RATE_WAIT_MS: u64 = 60_000;
 
+const INTERRUPTED: &str = "interrupted before completion; it may or may not have taken effect. Check the state before retrying.";
+
 const DENIED: &str = "denied: irreversible tool calls need the user's approval";
 
 /// Parameters of a new session. Invariant: `max_turns` and `max_output_tokens` are > 0 (checked
@@ -266,6 +268,87 @@ impl AgentLoop {
             .await
     }
 
+    /// Resumes a session from its log. Model, effort, output ceiling and task come from the log.
+    /// A call with `ToolStarted` and no `ToolFinished` is never re-run: it gets an error result.
+    /// `turns` and `spend` of the outcome cover all invocations.
+    pub async fn resume(
+        &self,
+        session: &SessionId,
+        max_turns: u32,
+        observer: &(dyn Fn(&Event) + Send + Sync),
+    ) -> Result<RunOutcome> {
+        if max_turns == 0 {
+            return Err(Error::InvalidSpec("max_turns must be > 0"));
+        }
+        let events = self.log.read(session, 0).await?;
+        if events.is_empty() {
+            return Err(Error::SessionNotFound(session.clone()));
+        }
+        let state = crate::state::project(&events)?;
+        if state.last_end == Some(RunEndReason::Completed) {
+            return Err(Error::AlreadyCompleted(session.clone()));
+        }
+        if self.tools.names() != state.config.tools {
+            return Err(Error::ConfigMismatch("tool set"));
+        }
+        // Results already logged for the latest assistant message (the projection keeps
+        // finished calls in `pending` until the whole group is done).
+        let mut done: std::collections::HashMap<String, (String, bool)> =
+            std::collections::HashMap::new();
+        if !state.pending.is_empty() {
+            let last_resp = events
+                .iter()
+                .rposition(|e| matches!(e.kind, EventKind::ModelResponded { .. }))
+                .unwrap_or(0);
+            for e in &events[last_resp..] {
+                if let EventKind::ToolFinished {
+                    call_id,
+                    content,
+                    is_error,
+                } = &e.kind
+                {
+                    done.insert(call_id.clone(), (content.clone(), *is_error));
+                }
+            }
+        }
+        let mut em = Emitter::new(self.log.as_ref(), session.clone(), state.next_seq, observer);
+        em.emit(EventKind::RunStarted {
+            max_turns,
+            resumed: true,
+        })
+        .await?;
+        let mut messages = state.messages;
+        if !state.pending.is_empty() {
+            let mut results = Vec::with_capacity(state.pending.len());
+            for call in state.pending {
+                let (content, is_error) = if let Some(r) = done.remove(&call.call_id) {
+                    r
+                } else if call.started {
+                    let content = INTERRUPTED.to_owned();
+                    em.emit(EventKind::ToolFinished {
+                        call_id: call.call_id.clone(),
+                        content: content.clone(),
+                        is_error: true,
+                    })
+                    .await?;
+                    (content, true)
+                } else {
+                    self.dispatch(&mut em, &call.call_id, &call.name, call.input)
+                        .await?
+                };
+                results.push((call.call_id, content, is_error));
+            }
+            messages.push(tool_results_message(&results));
+        }
+        let progress = Progress {
+            messages,
+            turns: state.turns,
+            spend: state.spend,
+        };
+        self.run_loop(&mut em, &state.config, progress, max_turns)
+            .await
+    }
+
     /// The loop shared by `start` and resume. Invariant: makes at most `max_turns` model calls and
     /// appends exactly one `RunEnded` unless it returns `Err`.
     pub(crate) async fn run_loop(
@@ -392,6 +475,17 @@ impl AgentLoop {
             input: input.clone(),
         })
         .await?;
+        self.execute_started(em, id, name, input).await
+    }
+
+    /// Approval, execution and `ToolFinished` for a call whose `ToolStarted` is already logged.
+    async fn execute_started(
+        &self,
+        em: &mut Emitter<'_>,
+        id: &str,
+        name: &str,
+        input: serde_json::Value,
+    ) -> Result<(String, bool)> {
         let (content, is_error) = match self.tools.get(name) {
             None => (format!("unknown tool: {name}"), true),
             Some(tool) => {

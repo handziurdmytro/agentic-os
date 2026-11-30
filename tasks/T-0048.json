@@ -1,7 +1,7 @@
 {
   "id": "T-0048",
   "title": "aos-harness: resume a session from the log, never re-running started tools",
-  "status": "todo",
+  "status": "done",
   "milestone": "M2",
   "kind": "harness",
   "goal": "In crates/aos-harness/src/agent.rs add `pub async fn resume(&self, session: &SessionId, max_turns: u32, observer: &(dyn Fn(&Event) + Send + Sync)) -> Result<RunOutcome>`. Read all events and run `state::project`. An empty log is SessionNotFound. `last_end == Some(Completed)` is AlreadyCompleted. If this AgentLoop's `ToolSet::names()` differ from the logged `config.tools`, return ConfigMismatch(\"tool set\") (I8). Model, effort, max_output_tokens and task always come from the log, never from the caller. Append RunStarted{max_turns, resumed:true}. Settle pending calls of the last assistant message in order. A call with `started` and no result gets ToolFinished is_error \"interrupted before completion; it may or may not have taken effect. Check the state before retrying.\" and is never executed. A call that never started goes through the normal dispatch path from T-0046 (ToolStarted, approval for Irreversible, execute, ToolFinished). Then push the tool results message and enter the shared loop from T-0046. The outcome's turns and spend include earlier invocations (from the projection). Extract shared code from `start` instead of duplicating it. Tests in new crates/aos-harness/tests/resume.rs (same fakes as tests/agent.rs, redefined locally; file-level clippy allow): `resume_after_turn_limit_completes` (start with max_turns 1 and a tool call gives TurnLimit; a new AgentLoop with a fresh FakeProvider scripted [EndTurn] resumes to Completed, and seqs stay contiguous), `resumed_request_equals_live_next_request` (the first request after resume equals `build_request` from a projection of the live log; assert messages, tools, system and cache equality), `resume_never_reexecutes_started_call` (hand-built log with ToolStarted and no ToolFinished for Danger; approver allows all; Danger runs 0 times; an interrupted is_error result is logged), `resume_runs_unstarted_calls`, `resume_refuses_completed_session`, `resume_refuses_changed_tool_set`.",
@@ -49,5 +49,16 @@
     "cargo test -p aos-harness",
     "cargo clippy -p aos-harness --all-targets -- -D warnings"
   ],
-  "attempts": []
+  "attempts": [
+    {
+      "n": 1,
+      "tier": "sonnet",
+      "effort": "medium",
+      "advisor": true,
+      "result": "pass",
+      "reason": "all verify green; resume never re-runs started tools",
+      "date": "2026-11-30",
+      "report": "tasks/reports/T-0048.md"
+    }
+  ]
 }
