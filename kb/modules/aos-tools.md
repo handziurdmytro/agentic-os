@@ -5,10 +5,10 @@ title: aos-tools
 summary: Model-callable tools with Risk (ReadOnly|Reversible|Irreversible): fs read/edit with staleness check, bash in sandbox, search, git; MCP via rmcp. Seam: Tool.
 tags: [module, tools]
 related: [aos-sandbox, aos-harness, path-canonicalize-dangling-symlink]
-sources: [crates/aos-tools/src/lib.rs, crates/aos-tools/src/path.rs, crates/aos-tools/src/tracker.rs, crates/aos-tools/src/toolset.rs, crates/aos-tools/src/schema.rs, crates/aos-tools/Cargo.toml, T-0040]
+sources: [crates/aos-tools/src/lib.rs, crates/aos-tools/src/path.rs, crates/aos-tools/src/tracker.rs, crates/aos-tools/src/toolset.rs, crates/aos-tools/src/schema.rs, crates/aos-tools/src/fs.rs, crates/aos-tools/tests/fs.rs, crates/aos-tools/Cargo.toml, T-0040, T-0043]
 status: active
 confidence: verified
-last_verified: 2026-11-30@b682371
+last_verified: 2026-11-30@98dcd44
 ---
 # aos-tools
 
@@ -39,8 +39,21 @@ Seam: `Tool` (spec, execute) — `crates/aos-tools/src/lib.rs`.
 - Edits fail if the file changed since it was read. `ReadTracker` keeps sha256 digests per path in
   memory for one run; `check` returns `NotRead` or `Changed`. After a resume the tracker is empty, so
   the model must re-read before editing (fail-safe). test: crates/aos-tools/src/tracker.rs::tests
-  (unread_is_not_read, changed_is_stale, rerecord_after_write_is_fresh). The file tools that call it
-  land in T-0043.
+  (unread_is_not_read, changed_is_stale, rerecord_after_write_is_fresh). `write_file` and `edit_file`
+  call `check` before writing; a NotRead or Changed result is is_error ("read_file it first" /
+  "file changed since it was read; read it again"). test: crates/aos-tools/tests/fs.rs
+  (edit_without_read_is_error, edit_after_external_change_is_stale, write_existing_requires_fresh_read).
+- `read_file` caps: files over 10 MiB and files with NUL in the first 8 KiB are is_error; lines over
+  2000 chars are cut with a marker; a footer names the next offset. Caps bound what enters the log
+  and the prompt, not a token budget. test: tests/fs.rs::read_numbers_lines_and_pages.
+- `edit_file` requires a fresh read, a non-empty old_string different from new_string, and exactly one
+  match unless replace_all. Non-UTF-8 files are refused by edit. test: tests/fs.rs
+  (edit_requires_unique_match, replace_all_replaces_every_match, read_then_edit_succeeds).
+- Writes never follow a symlink at the final component. `fs::atomic_write` refuses it before and after
+  creating a temp file `.<name>.aos-tmp-<pid>-<n>` (create_new, same directory) and renames over the
+  target; the original permissions are kept and the temp file is removed on error. test:
+  tests/fs.rs::write_refuses_symlink_final_component. Parent directories swapped for symlinks after
+  resolve are still followed (see path.rs TOCTOU limit).
 - Tool schemas are hand-written and checked by `schema::check_strict_schema` against the subset
   aos-llm accepts with `strict: true`: closed objects (`additionalProperties: false`) and keywords
   type, properties, required, description, additionalProperties, items, enum only. test:
@@ -49,7 +62,8 @@ Seam: `Tool` (spec, execute) — `crates/aos-tools/src/lib.rs`.
 
 ## Status
 M0: trait + types. T-0040 (M2): ToolContext root, path confinement, ReadTracker, ToolSet, strict
-schema check. `fs.rs`, `search.rs`, `bash.rs` are stubs until T-0043, T-0044, T-0045.
+schema check. T-0043 (M2): ReadFile (ReadOnly), WriteFile and EditFile (Reversible) in `fs.rs`, 11
+tests in tests/fs.rs. `search.rs` and `bash.rs` are stubs until T-0044 and T-0045.
 M6: MCP client (rmcp, stateless spec 2026-07-28).
 
 ## Decisions (cheap to reverse)
@@ -58,3 +72,6 @@ M6: MCP client (rmcp, stateless spec 2026-07-28).
 - 2026-11-30 (T-0040): `path::resolve` returns the lexically normalised path, not the canonical one;
   confinement is checked by walking components with `symlink_metadata`. Any other stat error than
   NotFound is `OutsideRoot` (fail-safe).
+- 2026-11-30 (T-0043): file writes go through a temp file plus rename, not an in-place write, so a
+  symlink at the target is replaced rather than followed. Blocking fs I/O runs in `spawn_blocking`; a
+  JoinError is `Error::Io`, not is_error.

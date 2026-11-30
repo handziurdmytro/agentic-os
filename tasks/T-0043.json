@@ -1,7 +1,7 @@
 {
   "id": "T-0043",
   "title": "aos-tools fs: read_file, write_file, edit_file with staleness check",
-  "status": "todo",
+  "status": "done",
   "milestone": "M2",
   "kind": "tools",
   "goal": "Fill crates/aos-tools/src/fs.rs (no lib.rs change). `ReadFile`, `WriteFile`, `EditFile`, each built with `new(tracker: Arc<ReadTracker>)`, implement `Tool`. Every path goes through `path::resolve(&ctx.root, ..)`; a rejected path is an is_error output, not Err. Input JSON that fails to parse is an is_error output. Schemas are hand-written with `serde_json::json!` and pass `schema::check_strict_schema`. (1) `read_file` {path: string, offset?: integer (1-based first line), limit?: integer (default 2000)}, Risk::ReadOnly. It refuses non-files, files over 10 MiB, and binary files (NUL in the first 8 KiB) with is_error. Output lines are formatted as `{n:>6}\\t{line}`; a line over 2000 chars is truncated with a marker; when lines remain, a footer `[N more lines; continue with offset M]` is added. It records the sha256 of the whole file in the tracker. (2) `write_file` {path, content}, Risk::Reversible. An existing file must pass `tracker.check` (NotRead gives is_error \"read_file it first\"; Changed gives is_error \"file changed since it was read; read it again\"). A new file gets its parent directories created inside root. After writing it records the new content. (3) `edit_file` {path, old_string, new_string, replace_all?: boolean (default false)}, Risk::Reversible. It requires a fresh read and a non-empty `old_string` different from `new_string`. 0 occurrences is is_error \"old_string not found\". More than 1 occurrence without replace_all is is_error \"found N matches; add context or set replace_all\". It writes, records the digest, and returns `edited <path>: N replacement(s)`. Blocking I/O runs in `tokio::task::spawn_blocking` or uses tokio::fs. Tests in new crates/aos-tools/tests/fs.rs (tokio, tempfile, file-level clippy allow): `read_numbers_lines_and_pages`, `read_then_edit_succeeds`, `edit_without_read_is_error`, `edit_after_external_change_is_stale`, `edit_requires_unique_match`, `replace_all_replaces_every_match`, `write_new_file_creates_parents`, `write_existing_requires_fresh_read`, `paths_outside_root_are_errors` (`../x`, an absolute path outside root, a symlink pointing out), `schemas_are_strict`.",
@@ -46,5 +46,16 @@
     "cargo test -p aos-tools --test fs",
     "cargo clippy -p aos-tools --all-targets -- -D warnings"
   ],
-  "attempts": []
+  "attempts": [
+    {
+      "n": 1,
+      "tier": "sonnet",
+      "effort": "medium",
+      "advisor": false,
+      "result": "pass",
+      "reason": "all verify green; fs tools, final-component symlink refused",
+      "date": "2026-11-30",
+      "report": "tasks/reports/T-0043.md"
+    }
+  ]
 }
