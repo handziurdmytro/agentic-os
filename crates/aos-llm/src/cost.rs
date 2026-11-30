@@ -193,13 +193,27 @@ pub fn input_ceiling(counted: u64) -> u64 {
 /// arithmetic saturates. Everything is priced through [`cost`], so the rate table, the Haiku
 /// prompt tier and the single rounding are shared.
 ///
+/// Invariant: `req` carries at most one advisor tool. Two advisors would each overwrite the
+/// executor input, so only the last one would count; such a request is refused before pricing.
+///
 /// Errors: `UnknownPrice` for an unpriced executor or advisor model; `InvalidRequest` for an
-/// advisor without `max_uses` and `max_tokens`, and for any raw tool (it may carry per-use fees).
+/// advisor without `max_uses` and `max_tokens`, for more than one advisor, and for any raw tool
+/// (it may carry per-use fees).
 pub fn worst_case(
     req: &MessagesRequest,
     input_ceiling: u64,
     mode: PricingMode,
 ) -> Result<MicroUsd> {
+    let advisors = req
+        .tools
+        .iter()
+        .filter(|t| matches!(t, Tool::Advisor(_)))
+        .count();
+    if advisors > 1 {
+        return Err(Error::InvalidRequest(
+            "more than one advisor tool cannot be budgeted".to_owned(),
+        ));
+    }
     let output = u64::from(req.max_tokens);
     let mut executor_input = input_ceiling;
     let mut advisor_cost = 0u64;
@@ -515,5 +529,20 @@ mod tests {
         ));
         let err = worst_case(&r, 100, PricingMode::Standard).unwrap_err();
         assert!(matches!(err, Error::InvalidRequest(_)));
+    }
+
+    #[test]
+    fn worst_case_refuses_two_advisors() {
+        let r = with_advisor(
+            with_advisor(req(Model::Sonnet55, 10), Some(2), Some(100)),
+            Some(3),
+            Some(200),
+        );
+        assert_eq!(r.tools.len(), 2);
+        for mode in [PricingMode::Standard, PricingMode::Batch] {
+            let err = worst_case(&r, 100, mode).unwrap_err();
+            assert!(matches!(err, Error::InvalidRequest(ref m)
+                if m == "more than one advisor tool cannot be budgeted"));
+        }
     }
 }

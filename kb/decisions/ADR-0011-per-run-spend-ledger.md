@@ -5,10 +5,10 @@ title: Per-run spend ledger with hard cap and request rate limit in aos-model
 summary: A shared SpendLedger in aos-model caps each run at $5 by default (no unlimited value) and limits requests per minute; every billed send reserves a worst case before I/O and settles on usage.
 tags: [decision, budget, aos-model, aos-llm, money]
 related: [adr-0009-provider-neutral-model-seam, adr-0003-own-anthropic-client, adr-0008-own-sse-parser, aos-model, aos-llm, aos-llm-messages, aos-llm-provider, aos-llm-batch, aos-llm-transport, invariants, api-advisor-pairing]
-sources: [tasks/T-0029.json, tasks/T-0030.json, tasks/T-0031.json, tasks/T-0032.json, tasks/T-0033.json, tasks/T-0034.json, crates/aos-model/src/lib.rs, crates/aos-model/src/spend.rs, crates/aos-llm/src/cost.rs, crates/aos-llm/src/transport.rs, CLAUDE.md]
+sources: [tasks/T-0029.json, tasks/T-0030.json, tasks/T-0031.json, tasks/T-0032.json, tasks/T-0033.json, tasks/T-0034.json, crates/aos-model/src/lib.rs, crates/aos-model/src/spend.rs, crates/aos-llm/src/cost.rs, crates/aos-llm/src/transport.rs, crates/aos-llm/src/cost.rs::tests::worst_case_refuses_two_advisors, tasks/T-0035.json, CLAUDE.md]
 status: draft
 confidence: inferred
-last_verified: 2026-11-30@6f665cc
+last_verified: 2026-11-30@08ca831
 decision: proposed
 ---
 # ADR-0011: Per-run spend ledger with hard cap and request rate limit in aos-model
@@ -47,7 +47,8 @@ caps all providers with one object. Today no adapter enforces any limit: T-0029 
 7. Batches reserve the sum of worst cases at batch price and are not settled; the full sum stays
    charged until batch results are reconciled (follow-up).
 8. Advisor tools must carry `max_uses` and `max_tokens` (crate defaults 3 and 2048); requests
-   without them are refused as unbudgetable. Advisor sub-call cost is not priced yet: an advisor
+   without them are refused as unbudgetable, and so is a request with more than one advisor tool
+   (T-0035). Advisor sub-call cost is not priced yet: an advisor
    request settles at its full reservation, and pricing advisor iterations is a follow-up.
 9. The Anthropic Console workspace spend limit remains the external backstop and is set by the owner.
 
@@ -62,6 +63,8 @@ caps all providers with one object. Today no adapter enforces any limit: T-0029 
 - New invariant to hold (tests named in the cards): a ledger never admits a reservation that would
   push `charged` above `cap`; the 1h-write and `max_tokens` bound is never below the real bill
   for the request shapes accepted (see `cost::worst_case` in crates/aos-llm/src/cost.rs).
+  `worst_case` refuses a request with more than one advisor tool as unbudgetable (test
+  `cost::tests::worst_case_refuses_two_advisors`, T-0035), so no accepted shape is undercounted.
 
 ## Alternatives considered
 - No guard, rely on the Console limit alone: the backstop acts after spend and per workspace, not per run.

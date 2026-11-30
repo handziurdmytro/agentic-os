@@ -1,27 +1,29 @@
 ---
 id: worst-case-multi-advisor-underbound
 type: gotcha
-title: worst_case can undercount a request with two advisor tools
-summary: worst_case keeps the executor input of the last advisor tool and sums advisor costs; validate() accepts two advisors, so the reservation can be below the real bill. Refuse or take the max.
+title: worst_case undercounted a request with two advisor tools
+summary: Resolved by T-0035: worst_case refuses more than one advisor tool with InvalidRequest before pricing. Kept for history; do not reintroduce a last-advisor-wins sum.
 tags: [gotcha, budget, advisor, aos-llm]
 related: [aos-llm, api-advisor-pairing, aos-model, adr-0011-per-run-spend-ledger]
-sources: [crates/aos-llm/src/cost.rs::worst_case, crates/aos-llm/src/types/request.rs::MessagesRequest, crates/aos-llm/src/advisor.rs::validate_pair, tasks/T-0031.json, tasks/reports/T-0031.md]
-status: active
+sources: [crates/aos-llm/src/cost.rs::worst_case, crates/aos-llm/src/types/request.rs::MessagesRequest, crates/aos-llm/src/advisor.rs::validate_pair, crates/aos-llm/src/cost.rs::tests::worst_case_refuses_two_advisors, tasks/T-0031.json, tasks/reports/T-0031.md, tasks/T-0035.json, tasks/reports/T-0035.md]
+status: deprecated
 confidence: verified
-last_verified: 2026-11-30@6f665cc
+last_verified: 2026-11-30@08ca831
 ---
-**Symptom:** a request with two `Tool::Advisor` entries passes `MessagesRequest::validate` and
-`cost::worst_case` returns a bound that may be below the real bill. The spend ledger (T-0029) then
-admits a call it should refuse. Not reproduced by a run; the arithmetic follows from the code.
+**Symptom (before T-0035):** a request with two `Tool::Advisor` entries passed `MessagesRequest::validate`
+and `cost::worst_case` returned a bound that could be below the real bill. The spend ledger (T-0029)
+would then admit a call it must refuse. Found by reading the code during review of T-0031; not
+reproduced by a live run.
 
-**Cause:** in `worst_case`, each advisor tool overwrites `executor_input` with `(U + 1) * ctx` for
-its own `U` and `A`, so only the last advisor sets the executor input. Advisor costs are summed,
-each at its own context. `validate()` checks each advisor pair but does not limit the advisor count.
-No test covers two advisors.
+**Cause:** in `worst_case`, each advisor tool overwrote `executor_input` with `(U + 1) * ctx` for its
+own `U` and `A`, so only the last advisor set the executor input, while advisor costs were summed.
+`validate()` checks each advisor pair but does not limit the advisor count.
 
-**Fix:** open. Either refuse more than one advisor tool in `worst_case` with `InvalidRequest`, or set
-`executor_input` to the maximum over advisors. Either change needs a test with two advisors. The
-choice is for the owner; the conservative option is the refusal.
+**Resolution (T-0035, verified):** `cost.rs::worst_case` counts `Tool::Advisor` entries before any
+pricing and returns `Error::InvalidRequest("more than one advisor tool cannot be budgeted")` when there
+is more than one. Refusal was chosen over taking the maximum over advisors. No AOS path builds two
+advisors (`to_wire` adds at most one). `validate()` still accepts two advisors; only the budget refuses
+them. Test: `cost::tests::worst_case_refuses_two_advisors` (Standard and Batch modes).
 
-**Detect earlier:** a test in `cost::tests` that builds a request with two advisor tools and asserts
-`worst_case >= cost()` of the executor at the largest `(U + 1) * ctx`.
+**Detect earlier:** the test above is the guard. If a card ever needs two advisors, it must choose
+between taking the maximum over advisors and a new `validate()` rule, and add a test for that choice.

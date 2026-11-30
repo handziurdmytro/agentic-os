@@ -1,7 +1,7 @@
 {
   "id": "T-0035",
   "title": "worst_case refuses a request with more than one advisor tool",
-  "status": "todo",
+  "status": "done",
   "milestone": "M1",
   "kind": "budget",
   "goal": "In `cost::worst_case` (crates/aos-llm/src/cost.rs), count the `Tool::Advisor` entries in `req.tools` before any pricing. If there are more than one, return `Error::InvalidRequest(\"more than one advisor tool cannot be budgeted\")`. A request with zero or one advisor is priced exactly as today. Update the doc comment of `worst_case` to state the at-most-one-advisor rule. Add unit test cost::tests::worst_case_refuses_two_advisors: build a valid Sonnet 5.5 request, push two `Tool::Advisor` values onto `req.tools` directly (both Opus 5.5 with `max_uses` and `max_tokens` set, different limits), and assert `worst_case` returns `Error::InvalidRequest` for both `PricingMode::Standard` and `PricingMode::Batch`. Pushing directly avoids depending on whether `validate()` accepts two advisors. The existing single-advisor tests must pass unchanged.",
@@ -38,5 +38,16 @@
     "cargo test -p aos-llm --lib cost::",
     "cargo clippy -p aos-llm --all-targets -- -D warnings"
   ],
-  "attempts": []
+  "attempts": [
+    {
+      "n": 1,
+      "tier": "haiku",
+      "effort": "high",
+      "advisor": false,
+      "result": "pass",
+      "reason": "worst_case refuses >1 advisor; 18 cost tests",
+      "date": "2026-11-30",
+      "report": "tasks/reports/T-0035.md"
+    }
+  ]
 }
