@@ -4,22 +4,23 @@ type: module
 title: aos-llm Message Batches client
 summary: BatchClient in aos-llm: create validates every request before sending, results are read from base_url never results_url, JSONL is parsed incrementally and keyed by custom_id.
 tags: [module, llm, batch, cost]
-related: [aos-llm, aos-llm-transport, aos-llm-request, aos-llm-wire, aos-llm-stream, aos-llm-messages, invariants, forward-compatible-serde, serde-error-text-quotes-values, wiremock-header-matcher-splits-commas, adr-0003-own-anthropic-client]
-sources: [crates/aos-llm/src/batch.rs, crates/aos-llm/src/batch.rs::BatchClient, crates/aos-llm/src/batch.rs::validate_requests, crates/aos-llm/src/batch.rs::check_batch_id, crates/aos-llm/src/batch.rs::jsonl_results, crates/aos-llm/src/batch.rs::BatchResult, crates/aos-llm/src/batch.rs::ProcessingStatus, crates/aos-llm/tests/batch.rs, crates/aos-llm/tests/fixtures/batch, crates/aos-llm/src/cost.rs::cost, tasks/T-0013.json, tasks/reports/T-0013.md, tasks/T-0022.json, tasks/reports/T-0022.md]
+related: [aos-llm, aos-llm-transport, aos-llm-request, aos-llm-wire, aos-llm-stream, aos-llm-messages, aos-model, invariants, forward-compatible-serde, serde-error-text-quotes-values, wiremock-header-matcher-splits-commas, billed-call-sends-count-tokens-first, adr-0003-own-anthropic-client, adr-0011-per-run-spend-ledger]
+sources: [crates/aos-llm/src/batch.rs, crates/aos-llm/src/batch.rs::BatchClient, crates/aos-llm/src/batch.rs::validate_requests, crates/aos-llm/src/batch.rs::check_batch_id, crates/aos-llm/src/batch.rs::jsonl_results, crates/aos-llm/src/batch.rs::BatchResult, crates/aos-llm/src/batch.rs::ProcessingStatus, crates/aos-llm/tests/batch.rs, crates/aos-llm/tests/fixtures/batch, crates/aos-llm/src/cost.rs::cost, crates/aos-llm/src/cost.rs::worst_case, crates/aos-llm/src/cost.rs::input_ceiling, crates/aos-llm/src/messages.rs::count_input_tokens, crates/aos-model/src/spend.rs::SpendLedger, tasks/T-0013.json, tasks/reports/T-0013.md, tasks/T-0022.json, tasks/reports/T-0022.md, tasks/T-0033.json, tasks/reports/T-0033.md]
 status: active
 confidence: verified
-last_verified: 2026-11-30@47eb8a1
+last_verified: 2026-11-30@299c8a8
 ---
 # aos-llm Message Batches client
 
 Responsibility: submit many Messages requests at half price for work nobody waits on, and read the
 results back keyed by `custom_id`, because the API returns them in any order. Batch pricing is in
 `cost.rs::cost` with `PricingMode::Batch` (see [aos-llm](aos-llm.md)). No seam: `BatchClient` is a
-concrete type over `HttpClient`.
+concrete type over `HttpClient` and a shared `Arc<SpendLedger>` (see [aos-model](aos-model.md)).
 
 Status: T-0013 (2026-11-30) wrote the client. T-0022 (2026-11-30) made `BatchClient.http` private and
 added the tests listed below; its changes are in the working tree until committed, so re-check
-`last_verified` after the commit. Cancel and list endpoints are not implemented.
+`last_verified` after the commit. T-0033 (2026-11-30) added the spend guard in `create`; the batch
+reservation is never settled (see open items). Cancel and list endpoints are not implemented.
 
 ## Depends on / used by
 - [aos-llm-transport](aos-llm-transport.md): JSON POST and GET, and the stream GET used by `results`.
@@ -51,6 +52,17 @@ added the tests listed below; its changes are in the working tree until committe
   header is compared as a list of raw values, because the `header(name, value)` matcher splits on commas
   (gotcha `wiremock-header-matcher-splits-commas`). Only one beta exists today, so the deduplication
   is what the test covers.
+- Spend guard (T-0033, ADR-0011, invariant I10). `BatchClient::new(http, ledger)` has no ledger-free
+  constructor. `create` order: validate all; pre-check that the sum of output-only `worst_case(.., 0,
+  Batch)` fits `ledger.remaining()`, else `Error::Spend(BudgetExceeded)` with no I/O (an advisor item
+  without `max_uses` and `max_tokens` fails here as `InvalidRequest`, before any count); count each item
+  with `count_input_tokens` (sequential, free, not rate-counted); sum `worst_case(.., input_ceiling(count),
+  Batch)` with saturating addition; one `reserve` for the whole batch (one rate-limit slot); then POST.
+  The reservation is dropped unsettled, so the full sum stays charged. `retrieve`, `results` and
+  `results_by_custom_id` are not billed and do not touch the ledger. Tests:
+  `crates/aos-llm/tests/batch.rs::batch_reserves_sum_of_worst_cases` (`charged()` equals the sum computed
+  with the fixture count), `over_cap_batch_sends_nothing` (0 requests of any kind),
+  `over_cap_batch_after_count_sends_no_batch` (only count_tokens requests, no POST to the batches path).
 - JSONL parsing: lines split across chunks, CRLF, a final line without a newline, and blank lines are
   handled. Tests: `batch::tests::jsonl_line_split_across_chunks`,
   `batch::tests::jsonl_crlf_and_final_line_without_newline`.
@@ -70,7 +82,12 @@ added the tests listed below; its changes are in the working tree until committe
 - 2026-11-30: `created_at`, `ended_at`, `expires_at` are `Option<String>` (no date parsing yet).
 
 ## Open items
-- Not guarded by the spend ledger yet: batch submissions are not reserved until T-0033 (ADR-0011, invariant I10). Reuse `messages::count_input_tokens` there.
+- Settlement (follow-up of T-0033): `create` reserves the full worst case and never settles it, so a
+  batch stays charged at its worst case for the run. Settling against `results_by_custom_id` usage
+  would release the difference (ADR-0011, Revisit when). Conservative, not a bug.
+- Cost of the guard: one count_tokens call per item, sequential. Large batches are slow (inferred, not
+  measured); batching the counts is open. The count calls are not rate-counted, so they can meet the
+  API's own rate limits (inferred, not observed).
 - Rustdoc warning (T-0022 reviewer note, not blocking): the `BatchClient` doc comment links to the
   private fn `validate_requests`, so `cargo doc` warns "public documentation links to private item".
   The gate does not run rustdoc (gotcha `rustdoc-private-links-ungated`). Fix: write the link as plain

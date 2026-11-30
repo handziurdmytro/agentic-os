@@ -1,12 +1,17 @@
 //! The Message Batches API.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
+use aos_core::MicroUsd;
+use aos_model::{SpendError, SpendLedger};
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt, stream};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::cost::{self, PricingMode};
+use crate::messages::count_input_tokens;
 use crate::transport::HttpClient;
 use crate::types::request::MessagesRequest;
 use crate::types::response::MessageResponse;
@@ -130,7 +135,8 @@ impl<'de> Deserialize<'de> for BatchResult {
 
 /// Client for `/v1/messages/batches`. Invariant: every request goes to the base URL of the
 /// transport, and every batch id is checked before it is put in a URL path. The transport is
-/// private so no caller can skip [`validate_requests`].
+/// private so no caller can skip [`validate_requests`], and there is no constructor without a
+/// spend ledger: `create` reserves the sum of the worst cases at batch price before it POSTs.
 ///
 /// ```compile_fail,E0616
 /// fn f(c: &aos_llm::batch::BatchClient) {
@@ -140,17 +146,42 @@ impl<'de> Deserialize<'de> for BatchResult {
 #[derive(Debug)]
 pub struct BatchClient {
     http: HttpClient,
+    ledger: Arc<SpendLedger>,
 }
 
 impl BatchClient {
-    pub fn new(http: HttpClient) -> Self {
-        Self { http }
+    pub fn new(http: HttpClient, ledger: Arc<SpendLedger>) -> Self {
+        Self { http, ledger }
     }
 
     /// Validates every request locally, then creates the batch. Nothing is sent when any
-    /// request is invalid.
+    /// request is invalid. Spend guard: when the sum of the output-only worst cases (batch
+    /// price) exceeds the ledger's headroom, fails with no I/O; otherwise counts the input of
+    /// each request (free, sequential), reserves the sum of the worst cases once, then POSTs.
+    /// The reservation is never settled (results are not reconciled yet), so it stays charged in
+    /// full.
     pub async fn create(&self, requests: &[BatchRequest]) -> Result<MessageBatch> {
         let betas = validate_requests(requests)?;
+        let mut output_only = 0u64;
+        for r in requests {
+            let w = cost::worst_case(&r.params, 0, PricingMode::Batch)?;
+            output_only = output_only.saturating_add(w.0);
+        }
+        if output_only > self.ledger.remaining().0 {
+            return Err(SpendError::BudgetExceeded {
+                cap: self.ledger.limit().cap,
+                spent: self.ledger.charged(),
+                requested: MicroUsd(output_only),
+            }
+            .into());
+        }
+        let mut total = 0u64;
+        for r in requests {
+            let counted = count_input_tokens(&self.http, &r.params).await?;
+            let w = cost::worst_case(&r.params, cost::input_ceiling(counted), PricingMode::Batch)?;
+            total = total.saturating_add(w.0);
+        }
+        let _reservation = self.ledger.reserve(MicroUsd(total))?;
         let betas: Vec<&str> = betas.iter().map(String::as_str).collect();
         self.http
             .post_json(BATCHES_PATH, &json!({ "requests": requests }), &betas)

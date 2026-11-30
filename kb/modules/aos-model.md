@@ -8,7 +8,7 @@ related: [adr-0009-provider-neutral-model-seam, adr-0011-per-run-spend-ledger, a
 sources: [crates/aos-model/src/lib.rs, crates/aos-model/src/provider.rs::ModelProvider, crates/aos-model/src/chat.rs::ChatRequest, crates/aos-model/src/capabilities.rs::ModelCapabilities, crates/aos-model/src/fake.rs::FakeProvider, crates/aos-model/tests/seam.rs, crates/aos-model/src/spend.rs::SpendLedger, crates/aos-model/src/spend.rs::SpendLimit, crates/aos-model/src/spend.rs::Reservation, crates/aos-model/src/spend.rs::tests, crates/aos-model/src/error.rs::Error, crates/aos-core/src/model.rs::ProviderId, tasks/T-0016.json, tasks/reports/T-0016.md, tasks/T-0029.json, tasks/reports/T-0029.md, crates/aos-model/src/fake.rs::tests, tasks/T-0026.json, tasks/reports/T-0026.md]
 status: active
 confidence: verified
-last_verified: 2026-11-30@7005f9a
+last_verified: 2026-11-30@299c8a8
 ---
 # aos-model
 
@@ -39,7 +39,7 @@ Responsibility: one shared per-run cap and request rate limit that every adapter
 - Rate limit: at most `max_requests_per_minute` admitted reservations in any sliding 60 s window; a rejected call records no timestamp. Counts logical calls, not HTTP retries. test: spend::tests::rate_limit_trips_and_recovers
 - `SpendLimit` has no unlimited value (cap > 0, rpm > 0). USD is parsed with integer arithmetic only (ASCII digits, optional dot and 1 to 6 fractional digits); a rejected value is never echoed in the error. Defaults: `AOS_MAX_SPEND_USD` 5.00, `AOS_MAX_REQUESTS_PER_MINUTE` 30. tests: spend::tests::env_defaults_to_five_dollars_and_30_rpm, env_parses_decimal_usd, env_rejects_invalid_and_zero
 - Lock poisoning is recovered with `into_inner`; no unwrap or expect outside tests. `SpendError` Display shows micro-USD numbers only. test: spend::tests::spend_error_display_shows_amounts_only
-- Enforced by aos-llm `MessagesClient` and `AnthropicProvider` since T-0032 (every Messages path reserves before the POST). Not yet by `BatchClient` (T-0033) or stream settlement (T-0034).
+- Enforced by aos-llm `MessagesClient` and `AnthropicProvider` since T-0032 (every Messages path reserves before the POST), and by `BatchClient` since T-0033 (one reservation for the whole batch, never settled). Not yet: stream settlement (T-0034).
 
 ## Decisions (cheap to reverse)
 - 2026-11-29: `ModelRefError` lives in aos-core `model.rs`, not in aos-model `error.rs`, because T-0016 could not write error.rs.

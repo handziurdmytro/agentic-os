@@ -1,7 +1,7 @@
 {
   "id": "T-0033",
   "title": "Spend guard in BatchClient::create (sum of worst cases at batch price)",
-  "status": "todo",
+  "status": "done",
   "milestone": "M1",
   "kind": "budget",
   "goal": "`BatchClient::new(http: HttpClient, ledger: Arc<aos_model::SpendLedger>)`; no constructor without a ledger. `create` after `validate_requests`: pre-check that the sum of output-only parts (`cost::worst_case(params, 0, PricingMode::Batch)`) fits `ledger.remaining()`, else `Error::Spend(BudgetExceeded)` with no I/O. Then count input tokens for each request with `messages::count_input_tokens` (T-0032; sequential, free, exempt). Sum `cost::worst_case(params, cost::input_ceiling(count), PricingMode::Batch)` with saturating addition, call `ledger.reserve(sum)` once, then POST. The reservation is never settled in this card: it stays charged in full when dropped, because results arrive later and are not yet reconciled. `retrieve`, `results` and `results_by_custom_id` are not billed and stay unguarded. Update crates/aos-llm/tests/batch.rs for the new constructor (generous cap) and mount the count_tokens fixture where `create` is called. New tests: batch_reserves_sum_of_worst_cases (two requests; `ledger.charged()` equals the sum computed with `cost::worst_case(.., input_ceiling(fixture count), Batch)`), over_cap_batch_sends_nothing (cap below the output-only sum: 0 requests of any kind), over_cap_batch_after_count_sends_no_batch (cap between: only count_tokens requests, no POST /v1/messages/batches).",
@@ -47,5 +47,16 @@
     "cargo test -p aos-llm",
     "cargo clippy -p aos-llm --all-targets -- -D warnings"
   ],
-  "attempts": []
+  "attempts": [
+    {
+      "n": 1,
+      "tier": "sonnet",
+      "effort": "medium",
+      "advisor": true,
+      "result": "pass",
+      "reason": "BatchClient::create reserves full sum once; over-cap sends nothing",
+      "date": "2026-11-30",
+      "report": "tasks/reports/T-0033.md"
+    }
+  ]
 }

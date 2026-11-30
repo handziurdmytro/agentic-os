@@ -8,7 +8,7 @@ related: [aos-llm, aos-llm-request, aos-llm-stream, aos-llm-transport, api-force
 sources: [crates/aos-llm/src/messages.rs::MessagesClient, crates/aos-llm/src/messages.rs::MessagesClient::reserve, crates/aos-llm/src/messages.rs::count_input_tokens, crates/aos-llm/tests/messages.rs, tasks/T-0032.json, tasks/reports/T-0032.md, crates/aos-llm/src/messages.rs::MessagesClient::count_tokens, crates/aos-llm/src/messages.rs::MessagesClient::create_raw, crates/aos-llm/src/messages.rs::MessagesClient::stream_raw, crates/aos-llm/src/messages.rs::MessagesClient::count_tokens_raw, crates/aos-llm/src/messages.rs::with_stream, crates/aos-llm/src/messages.rs::MessagesClient::redact_key, tasks/T-0028.json, crates/aos-llm/tests/messages.rs, crates/aos-llm/tests/fixtures/count_tokens/response.json, tasks/T-0012.json, tasks/reports/T-0012.md, tasks/T-0019.json, tasks/reports/T-0019.md]
 status: active
 confidence: verified
-last_verified: 2026-11-30@64c9851
+last_verified: 2026-11-30@299c8a8
 ---
 # aos-llm Messages client
 
@@ -32,7 +32,7 @@ the validate-bypass was closed by T-0019 (sonnet/medium, PASS, 2026-11-30).
   keep the full reservation (streams settle in T-0034). Any error after the reservation keeps it.
   Tests: `create_settles_to_actual_cost`, `error_keeps_reservation`.
 - `count_tokens` and `count_tokens_raw` are unguarded and do not touch the ledger. `count_input_tokens`
-  is `pub(crate)` for T-0033 (batch) reuse.
+  is `pub(crate)` and reused by the batch client (T-0033).
 - Validate before I/O: every method, typed or raw, calls `MessagesRequest::validate()` first, so an
   invalid request never reaches the network. Tests: `invalid_request_never_sent`,
   `raw_methods_validate_before_io` (all three raw methods return `Error::InvalidRequest`, 0 requests received).
@@ -78,8 +78,8 @@ the validate-bypass was closed by T-0019 (sonnet/medium, PASS, 2026-11-30).
 
 ## Open items
 - Closed by T-0030: `HttpClient` request methods are `pub(crate)`, so only `MessagesClient` (and the
-  batch client, guarded from T-0033) can send.
-- Batch submissions are not guarded by the ledger until T-0033 (see [aos-llm-batch](aos-llm-batch.md)).
+  batch client, guarded since T-0033) can send.
+- Batch submissions are guarded by the same ledger since T-0033 (see [aos-llm-batch](aos-llm-batch.md)).
 
 ## Decisions (cheap to reverse)
 - 2026-11-30: `stream_to_message` loops over `stream()` with `stream::Accumulator` directly instead of a
