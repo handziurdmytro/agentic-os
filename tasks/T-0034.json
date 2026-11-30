@@ -1,0 +1,56 @@
+{
+  "id": "T-0034",
+  "title": "Settle streamed calls on reported usage; keep reservation on failure",
+  "status": "todo",
+  "milestone": "M1",
+  "kind": "budget",
+  "goal": "In crates/aos-llm/src/messages.rs, `stream` (and therefore `stream_to_message`) moves the T-0032 reservation into the returned stream's state. The wrapper tracks usage: the `usage` of `message_start`, then fields overwritten by each `message_delta` usage, with the same merge rule as the accumulator. Make `stream.rs::merge_usage`, or an equivalent helper, `pub(crate)` instead of duplicating it. When `message_stop` arrives after at least one `message_delta` with usage, settle with `cost(model, &usage, Standard)`, unless the request has an advisor tool (then keep the full reservation, as in T-0032). If the stream yields an error, ends without message_stop, or is dropped early, the reservation is dropped unsettled and stays charged in full. `stream_raw` keeps the full reservation (raw bytes are not parsed). New tests in crates/aos-llm/tests/messages.rs: stream_settles_on_message_stop (text.sse: `ledger.charged()` equals `cost()` of the usage in text.expected.json), stream_error_keeps_reservation (error_overloaded.sse: charged equals the worst case), stream_dropped_early_keeps_reservation (take one event, drop the stream: charged equals the worst case), stream_to_message_settles (same as the first, through `stream_to_message`).",
+  "why": "AnthropicProvider streams by default, so without this every call stays charged at its worst case and a run hits the $5 cap long before it has spent $5. Only message_delta carries the final output count. message_start reports output near zero, and settling on it after a mid-stream failure would under-charge a call the provider billed. So a partial stream settles on nothing and keeps the reservation (the conservative reading of the owner's rule 'settle with what usage reported, else keep the reservation'). Settlement happens inside the stream state, so a caller that drops the stream cannot release money it may already owe.",
+  "acceptance": [
+    "`cargo test -p aos-llm --test messages` passes and includes stream_settles_on_message_stop, stream_error_keeps_reservation, stream_dropped_early_keeps_reservation, stream_to_message_settles",
+    "Only one usage-merge implementation exists in the crate (reviewer check: `rg -n 'fn merge_usage' crates/aos-llm/src` prints one line)",
+    "`cargo test -p aos-llm` and `cargo clippy -p aos-llm --all-targets -- -D warnings` pass"
+  ],
+  "scope": {
+    "read": [
+      ".claude/rules/rust.md",
+      "crates/aos-model/src/spend.rs",
+      "crates/aos-llm/src/messages.rs",
+      "crates/aos-llm/src/stream.rs",
+      "crates/aos-llm/src/cost.rs",
+      "crates/aos-llm/tests/messages.rs",
+      "crates/aos-llm/tests/fixtures/sse/text.sse",
+      "crates/aos-llm/tests/fixtures/sse/text.expected.json",
+      "crates/aos-llm/tests/fixtures/sse/error_overloaded.sse"
+    ],
+    "write": [
+      "crates/aos-llm/src/messages.rs",
+      "crates/aos-llm/src/stream.rs",
+      "crates/aos-llm/tests/messages.rs"
+    ]
+  },
+  "deps": [
+    "T-0021",
+    "T-0032"
+  ],
+  "complexity": 4,
+  "risk": "high",
+  "tier": "sonnet",
+  "effort": "medium",
+  "advisor": true,
+  "context_budget_tokens": 45000,
+  "kb_refs": [
+    "aos-llm-messages",
+    "aos-llm-stream",
+    "adr-0008-own-sse-parser"
+  ],
+  "verify": [
+    "cargo fmt --all --check",
+    "test \"$(cargo test -q -p aos-llm --test messages -- --list 2>/dev/null | grep -cE '^(stream_settles_on_message_stop|stream_error_keeps_reservation|stream_dropped_early_keeps_reservation|stream_to_message_settles): test$')\" -eq 4",
+    "test \"$(rg -n 'fn merge_usage' crates/aos-llm/src | wc -l)\" -eq 1",
+    "cargo test -p aos-llm --test messages",
+    "cargo test -p aos-llm",
+    "cargo clippy -p aos-llm --all-targets -- -D warnings"
+  ],
+  "attempts": []
+}

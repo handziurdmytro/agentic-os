@@ -1,0 +1,51 @@
+{
+  "id": "T-0022",
+  "title": "Batch: private http, beta union, duplicate id and id path tests",
+  "status": "todo",
+  "milestone": "M1",
+  "kind": "test",
+  "goal": "In crates/aos-llm/src/batch.rs make `BatchClient.http` a private field (same reason as T-0019 for MessagesClient), and add a `compile_fail,E0616` doctest on `BatchClient` whose single function accesses `c.http`. Add unit test batch::tests::check_batch_id_rejects_path_characters: rejects \"\", \"../x\", \"a/b\", \"a?b\", \"a#b\", \"a%2Fb\", \"a b\", \"é\"; accepts \"msgbatch_01ABC-x\". Add wiremock tests in crates/aos-llm/tests/batch.rs: create_sends_union_of_required_betas (three requests: two Sonnet 5.5 requests each carrying `AdvisorTool::new(&Model::Sonnet55, Model::Opus55)` and one plain request; the POST has exactly one `anthropic-beta` header whose value is `advisor-tool-2026-03-01`, i.e. the union is non-empty and deduplicated; use `aos_llm::advisor::ADVISOR_BETA`); results_by_custom_id_rejects_duplicate (the results endpoint returns two JSONL lines with the same custom_id; `results_by_custom_id` returns `Error::Stream`); invalid_batch_id_sends_nothing (`retrieve(\"../x\")`, `results(\"a/b\")` and `results_by_custom_id(\"\")` all return `Error::InvalidRequest` and the server receives 0 requests). Write inline JSONL for the duplicate case; add no fixture file.",
+  "why": "Open items of kb aos-llm-batch (T-0013 review): the beta-union header was never asserted for a non-empty union, the duplicate branch of results_by_custom_id and the path check were untested at the HTTP level. The id is interpolated into a URL path, so a `/`, `?` or `#` could address another endpoint; check_batch_id is the guard. Only one beta exists today (`required_betas` yields only the advisor beta), so \"different betas\" means advisor and none, with deduplication across two advisor requests. A pub http field would let callers skip validate_requests, as in T-0019.",
+  "acceptance": [
+    "`rg -n 'pub http:' crates/aos-llm/src/batch.rs` prints nothing and `cargo test -p aos-llm --doc` passes with a compile_fail doctest in src/batch.rs",
+    "`cargo test -p aos-llm --lib batch::` passes and includes check_batch_id_rejects_path_characters",
+    "`cargo test -p aos-llm --test batch` passes and includes create_sends_union_of_required_betas, results_by_custom_id_rejects_duplicate, invalid_batch_id_sends_nothing",
+    "`cargo clippy -p aos-llm --all-targets -- -D warnings` passes"
+  ],
+  "scope": {
+    "read": [
+      "crates/aos-llm/src/batch.rs",
+      "crates/aos-llm/tests/batch.rs",
+      "crates/aos-llm/src/advisor.rs",
+      "crates/aos-llm/src/types/request.rs",
+      "crates/aos-llm/tests/fixtures/batch/results.jsonl"
+    ],
+    "write": [
+      "crates/aos-llm/src/batch.rs",
+      "crates/aos-llm/tests/batch.rs"
+    ]
+  },
+  "deps": [],
+  "complexity": 2,
+  "risk": "low",
+  "tier": "haiku",
+  "effort": "high",
+  "advisor": false,
+  "context_budget_tokens": 35000,
+  "kb_refs": [
+    "aos-llm-batch",
+    "api-advisor-pairing"
+  ],
+  "verify": [
+    "cargo fmt --all --check",
+    "! rg -n 'pub http:' crates/aos-llm/src/batch.rs",
+    "rg -q 'compile_fail' crates/aos-llm/src/batch.rs",
+    "cargo test -p aos-llm --doc",
+    "test \"$(cargo test -q -p aos-llm --lib -- --list 2>/dev/null | grep -cE '^batch::tests::check_batch_id_rejects_path_characters: test$')\" -eq 1",
+    "cargo test -p aos-llm --lib batch::",
+    "test \"$(cargo test -q -p aos-llm --test batch -- --list 2>/dev/null | grep -cE '^(create_sends_union_of_required_betas|results_by_custom_id_rejects_duplicate|invalid_batch_id_sends_nothing): test$')\" -eq 3",
+    "cargo test -p aos-llm --test batch",
+    "cargo clippy -p aos-llm --all-targets -- -D warnings"
+  ],
+  "attempts": []
+}

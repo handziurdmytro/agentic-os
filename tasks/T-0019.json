@@ -1,0 +1,64 @@
+{
+  "id": "T-0019",
+  "title": "Close the validate-before-I/O bypass; sanctioned raw path for the recorder",
+  "status": "todo",
+  "milestone": "M1",
+  "kind": "refactor",
+  "goal": "Make `MessagesClient.http` (src/messages.rs) and `AnthropicProvider.messages` (src/provider.rs) private fields; `AnthropicProvider.streaming` stays pub. Add three sanctioned raw-body methods to `MessagesClient`, each calling `req.validate()?` before any I/O and sending exactly the body and betas its typed sibling sends: `create_raw(&self, req: &MessagesRequest) -> Result<serde_json::Value>` (POST /v1/messages, stream forced off), `stream_raw(&self, req: &MessagesRequest) -> Result<impl Stream<Item = Result<Bytes>> + use<>>` (POST /v1/messages, stream forced on, raw SSE bytes undecoded), `count_tokens_raw(&self, req: &MessagesRequest) -> Result<serde_json::Value>` (POST /v1/messages/count_tokens, body without max_tokens/stream/metadata). Share the body building between typed and raw methods (e.g. move the count_tokens body into a private helper) so they cannot drift. Rewrite crates/aos-llm/examples/record_fixtures.rs to build its own `MessagesClient::new(HttpClient::new(ClientConfig::default(), ApiKey::from_env()?)?)` and use only the three raw methods; it no longer calls `post_json`/`post_stream` nor touches a field of another type. Keep the two-switch gate, `--out` refusal, output file names and `redact` exactly as they are. Add a `compile_fail,E0616` doctest on each type's doc comment proving the field is private: one on `AnthropicProvider` accessing `p.messages`, one on `MessagesClient` accessing `c.http` (each doctest body is a single function so the only compile error is the private-field access). Add wiremock tests in tests/messages.rs: raw_methods_validate_before_io (an invalid request, e.g. empty messages as the existing test does, makes all three raw methods return Error::InvalidRequest and the server receives 0 requests), create_raw_returns_body_verbatim (returns the fixture JSON as a Value, sent body has no `stream`), stream_raw_returns_sse_bytes_with_stream_on (concatenated bytes equal tests/fixtures/sse/text.sse; sent body has `\"stream\": true`), count_tokens_raw_omits_max_tokens (sent body has no max_tokens/stream/metadata; returns the count_tokens fixture as a Value). `HttpClient` and its pub methods are unchanged in this card.",
+  "why": "kb invariant: every Messages call validates before I/O and sends the betas it needs (aos-llm-messages, aos-llm-provider open items). Two pub fields let any caller reach `provider.messages.http.post_json` and skip validate(), the provider check and the capability check. The recorder used that hole, so it needs a sanctioned path that still validates; raw bytes are needed because fixtures must be the wire bytes, not a re-serialized typed value. HttpClient itself stays a pub raw transport for now: making it crate-private would need public constructors on MessagesClient/BatchClient and moving tests/transport.rs into the crate, which is an owner question, not this card. BatchClient.http is closed by T-0022 (it owns batch.rs). If a test needs provider internals, use the public API or wiremock; never re-open a field.",
+  "acceptance": [
+    "`rg -n 'pub (http|messages):' crates/aos-llm/src/messages.rs crates/aos-llm/src/provider.rs` prints nothing, and `cargo test -p aos-llm --doc` passes with one `compile_fail` doctest in each of src/messages.rs and src/provider.rs",
+    "`cargo test -p aos-llm --test messages` passes and includes raw_methods_validate_before_io, create_raw_returns_body_verbatim, stream_raw_returns_sse_bytes_with_stream_on, count_tokens_raw_omits_max_tokens",
+    "crates/aos-llm/examples/record_fixtures.rs uses no `post_json`, `post_stream` or `.http`, builds, prints `live recording disabled` without the switches, and its three redact tests pass",
+    "`cargo clippy -p aos-llm --all-targets -- -D warnings` and `cargo test -p aos-llm` pass"
+  ],
+  "scope": {
+    "read": [
+      ".claude/rules/rust.md",
+      "crates/aos-llm/src/lib.rs",
+      "crates/aos-llm/src/messages.rs",
+      "crates/aos-llm/src/provider.rs",
+      "crates/aos-llm/src/transport.rs",
+      "crates/aos-llm/examples/record_fixtures.rs",
+      "crates/aos-llm/tests/messages.rs",
+      "crates/aos-llm/tests/provider.rs",
+      "crates/aos-llm/tests/fixtures/messages/response_text.json",
+      "crates/aos-llm/tests/fixtures/count_tokens/response.json",
+      "crates/aos-llm/tests/fixtures/sse/text.sse"
+    ],
+    "write": [
+      "crates/aos-llm/src/messages.rs",
+      "crates/aos-llm/src/provider.rs",
+      "crates/aos-llm/examples/record_fixtures.rs",
+      "crates/aos-llm/tests/messages.rs"
+    ]
+  },
+  "deps": [],
+  "complexity": 3,
+  "risk": "medium",
+  "tier": "sonnet",
+  "effort": "medium",
+  "advisor": false,
+  "context_budget_tokens": 45000,
+  "kb_refs": [
+    "aos-llm-messages",
+    "aos-llm-provider",
+    "gated-live-recording",
+    "invariants"
+  ],
+  "verify": [
+    "cargo fmt --all --check",
+    "! rg -n 'pub (http|messages):' crates/aos-llm/src/messages.rs crates/aos-llm/src/provider.rs",
+    "rg -q 'compile_fail' crates/aos-llm/src/messages.rs && rg -q 'compile_fail' crates/aos-llm/src/provider.rs",
+    "cargo test -p aos-llm --doc",
+    "test \"$(cargo test -q -p aos-llm --test messages -- --list 2>/dev/null | grep -cE '^(raw_methods_validate_before_io|create_raw_returns_body_verbatim|stream_raw_returns_sse_bytes_with_stream_on|count_tokens_raw_omits_max_tokens): test$')\" -eq 4",
+    "cargo test -p aos-llm --test messages",
+    "! rg -n 'post_json|post_stream|\\.http\\b' crates/aos-llm/examples/record_fixtures.rs",
+    "cargo build -p aos-llm --examples",
+    "env -u ANTHROPIC_API_KEY -u AOS_LLM_LIVE cargo run -q -p aos-llm --example record_fixtures -- --live | grep -q 'live recording disabled'",
+    "cargo test -p aos-llm --example record_fixtures",
+    "cargo test -p aos-llm",
+    "cargo clippy -p aos-llm --all-targets -- -D warnings"
+  ],
+  "attempts": []
+}

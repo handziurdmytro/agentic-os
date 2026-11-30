@@ -1,0 +1,51 @@
+{
+  "id": "T-0033",
+  "title": "Spend guard in BatchClient::create (sum of worst cases at batch price)",
+  "status": "todo",
+  "milestone": "M1",
+  "kind": "budget",
+  "goal": "`BatchClient::new(http: HttpClient, ledger: Arc<aos_model::SpendLedger>)`; no constructor without a ledger. `create` after `validate_requests`: pre-check that the sum of output-only parts (`cost::worst_case(params, 0, PricingMode::Batch)`) fits `ledger.remaining()`, else `Error::Spend(BudgetExceeded)` with no I/O. Then count input tokens for each request with `messages::count_input_tokens` (T-0032; sequential, free, exempt). Sum `cost::worst_case(params, cost::input_ceiling(count), PricingMode::Batch)` with saturating addition, call `ledger.reserve(sum)` once, then POST. The reservation is never settled in this card: it stays charged in full when dropped, because results arrive later and are not yet reconciled. `retrieve`, `results` and `results_by_custom_id` are not billed and stay unguarded. Update crates/aos-llm/tests/batch.rs for the new constructor (generous cap) and mount the count_tokens fixture where `create` is called. New tests: batch_reserves_sum_of_worst_cases (two requests; `ledger.charged()` equals the sum computed with `cost::worst_case(.., input_ceiling(fixture count), Batch)`), over_cap_batch_sends_nothing (cap below the output-only sum: 0 requests of any kind), over_cap_batch_after_count_sends_no_batch (cap between: only count_tokens requests, no POST /v1/messages/batches).",
+  "why": "Owner decision 2026-11-30: every billed path is capped, and batches are where a bug could submit thousands of requests at once. Batch pricing is half price (PricingMode::Batch), and the reservation uses it so the cap is not overstated. Counting each item is N free calls, which is slow for very large batches; that is the price of exact token budgets (CLAUDE.md) and is flagged to the owner. Settling against batch results (reconciling `results_by_custom_id` usage) is a follow-up; until then the full worst case stays charged for the run, which is conservative.",
+  "acceptance": [
+    "`cargo test -p aos-llm --test batch` passes and includes batch_reserves_sum_of_worst_cases, over_cap_batch_sends_nothing, over_cap_batch_after_count_sends_no_batch, plus every earlier batch test",
+    "`rg -n 'pub fn new\\(' crates/aos-llm/src/batch.rs` shows a signature taking a ledger (reviewer check)",
+    "`cargo test -p aos-llm` and `cargo clippy -p aos-llm --all-targets -- -D warnings` pass"
+  ],
+  "scope": {
+    "read": [
+      ".claude/rules/rust.md",
+      "crates/aos-model/src/spend.rs",
+      "crates/aos-llm/src/batch.rs",
+      "crates/aos-llm/src/messages.rs",
+      "crates/aos-llm/src/cost.rs",
+      "crates/aos-llm/tests/batch.rs",
+      "crates/aos-llm/tests/fixtures/count_tokens/response.json"
+    ],
+    "write": [
+      "crates/aos-llm/src/batch.rs",
+      "crates/aos-llm/tests/batch.rs"
+    ]
+  },
+  "deps": [
+    "T-0022",
+    "T-0032"
+  ],
+  "complexity": 4,
+  "risk": "high",
+  "tier": "sonnet",
+  "effort": "medium",
+  "advisor": true,
+  "context_budget_tokens": 40000,
+  "kb_refs": [
+    "aos-llm-batch",
+    "invariants"
+  ],
+  "verify": [
+    "cargo fmt --all --check",
+    "test \"$(cargo test -q -p aos-llm --test batch -- --list 2>/dev/null | grep -cE '^(batch_reserves_sum_of_worst_cases|over_cap_batch_sends_nothing|over_cap_batch_after_count_sends_no_batch): test$')\" -eq 3",
+    "cargo test -p aos-llm --test batch",
+    "cargo test -p aos-llm",
+    "cargo clippy -p aos-llm --all-targets -- -D warnings"
+  ],
+  "attempts": []
+}

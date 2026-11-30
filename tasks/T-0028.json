@@ -1,0 +1,54 @@
+{
+  "id": "T-0028",
+  "title": "Recorder redacts the exact API key value, not only its shape",
+  "status": "todo",
+  "milestone": "M1",
+  "kind": "security",
+  "goal": "Implement Option A of gotcha fixture-redaction-by-shape without exposing the key. In crates/aos-llm/src/transport.rs add `pub fn redact_key(&self, text: &str) -> String` on `HttpClient`: returns `text` with every occurrence of the exact key value replaced by `<api-key>`; it never returns, logs or formats the key itself, and partial matches are left alone. Its doc comment states that contract. In crates/aos-llm/src/messages.rs add `pub fn redact_key(&self, text: &str) -> String` on `MessagesClient` delegating to its private `http`. In crates/aos-llm/examples/record_fixtures.rs pass the client to the write path and apply `client.redact_key` before the existing shape-based `redact` for every file written; update the crate doc comment's Output paragraph accordingly. Tests: transport::tests::redact_key_replaces_exact_value (a key WITHOUT the `sk-ant-` prefix, e.g. `plainkey-123ABC`, is replaced everywhere in a JSON-like text; a text holding only a prefix of the key is unchanged; output never contains the key); in the example's tests module, redact_removes_unprefixed_key (builds a MessagesClient from `ApiKey::from_lookup` with an unprefixed key and `ClientConfig { base_url: \"http://127.0.0.1:1\".into(), ..Default::default() }`, sends nothing, and checks the combined redaction removes the key). The two-switch gate and the existing three redact tests stay unchanged.",
+  "why": "Gotcha fixture-redaction-by-shape: redact() matched only `sk-ant-`, so a key in another format would reach target/fixture-recordings/ and, after a careless review, git (invariant I1). ApiKey deliberately has no accessor; doing the replacement inside HttpClient, which already holds the key as a sensitive header, keeps the key from ever leaving aos-llm's transport. A whole-value match gives a caller no way to learn the key by probing prefixes. This is the gotcha's 'owner decision'; the planner chose Option A as the conservative one (it only removes data). If the owner prefers Option B, mark this card blocked instead of running it. Depends on T-0019 (MessagesClient raw methods and the recorder rewrite) and T-0020 (transport.rs).",
+  "acceptance": [
+    "`cargo test -p aos-llm --lib transport::` passes and includes redact_key_replaces_exact_value",
+    "`cargo test -p aos-llm --example record_fixtures` passes with redact_removes_api_key, redact_replaces_ids, redact_is_stable_and_idempotent and redact_removes_unprefixed_key",
+    "Without the switches the example still prints `live recording disabled` and exits 0 with ANTHROPIC_API_KEY unset",
+    "`cargo clippy -p aos-llm --all-targets -- -D warnings` passes"
+  ],
+  "scope": {
+    "read": [
+      ".claude/rules/rust.md",
+      "crates/aos-llm/src/transport.rs",
+      "crates/aos-llm/src/messages.rs",
+      "crates/aos-llm/examples/record_fixtures.rs"
+    ],
+    "write": [
+      "crates/aos-llm/src/transport.rs",
+      "crates/aos-llm/src/messages.rs",
+      "crates/aos-llm/examples/record_fixtures.rs"
+    ]
+  },
+  "deps": [
+    "T-0019",
+    "T-0020"
+  ],
+  "complexity": 3,
+  "risk": "high",
+  "tier": "sonnet",
+  "effort": "medium",
+  "advisor": false,
+  "context_budget_tokens": 30000,
+  "kb_refs": [
+    "fixture-redaction-by-shape",
+    "gated-live-recording",
+    "aos-llm-transport",
+    "invariants"
+  ],
+  "verify": [
+    "cargo fmt --all --check",
+    "test \"$(cargo test -q -p aos-llm --lib -- --list 2>/dev/null | grep -cE '^transport::tests::redact_key_replaces_exact_value: test$')\" -eq 1",
+    "cargo test -p aos-llm --lib transport::",
+    "test \"$(cargo test -q -p aos-llm --example record_fixtures -- --list 2>/dev/null | grep -cE '^tests::(redact_removes_api_key|redact_replaces_ids|redact_is_stable_and_idempotent|redact_removes_unprefixed_key): test$')\" -eq 4",
+    "cargo test -p aos-llm --example record_fixtures",
+    "env -u ANTHROPIC_API_KEY -u AOS_LLM_LIVE cargo run -q -p aos-llm --example record_fixtures -- --live | grep -q 'live recording disabled'",
+    "cargo clippy -p aos-llm --all-targets -- -D warnings"
+  ],
+  "attempts": []
+}

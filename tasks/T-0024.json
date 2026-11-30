@@ -1,0 +1,42 @@
+{
+  "id": "T-0024",
+  "title": "ToolDefinition::new for hand-written JSON schemas",
+  "status": "todo",
+  "milestone": "M1",
+  "kind": "types",
+  "goal": "In crates/aos-llm/src/tools.rs add `pub fn new(name: impl Into<String>, input_schema: serde_json::Value) -> Self` on `ToolDefinition`: every optional field None, `extra` empty, the schema stored exactly as given (no closing with additionalProperties, unlike `for_type`). Its doc comment states that invariant and that strict tool use needs the existing `strict()` builder. Add a builder `pub fn description(mut self, description: impl Into<String>) -> Self` (sets `Some`). Make `for_type` build through `new` if that keeps it shorter, without changing its output. Unit tests in `tools::tests`: new_keeps_schema_verbatim (serializes to `{name, input_schema}` only, schema equal to the input, including a schema without additionalProperties) and new_with_description_and_strict (`new(..).description(..).strict()` serializes `description` and `strict: true`).",
+  "why": "kb aos-llm-wire open item: callers with hand-written JSON (the fixture recorder, future MCP tools whose schemas arrive as JSON) had to fill every struct field, so adding a field breaks them. A constructor isolates them. The schema must stay verbatim because MCP and other external schemas are not ours to rewrite; only `for_type` closes schemas built from Rust types. Do not change the recorder here (T-0019 owns it).",
+  "acceptance": [
+    "`cargo test -p aos-llm --lib tools::` passes and includes new_keeps_schema_verbatim and new_with_description_and_strict",
+    "`ToolDefinition::new` exists in crates/aos-llm/src/tools.rs with a doc comment stating the verbatim-schema invariant",
+    "`cargo clippy -p aos-llm --all-targets -- -D warnings` passes"
+  ],
+  "scope": {
+    "read": [
+      ".claude/rules/rust.md",
+      "crates/aos-llm/src/tools.rs",
+      "crates/aos-llm/src/schema.rs"
+    ],
+    "write": [
+      "crates/aos-llm/src/tools.rs"
+    ]
+  },
+  "deps": [],
+  "complexity": 1,
+  "risk": "low",
+  "tier": "haiku",
+  "effort": "high",
+  "advisor": false,
+  "context_budget_tokens": 20000,
+  "kb_refs": [
+    "aos-llm-wire"
+  ],
+  "verify": [
+    "cargo fmt --all --check",
+    "rg -q 'pub fn new\\(' crates/aos-llm/src/tools.rs",
+    "test \"$(cargo test -q -p aos-llm --lib -- --list 2>/dev/null | grep -cE '^tools::tests::(new_keeps_schema_verbatim|new_with_description_and_strict): test$')\" -eq 2",
+    "cargo test -p aos-llm --lib tools::",
+    "cargo clippy -p aos-llm --all-targets -- -D warnings"
+  ],
+  "attempts": []
+}

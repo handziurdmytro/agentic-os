@@ -1,0 +1,54 @@
+{
+  "id": "T-0025",
+  "title": "Ladder validity test: every aos-router rung maps to a valid aos-llm config",
+  "status": "todo",
+  "milestone": "M1",
+  "kind": "test",
+  "goal": "Add `aos-router = { workspace = true }` under `[dev-dependencies]` in crates/aos-llm/Cargo.toml (dev-only; aos-router does not depend on aos-llm, so no cycle). Run a plain `cargo check -p aos-llm --tests` first so Cargo.lock is updated, and commit the lock change. Create crates/aos-llm/tests/ladder.rs (file-level `#![allow(clippy::unwrap_used, clippy::expect_used)]`) iterating `aos_router::LADDER` with three tests: every_ladder_advisor_pair_is_valid (for each `Rung::Model(c)` with `c.advisor == Some(a)`, `AdvisorTool::new(&Model::from(c.tier), Model::from(a))` is Ok; assert at least one such rung exists so the test cannot pass vacuously); every_ladder_rung_effort_is_accepted (for each model rung, `GenerationConfig::new(&Model::from(c.tier), c.effort, ThinkingMode::Default)` is Ok); every_ladder_model_is_served (an `AnthropicProvider` built with `ApiKey::from_lookup(|_| Some(\"sk-test\".into()))` and a `ClientConfig` whose base_url is `http://127.0.0.1:1` returns `Some` from `ModelProvider::capabilities(Model::from(c.tier).as_str())` for every model rung and every advisor tier; nothing is sent). Production code is unchanged.",
+  "why": "ADR-0004's ladder lives in aos-router and the pairing/effort rules in aos-llm; until now the one advisor rung was checked by literal value in advisor::tests::ladder_advisor_rung_is_valid because aos-llm had no edge to aos-router (gotcha api-advisor-pairing). If someone edits LADDER, a rung the API rejects (bad advisor pair, unsupported effort, unserved model) would only fail at runtime with a billed 400. A dev-dependency keeps the production graph unchanged. New inter-crate edge: report it under KB notes so the librarian adds it to the aos-llm module card. Leave the old literal test in advisor.rs alone (other cards own that file); mention in the report that it is now redundant.",
+  "acceptance": [
+    "crates/aos-llm/Cargo.toml lists aos-router only under [dev-dependencies] and `cargo tree -p aos-llm -e normal` does not mention aos-router",
+    "`cargo test -p aos-llm --test ladder` passes and includes every_ladder_advisor_pair_is_valid, every_ladder_rung_effort_is_accepted, every_ladder_model_is_served",
+    "`cargo clippy -p aos-llm --all-targets --locked -- -D warnings` passes (Cargo.lock committed)"
+  ],
+  "scope": {
+    "read": [
+      "Cargo.toml",
+      "crates/aos-llm/Cargo.toml",
+      "crates/aos-router/src/lib.rs",
+      "crates/aos-core/src/model.rs",
+      "crates/aos-llm/src/advisor.rs",
+      "crates/aos-llm/src/model.rs",
+      "crates/aos-llm/src/config.rs",
+      "crates/aos-llm/src/provider.rs",
+      "crates/aos-model/src/provider.rs"
+    ],
+    "write": [
+      "crates/aos-llm/Cargo.toml",
+      "Cargo.lock",
+      "crates/aos-llm/tests/ladder.rs"
+    ]
+  },
+  "deps": [],
+  "complexity": 2,
+  "risk": "low",
+  "tier": "haiku",
+  "effort": "high",
+  "advisor": false,
+  "context_budget_tokens": 35000,
+  "kb_refs": [
+    "api-advisor-pairing",
+    "adr-0004-routing-ladder",
+    "cargo-locked-after-dep-edit",
+    "clippy-unwrap-in-integration-tests"
+  ],
+  "verify": [
+    "cargo fmt --all --check",
+    "test -f crates/aos-llm/tests/ladder.rs",
+    "! cargo tree -p aos-llm -e normal 2>/dev/null | grep -q 'aos-router'",
+    "test \"$(cargo test -q -p aos-llm --test ladder -- --list 2>/dev/null | grep -cE '^(every_ladder_advisor_pair_is_valid|every_ladder_rung_effort_is_accepted|every_ladder_model_is_served): test$')\" -eq 3",
+    "cargo test -p aos-llm --test ladder --locked",
+    "cargo clippy -p aos-llm --all-targets --locked -- -D warnings"
+  ],
+  "attempts": []
+}

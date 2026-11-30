@@ -1,0 +1,45 @@
+{
+  "id": "T-0021",
+  "title": "Stream tests: citations_delta and an unterminated final event",
+  "status": "todo",
+  "milestone": "M1",
+  "kind": "test",
+  "goal": "Tests only, no production change. (1) In the `#[cfg(test)] mod tests` of crates/aos-llm/src/stream.rs add citations_delta_appends_to_block: a text block start, a `citations_delta` whose `citation` is a JSON object, a second `citations_delta`, then message stop; the finished message's text block has a `citations` array holding both citation objects in order, unchanged; also check `Delta::from_value` of `{\"type\":\"citations_delta\"}` without `citation` becomes `Delta::Unknown` and is counted by `ignored_deltas()`. Use the existing helpers (`start`, `block`, `delta`, `stop`, `run`). (2) In crates/aos-llm/tests/stream_fixtures.rs add unterminated_final_event_is_incomplete: take the text.sse transcript with its trailing newline(s) trimmed so the last `message_stop` event has no terminating blank line; for all three chunkings of `run_all`, the result is `Err(Error::Stream(_))` (the parser's `finish()` drops the unterminated event, so the accumulator never sees message_stop). Assert that the untrimmed transcript still succeeds, so the test proves the trim is what fails it.",
+  "why": "Gaps recorded at the T-0010 review (kb aos-llm-stream): the citations arm of apply_delta had no test, and the end-of-input rule (an event without a final blank line is dropped, per the SSE spec) was covered only at SSE level. A truncated stream must surface as an incomplete-stream error rather than a silently shorter message; this pins that end to end. Do not change sse.rs or the accumulator; if a test exposes a bug, stop and report it.",
+  "acceptance": [
+    "`cargo test -p aos-llm --lib stream::` passes and includes citations_delta_appends_to_block",
+    "`cargo test -p aos-llm --test stream_fixtures` passes and includes unterminated_final_event_is_incomplete",
+    "`git diff --stat -- crates/aos-llm/src/stream.rs` shows changes only inside the tests module (reviewer check) and `cargo clippy -p aos-llm --all-targets -- -D warnings` passes"
+  ],
+  "scope": {
+    "read": [
+      "crates/aos-llm/src/stream.rs",
+      "crates/aos-llm/src/sse.rs",
+      "crates/aos-llm/tests/stream_fixtures.rs",
+      "crates/aos-llm/tests/fixtures/sse/text.sse"
+    ],
+    "write": [
+      "crates/aos-llm/src/stream.rs",
+      "crates/aos-llm/tests/stream_fixtures.rs"
+    ]
+  },
+  "deps": [],
+  "complexity": 1,
+  "risk": "low",
+  "tier": "haiku",
+  "effort": "high",
+  "advisor": false,
+  "context_budget_tokens": 30000,
+  "kb_refs": [
+    "aos-llm-stream"
+  ],
+  "verify": [
+    "cargo fmt --all --check",
+    "test \"$(cargo test -q -p aos-llm --lib -- --list 2>/dev/null | grep -cE '^stream::tests::citations_delta_appends_to_block: test$')\" -eq 1",
+    "cargo test -p aos-llm --lib stream::",
+    "test \"$(cargo test -q -p aos-llm --test stream_fixtures -- --list 2>/dev/null | grep -cE '^unterminated_final_event_is_incomplete: test$')\" -eq 1",
+    "cargo test -p aos-llm --test stream_fixtures",
+    "cargo clippy -p aos-llm --all-targets -- -D warnings"
+  ],
+  "attempts": []
+}

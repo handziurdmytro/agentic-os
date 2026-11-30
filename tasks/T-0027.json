@@ -1,0 +1,59 @@
+{
+  "id": "T-0027",
+  "title": "Verbatim round-trip of unknown cache_control ttl and type",
+  "status": "todo",
+  "milestone": "M1",
+  "kind": "types",
+  "goal": "In crates/aos-llm/src/types/cache.rs change `CacheTtl::Unknown` to `Unknown(String)` and `CacheKind::Unknown` to `Unknown(String)`, holding the received string. Replace their derived serde with hand-written impls over a string: `\"5m\"`/`\"1h\"` and `\"ephemeral\"` map to the known variants, any other string to `Unknown(s)`, and `Unknown(s)` serializes as `s` unchanged; a non-string value stays a deserialize error (as today). This drops `Copy` from `CacheTtl`, `CacheKind` and `CacheControl` (keep `Clone, PartialEq, Eq, Debug`); fix every call site that relied on Copy with `.clone()`, `as_ref()` or a borrow, without changing behaviour: types/request.rs (breakpoint collection, TTL order check), types/content.rs (tests), advisor.rs (wire conversion of `caching`), convert.rs, tools.rs. `is_sendable` keeps its meaning (false for any `Unknown`), and `MessagesRequest::validate` still rejects a non-sendable breakpoint. Update the type doc comments to the new invariant. Tests: cache::tests::unknown_ttl_round_trips_verbatim (`{\"type\":\"ephemeral\",\"ttl\":\"24h\"}` deserializes to `Unknown(\"24h\")` and serializes back to the same JSON), cache::tests::unknown_kind_round_trips_verbatim (`{\"type\":\"persistent\"}` likewise), content::tests::text_block_unknown_ttl_round_trips (a text block with ttl `\"24h\"` round-trips to the identical JSON), types::request::tests::unknown_ttl_breakpoint_rejected (a request whose message block carries an unknown-ttl cache_control fails `validate()` with `Error::InvalidRequest`). Update the existing cache tests to the new variant shapes.",
+  "why": "kb aos-llm-wire open item from T-0017: an echoed unknown ttl re-serialized as the literal \"Unknown\", so a block read from the API or the event log (ADR-0002: the log is the source of truth) was silently rewritten on the next write. Forward-compatible serde means unknown values survive a round trip unchanged; `is_sendable` remains the guard that keeps them out of requests. Losing Copy is the price of holding a String; it is a cheap-to-reverse API change inside aos-llm (no other crate names these types). Do not add an `Unknown` fallback for non-string ttl values: a malformed known block already falls back to a raw block (T-0017), and accepting arbitrary JSON here would widen the type for no observed need.",
+  "acceptance": [
+    "`cargo test -p aos-llm --lib types::cache::` passes and includes unknown_ttl_round_trips_verbatim and unknown_kind_round_trips_verbatim",
+    "`cargo test -p aos-llm --lib types::content::` and `cargo test -p aos-llm --lib types::request::` pass and include text_block_unknown_ttl_round_trips and unknown_ttl_breakpoint_rejected",
+    "`rg -n 'Copy' crates/aos-llm/src/types/cache.rs` prints nothing",
+    "`cargo test -p aos-llm` and `cargo clippy -p aos-llm --all-targets -- -D warnings` pass"
+  ],
+  "scope": {
+    "read": [
+      ".claude/rules/rust.md",
+      "crates/aos-llm/src/types/cache.rs",
+      "crates/aos-llm/src/types/request.rs",
+      "crates/aos-llm/src/types/content.rs",
+      "crates/aos-llm/src/advisor.rs",
+      "crates/aos-llm/src/convert.rs",
+      "crates/aos-llm/src/tools.rs"
+    ],
+    "write": [
+      "crates/aos-llm/src/types/cache.rs",
+      "crates/aos-llm/src/types/request.rs",
+      "crates/aos-llm/src/types/content.rs",
+      "crates/aos-llm/src/advisor.rs",
+      "crates/aos-llm/src/convert.rs",
+      "crates/aos-llm/src/tools.rs"
+    ]
+  },
+  "deps": [
+    "T-0023",
+    "T-0024"
+  ],
+  "complexity": 3,
+  "risk": "medium",
+  "tier": "sonnet",
+  "effort": "medium",
+  "advisor": false,
+  "context_budget_tokens": 60000,
+  "kb_refs": [
+    "aos-llm-wire",
+    "aos-llm-request",
+    "forward-compatible-serde",
+    "adr-0002-event-log-source-of-truth"
+  ],
+  "verify": [
+    "cargo fmt --all --check",
+    "! rg -n 'Copy' crates/aos-llm/src/types/cache.rs",
+    "test \"$(cargo test -q -p aos-llm --lib -- --list 2>/dev/null | grep -cE '^types::(cache::tests::(unknown_ttl_round_trips_verbatim|unknown_kind_round_trips_verbatim)|content::tests::text_block_unknown_ttl_round_trips|request::tests::unknown_ttl_breakpoint_rejected): test$')\" -eq 4",
+    "cargo test -p aos-llm --lib types::",
+    "cargo test -p aos-llm",
+    "cargo clippy -p aos-llm --all-targets -- -D warnings"
+  ],
+  "attempts": []
+}

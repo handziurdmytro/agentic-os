@@ -1,0 +1,50 @@
+{
+  "id": "T-0026",
+  "title": "aos-model FakeProvider unit tests, run by the full gate",
+  "status": "todo",
+  "milestone": "M1",
+  "kind": "test",
+  "goal": "Add a `#[cfg(test)] mod tests` to crates/aos-model/src/fake.rs (the module only compiles with feature `fake`) with a std-only `block_on` (noop waker, as in tests/seam.rs; add no dependency) and three tests: rejected_request_not_recorded_and_script_kept (push one Ok response; a wrong-provider request, an invalid request with no messages, an unknown model and an unsupported hint on a bare-capability model each return their error; `requests()` is still empty; the next valid `send` returns the scripted response, proving nothing was consumed); count_tokens_neither_records_nor_consumes (with `exact_token_count` true it returns the configured count, with false `Error::Unsupported`; afterwards `requests()` is empty and a scripted response is still returned by `send`); script_replays_in_order_then_exhausted (push Ok(a), Err(Provider { retryable: true }), Ok(b); three sends return them in order and record three requests; a fourth returns `Error::Provider { retryable: false }`). Then add one line to scripts/check.sh after the workspace test step: `echo \"== cargo test aos-model fake\"; cargo test -p aos-model --features fake --locked --quiet`, because no workspace crate enables the `fake` feature, so `cargo test --workspace` never compiles these tests or the existing fake test in tests/seam.rs.",
+  "why": "kb aos-model: the fake's contract (same checks as a real adapter; a rejected request is neither recorded nor consumes a scripted result; count_tokens exact or Unsupported) was marked untested. Consumers above the seam will trust FakeProvider in their tests (trait-seam pattern), so a fake that drifts from the real adapter would make those tests lie. The check.sh line closes a silent gap: feature-gated tests that the gate never runs. Do not change FakeProvider's behaviour; if a test shows a contract violation, stop and report it.",
+  "acceptance": [
+    "`cargo test -p aos-model --features fake --lib fake::` passes and includes rejected_request_not_recorded_and_script_kept, count_tokens_neither_records_nor_consumes, script_replays_in_order_then_exhausted",
+    "scripts/check.sh runs `cargo test -p aos-model --features fake` and `scripts/check.sh` passes",
+    "`cargo clippy -p aos-model --all-targets --features fake -- -D warnings` passes"
+  ],
+  "scope": {
+    "read": [
+      "crates/aos-model/src/fake.rs",
+      "crates/aos-model/src/chat.rs",
+      "crates/aos-model/src/capabilities.rs",
+      "crates/aos-model/src/error.rs",
+      "crates/aos-model/tests/seam.rs",
+      "crates/aos-model/Cargo.toml",
+      "scripts/check.sh"
+    ],
+    "write": [
+      "crates/aos-model/src/fake.rs",
+      "scripts/check.sh"
+    ]
+  },
+  "deps": [],
+  "complexity": 1,
+  "risk": "low",
+  "tier": "haiku",
+  "effort": "high",
+  "advisor": false,
+  "context_budget_tokens": 25000,
+  "kb_refs": [
+    "aos-model",
+    "trait-seam"
+  ],
+  "verify": [
+    "cargo fmt --all --check",
+    "test \"$(cargo test -q -p aos-model --features fake --lib -- --list 2>/dev/null | grep -cE '^fake::tests::(rejected_request_not_recorded_and_script_kept|count_tokens_neither_records_nor_consumes|script_replays_in_order_then_exhausted): test$')\" -eq 3",
+    "cargo test -p aos-model --features fake",
+    "grep -q 'cargo test -p aos-model --features fake' scripts/check.sh",
+    "cargo clippy -p aos-model --all-targets --features fake -- -D warnings",
+    "cargo clippy -p aos-model --all-targets -- -D warnings",
+    "scripts/check.sh"
+  ],
+  "attempts": []
+}

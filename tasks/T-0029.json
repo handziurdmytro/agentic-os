@@ -1,0 +1,52 @@
+{
+  "id": "T-0029",
+  "title": "aos-model SpendLedger: hard per-run spend cap and request rate limit",
+  "status": "todo",
+  "milestone": "M1",
+  "kind": "budget",
+  "goal": "Create crates/aos-model/src/spend.rs (std only, no new dependency; declare it in lib.rs and re-export `SpendLimit`, `SpendLedger`, `Reservation`, `SpendError`). (1) `SpendLimit { cap: MicroUsd, max_requests_per_minute: u32 }` (Serialize, Deserialize, doc comment invariant: cap > 0, rpm > 0, there is no unlimited value). `SpendLimit::from_env()` calls `from_lookup(|name| std::env::var(name).ok())`; `from_lookup(f)` reads `AOS_MAX_SPEND_USD` (absent -> \"5.00\") and `AOS_MAX_REQUESTS_PER_MINUTE` (absent -> 30). The USD string is parsed with integer arithmetic only: ASCII digits, optionally `.` and 1 to 6 fractional digits, nothing else (no sign, exponent, whitespace, `$` or `_`); checked multiplication; zero, negative, unparsable or overflowing is `SpendError::InvalidLimit { var, reason }` (both `&'static str`; the rejected value is not echoed). rpm `0` or unparsable is the same error. (2) `SpendLedger::new(limit) -> SpendLedger`, used as `Arc<SpendLedger>`; state behind one `std::sync::Mutex` (a poisoned lock is recovered with `into_inner`, never unwrap). `reserve(self: &Arc<Self>, worst_case: MicroUsd) -> Result<Reservation, SpendError>` admits only when `charged + worst_case <= cap`, where `charged` = settled spend + every outstanding reservation; otherwise `BudgetExceeded { cap, spent: charged, requested: worst_case }` and nothing changes. It also enforces a sliding 60 s window: a reservation when `max_requests_per_minute` reservations were admitted in the last 60 s is `RateLimited { max_per_minute, retry_after_ms }`. The public `reserve` uses `Instant::now()` and delegates to a private `reserve_at(worst_case, now)` that tests drive with a synthetic clock. `charged() -> MicroUsd`, `remaining() -> MicroUsd` (saturating), `limit() -> SpendLimit`. (3) `Reservation` (Send, not Clone) holds the Arc and its amount: `settle(self, actual: MicroUsd)` replaces the reserved amount with `actual` (an `actual` above the reservation is charged in full, even past the cap, because that money is already spent); `amount()`; on Drop without settle the full reserved amount stays charged. (4) `SpendError` (thiserror; Display shows micro-USD numbers only) and a new variant `Error::Spend(#[from] SpendError)` in crates/aos-model/src/error.rs. Unit tests in `spend::tests` (names in acceptance); tests inject the lookup, never call `std::env::set_var`.",
+  "why": "Owner decision 2026-11-30: a bug in an agent loop must not be able to burn money; default cap $5 per run, no unlimited setting. The ledger lives in aos-model so every adapter (Anthropic now, OpenAI-compatible later) is capped by the same shared object (ADR-0009). Reserve-then-settle with the worst case makes concurrent callers safe: the sum of outstanding worst cases can never pass the cap, so N parallel nodes cannot each see headroom and overspend together. A reservation dropped without settle (panic, cancelled future, lost stream) stays charged in full because the provider may already have billed it. That is conservative: it can only stop work early, never overspend. Integer micro-USD and no floats follow invariant 'money' (kb invariants). Rate limiting counts admitted reservations (logical billed calls), not HTTP retries; aos-llm reuses one reservation across retries (T-0032). This card has no I/O and no async: it is used from async code but never awaits while holding the lock.",
+  "acceptance": [
+    "`cargo test -p aos-model --lib spend::` passes and includes over_cap_reservation_rejected, settle_lowers_charge_to_actual, dropped_reservation_stays_charged, concurrent_reservations_never_exceed_cap, rate_limit_trips_and_recovers",
+    "`cargo test -p aos-model --lib spend::` also includes env_defaults_to_five_dollars_and_30_rpm, env_parses_decimal_usd (\"0.05\" -> 50_000, \"12\" -> 12_000_000, \"0.000001\" -> 1), env_rejects_invalid_and_zero (\"0\", \"0.00\", \"-1\", \"abc\", \"1.0000001\", \"1e3\", \" 5\", \"\", rpm \"0\") and spend_error_display_shows_amounts_only",
+    "`rg -n 'f32|f64|set_var|unwrap\\(|expect\\(' crates/aos-model/src/spend.rs` finds nothing outside the tests module (reviewer check)",
+    "`cargo clippy -p aos-model --all-targets -- -D warnings` and `cargo test -p aos-model` pass"
+  ],
+  "scope": {
+    "read": [
+      ".claude/rules/rust.md",
+      "crates/aos-model/src/lib.rs",
+      "crates/aos-model/src/error.rs",
+      "crates/aos-core/src/budget.rs",
+      "crates/aos-model/Cargo.toml"
+    ],
+    "write": [
+      "crates/aos-model/src/spend.rs",
+      "crates/aos-model/src/lib.rs",
+      "crates/aos-model/src/error.rs"
+    ]
+  },
+  "deps": [],
+  "complexity": 4,
+  "risk": "high",
+  "tier": "sonnet",
+  "effort": "medium",
+  "advisor": true,
+  "context_budget_tokens": 30000,
+  "kb_refs": [
+    "invariants",
+    "aos-model",
+    "adr-0009-provider-neutral-model-seam"
+  ],
+  "verify": [
+    "cargo fmt --all --check",
+    "test -f crates/aos-model/src/spend.rs",
+    "test \"$(cargo test -q -p aos-model --lib -- --list 2>/dev/null | grep -cE '^spend::tests::(over_cap_reservation_rejected|settle_lowers_charge_to_actual|dropped_reservation_stays_charged|concurrent_reservations_never_exceed_cap|rate_limit_trips_and_recovers|env_defaults_to_five_dollars_and_30_rpm|env_parses_decimal_usd|env_rejects_invalid_and_zero|spend_error_display_shows_amounts_only): test$')\" -eq 9",
+    "! rg -n 'f32|f64|set_var' crates/aos-model/src/spend.rs",
+    "cargo test -p aos-model --lib spend::",
+    "cargo test -p aos-model",
+    "cargo clippy -p aos-model --all-targets -- -D warnings",
+    "cargo clippy -p aos-model --all-targets --features fake -- -D warnings"
+  ],
+  "attempts": []
+}
