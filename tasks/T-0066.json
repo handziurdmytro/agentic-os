@@ -1,0 +1,62 @@
+{
+  "id": "T-0066",
+  "title": "Pin irreversible tool event order in a test and cite it in the docs",
+  "status": "todo",
+  "milestone": "M2",
+  "kind": "test",
+  "goal": "Add two tests to crates/aos-harness/tests/agent.rs, `irreversible_approved_logs_started_approval_finished` and `irreversible_denied_logs_started_approval_finished`, that pin the event order of an irreversible tool call: `ToolStarted -> ToolApproval -> ToolFinished` (crates/aos-harness/src/agent.rs `dispatch` then `execute_started`; ADR-0013). Reuse the file's helpers (`rig`, `Approve`, `DenyAll`, `call(\"c1\", \"danger\")`, `resp`, `text`, `run`, `spec`, `events`, `kind_names`); add no new helper unless both tests share it. Each test scripts one `ToolUse` turn calling `danger` and one `EndTurn` turn, then asserts with `assert_eq!` on the whole `kind_names(&evs)` vector (not `any`/`contains`) that it equals `[\"session_started\", \"run_started\", \"model_responded\", \"tool_started\", \"tool_approval\", \"tool_finished\", \"model_responded\", \"run_ended\"]`; that the three tool events carry the same `call_id` (`c1`); that `ToolApproval.approved` is `true` (approved test, with `Approve(true)`) or `false` (denied test, with `DenyAll`); and the tool counter `r.danger` is 1 or 0 respectively. Existing tests stay as they are. Then cite the tests in the docs: T-0055 left the order claim on `EventKind::ToolApproval` in crates/aos-core/src/event.rs ending in `(unchecked)`; replace that `(unchecked)` with `(test: crates/aos-harness/tests/agent.rs::irreversible_approved_logs_started_approval_finished, crates/aos-harness/tests/agent.rs::irreversible_denied_logs_started_approval_finished)` on one line. If after T-0058 a `///` in crates/aos-harness/src/agent.rs states the same order with `(unchecked)`, replace it the same way; if none does, leave agent.rs untouched. In those two src files edit doc-comment lines only (`scripts/comment-lint.sh --same-code` enforces it); behaviour must not change. No `//`, `//!` or block comments; at most one terse `///` line per new test fn stating the pinned contract (comment policy in .claude/rules/rust.md). If the observed order differs from the one above, do not change src/, the docs or the assertion: stop and report BLOCKED with the actual sequence.",
+  "why": "The order is a contract that resume (never re-run a started call) and the CLI approver rely on, and the aos-core and aos-harness docs state it with `(unchecked)` because no test asserted it: the existing approval tests only check that an approval event exists and the tool ran or not. A full-sequence equality assertion makes a reordering in the harness fail loudly, and citing it turns the doc from a claim into a pointer to its enforcement. Judgement calls: assert the exact sequence rather than relative positions, keep the tests independent of each other, touch only the `(unchecked)` marker of the order claim in src/, and treat any mismatch as a finding to report, not something to fix in src/. In the report's `## KB notes`, name both tests so the librarian can replace `(unchecked)` on the order claim in kb/modules/aos-core.md and kb/modules/aos-harness.md with the test reference.",
+  "acceptance": [
+    "`cargo test -p aos-harness --test agent logs_started_approval_finished` runs exactly 2 tests and both pass; they assert the full `kind_names` sequence with `tool_started`, `tool_approval`, `tool_finished` consecutive, one with `approved: true` and one with `approved: false`",
+    "the `ToolApproval` doc in crates/aos-core/src/event.rs still contains `ToolStarted -> ToolApproval -> ToolFinished`, cites both new tests in a `(test: ...)` and no longer contains `(unchecked)`; no `///` in crates/aos-harness/src/agent.rs pairs that order with `(unchecked)`",
+    "`scripts/comment-lint.sh --same-code crates/aos-core/src/event.rs crates/aos-harness/src/agent.rs` exits 0 and `scripts/comment-lint.sh crates/aos-core crates/aos-harness` exits 0 (every test reference resolves)",
+    "`cargo clippy -p aos-core -p aos-harness --all-targets -- -D warnings`, `cargo test -p aos-harness` and `RUSTDOCFLAGS='-D warnings' cargo doc -p aos-core -p aos-harness --no-deps` pass",
+    "tasks/reports/T-0066.md has a `## KB notes` section naming both tests as the enforcement of the `ToolStarted -> ToolApproval -> ToolFinished` order"
+  ],
+  "scope": {
+    "read": [
+      "crates/aos-harness/tests/agent.rs",
+      "crates/aos-harness/src/agent.rs",
+      "crates/aos-harness/src/approval.rs",
+      "crates/aos-core/src/event.rs",
+      ".claude/rules/rust.md",
+      "scripts/comment-lint.sh"
+    ],
+    "write": [
+      "crates/aos-harness/tests/agent.rs",
+      "crates/aos-core/src/event.rs",
+      "crates/aos-harness/src/agent.rs"
+    ]
+  },
+  "deps": [
+    "T-0055",
+    "T-0058"
+  ],
+  "complexity": 2,
+  "risk": "low",
+  "tier": "sonnet",
+  "effort": "low",
+  "advisor": false,
+  "context_budget_tokens": 15000,
+  "kb_refs": [
+    "aos-harness",
+    "adr-0013-event-vocabulary-tool-call-protocol"
+  ],
+  "verify": [
+    "cargo fmt --all --check",
+    "cargo clippy -p aos-core -p aos-harness --all-targets -- -D warnings",
+    "cargo test -p aos-harness",
+    "cargo test -p aos-harness --test agent logs_started_approval_finished 2>&1 | rg -q 'test result: ok\\. 2 passed'",
+    "rg -q '\"tool_started\",\\s*\"tool_approval\",\\s*\"tool_finished\"' crates/aos-harness/tests/agent.rs || rg -U -q '\"tool_started\",\\s*\\n\\s*\"tool_approval\",\\s*\\n\\s*\"tool_finished\"' crates/aos-harness/tests/agent.rs",
+    "rg -q 'approved: true' crates/aos-harness/tests/agent.rs && rg -q 'approved: false' crates/aos-harness/tests/agent.rs",
+    "rg -B4 '^\\s*ToolApproval \\{' crates/aos-core/src/event.rs | rg -q 'ToolStarted -> ToolApproval -> ToolFinished'",
+    "rg -B4 '^\\s*ToolApproval \\{' crates/aos-core/src/event.rs | rg -q 'test: .*irreversible_approved_logs_started_approval_finished.*irreversible_denied_logs_started_approval_finished'",
+    "! (rg -B4 '^\\s*ToolApproval \\{' crates/aos-core/src/event.rs | rg -qF '(unchecked)')",
+    "! rg -q '///.*ToolApproval -> ToolFinished.*\\(unchecked\\)' crates/aos-harness/src/agent.rs",
+    "scripts/comment-lint.sh --same-code crates/aos-core/src/event.rs crates/aos-harness/src/agent.rs",
+    "scripts/comment-lint.sh crates/aos-core crates/aos-harness",
+    "RUSTDOCFLAGS='-D warnings' cargo doc -p aos-core -p aos-harness --no-deps",
+    "rg -q '^## KB notes' tasks/reports/T-0066.md"
+  ],
+  "attempts": []
+}

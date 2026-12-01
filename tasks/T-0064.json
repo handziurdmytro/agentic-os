@@ -1,0 +1,72 @@
+{
+  "id": "T-0064",
+  "title": "aos-llm comments for agents: clients, provider, examples, tests",
+  "status": "todo",
+  "milestone": "M2",
+  "kind": "doc-comments",
+  "goal": "Apply the comment policy to crates/aos-llm/src/messages.rs, crates/aos-llm/src/batch.rs, crates/aos-llm/src/provider.rs, crates/aos-llm/src/convert.rs, crates/aos-llm/src/lib.rs, crates/aos-llm/examples, crates/aos-llm/tests (aos-llm). Last aos-llm card (T-0062 and T-0063 are done): after it the whole crate is clean, so `scripts/comment-lint.sh crates/aos-llm` and the full rustdoc gate must pass. Plain comments to resolve: src/batch.rs:386 and :433, tests/batch.rs:104, :246, :351, tests/messages.rs:333. The `//!` usage block of examples/record_fixtures.rs goes; the procedure is in kb/patterns/gated-live-recording.md (note anything missing). Keep, cited: the `Settle` invariant in src/messages.rs (settled at most once, only on a clean `message_stop`; kb/patterns/settle-on-clean-completion.md names this doc as canonical), reserve-before-send, BatchClient validates every request before sending. The three `compile_fail,E0616` doctests (messages.rs, batch.rs, provider.rs) stay and still run. Fix the rustdoc warning in src/batch.rs (public `BatchClient` doc links to private `validate_requests`): name it in backticks without a link (kb gotcha rustdoc-private-links-ungated). Rustdoc: T-0065 adds `RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps` to scripts/check.sh, so this card leaves its files with zero rustdoc warnings; in a rewritten `///` put bracketed text such as `argv[0]` in backticks and never link a public doc to a private item (name it in backticks). Comment policy (owner decision 2026-12-01), apply it exactly: (1) Plain `//` comments: none anywhere in crates/ (tests included). Content worth keeping moves into a `///` on the item, into kb/, or is deleted. (2) `//!` module/crate docs: deleted. Orientation lives in kb/modules/<crate>.md. Exception: none. (3) `///` doc comments survive only when they carry something an agent cannot get from the name, signature, types or tests: an invariant, a contract (pre/postcondition, ordering, idempotence), a unit, or a hazard (e.g. \"dropping a Reservation keeps it charged in full\"). One or two terse lines, no prose, no restating the name/type, no history. Each invariant states its enforcement: append `(test: <path>::<name>)` or `(unchecked)`. Doc comments that are only restatements are deleted. Doc comments that contradict the code are fixed to match the code. (4) compile_fail doctests that pin privacy (aos-llm) stay; they are tests. Reference format: `<path>` is the test's file relative to the crate root (`src/spend.rs`, `tests/seam.rs`), or relative to the repo root when it starts with `crates/` (a test in another crate); `<name>` is the module path inside that file ending in the test fn (`tests::cap_is_never_exceeded`); several references are comma-separated inside one `(test: ...)`; a reference stays on one line. Cite only a test that exists and really exercises the claim (read it); otherwise write `(unchecked)`. kb/modules/<crate>.md already lists tests per invariant; reuse them after checking. Behaviour must not change: edit comment lines only (blank lines and rustfmt reflow are fine); no code, test body, attribute, name, signature or visibility change, no new test; `scripts/comment-lint.sh --same-code` enforces it. Never edit kb/: in the report's `## KB notes`, list every fact from a removed `//!` or `//` that is worth keeping and is not already in kb/modules/<crate>.md (or write `none`), and every doc you fixed because it contradicted the code.",
+  "why": "Every card loads code into a cheap model's context; restating, narrative or stale comments cost tokens and mislead (the aos-core ToolApproval doc contradicted the code for a day). A `///` that names an invariant plus its enforcement tells the next agent whether the claim is tested or a hazard to respect. Judgement calls: keep a `///` only if deleting it would lose a fact not visible in the name, signature, types or tests; when a doc and the code disagree, the code wins and the doc is rewritten; when no test pins an invariant, write `(unchecked)` rather than cite a loosely related test. This card changes comments only, so the crate's tests and clippy are the behaviour check and `--same-code` proves no code moved.",
+  "acceptance": [
+    "`scripts/comment-lint.sh crates/aos-llm/src/messages.rs crates/aos-llm/src/batch.rs crates/aos-llm/src/provider.rs crates/aos-llm/src/convert.rs crates/aos-llm/src/lib.rs crates/aos-llm/examples crates/aos-llm/tests` exits 0: no `//`, `//!`, `////`, trailing or block comment remains and every `(test: ...)` reference resolves",
+    "`scripts/comment-lint.sh --same-code crates/aos-llm/src/messages.rs crates/aos-llm/src/batch.rs crates/aos-llm/src/provider.rs crates/aos-llm/src/convert.rs crates/aos-llm/src/lib.rs crates/aos-llm/examples crates/aos-llm/tests` exits 0: the code is identical to HEAD apart from comment lines and whitespace",
+    "`cargo clippy -p aos-llm --all-targets -- -D warnings` and `cargo test -p aos-llm` pass, and `RUSTDOCFLAGS='-D warnings' cargo doc -p aos-llm --no-deps` exits 0",
+    "`scripts/comment-lint.sh crates/aos-llm` exits 0, `cargo test -p aos-llm --doc` reports `4 passed`, and the `Settle` doc in src/messages.rs still says it settles at most once",
+    "tasks/reports/T-0064.md has a `## KB notes` section listing each kept fact from removed `//!`/`//` lines absent from kb/modules (or `none`)"
+  ],
+  "scope": {
+    "read": [
+      "crates/aos-llm/src/messages.rs",
+      "crates/aos-llm/src/batch.rs",
+      "crates/aos-llm/src/provider.rs",
+      "crates/aos-llm/src/convert.rs",
+      "crates/aos-llm/src/lib.rs",
+      "crates/aos-llm/examples/*.rs",
+      "crates/aos-llm/tests/*.rs",
+      ".claude/rules/rust.md",
+      "scripts/comment-lint.sh"
+    ],
+    "write": [
+      "crates/aos-llm/src/messages.rs",
+      "crates/aos-llm/src/batch.rs",
+      "crates/aos-llm/src/provider.rs",
+      "crates/aos-llm/src/convert.rs",
+      "crates/aos-llm/src/lib.rs",
+      "crates/aos-llm/examples/*.rs",
+      "crates/aos-llm/tests/*.rs"
+    ]
+  },
+  "deps": [
+    "T-0053",
+    "T-0054",
+    "T-0062",
+    "T-0063"
+  ],
+  "complexity": 2,
+  "risk": "low",
+  "tier": "sonnet",
+  "effort": "low",
+  "advisor": false,
+  "context_budget_tokens": 44000,
+  "kb_refs": [
+    "aos-llm",
+    "aos-llm-messages",
+    "aos-llm-batch",
+    "aos-llm-provider",
+    "rustdoc-private-links-ungated",
+    "gated-live-recording"
+  ],
+  "verify": [
+    "scripts/comment-lint.sh crates/aos-llm/src/messages.rs crates/aos-llm/src/batch.rs crates/aos-llm/src/provider.rs crates/aos-llm/src/convert.rs crates/aos-llm/src/lib.rs crates/aos-llm/examples crates/aos-llm/tests",
+    "scripts/comment-lint.sh --same-code crates/aos-llm/src/messages.rs crates/aos-llm/src/batch.rs crates/aos-llm/src/provider.rs crates/aos-llm/src/convert.rs crates/aos-llm/src/lib.rs crates/aos-llm/examples crates/aos-llm/tests",
+    "cargo fmt --all --check",
+    "cargo clippy -p aos-llm --all-targets -- -D warnings",
+    "cargo test -p aos-llm",
+    "RUSTDOCFLAGS='-D warnings' cargo doc -p aos-llm --no-deps",
+    "scripts/comment-lint.sh crates/aos-llm",
+    "cargo test -p aos-llm --doc 2>&1 | rg -q 'test result: ok\\. 4 passed'",
+    "rg -q 'compile_fail,E0616' crates/aos-llm/src/messages.rs && rg -q 'compile_fail,E0616' crates/aos-llm/src/batch.rs && rg -q 'compile_fail,E0616' crates/aos-llm/src/provider.rs",
+    "rg -B6 '^struct Settle' crates/aos-llm/src/messages.rs | rg -qi 'at most once'",
+    "rg -q '^## KB notes' tasks/reports/T-0064.md"
+  ],
+  "attempts": []
+}

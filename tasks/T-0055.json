@@ -1,0 +1,54 @@
+{
+  "id": "T-0055",
+  "title": "aos-core comments for agents; ToolApproval doc matches event order",
+  "status": "todo",
+  "milestone": "M2",
+  "kind": "doc-comments",
+  "goal": "Apply the comment policy to crates/aos-core (aos-core). Known contradiction: the doc of `EventKind::ToolApproval` in src/event.rs says approval is appended before the call runs and only `approved: true` may proceed to its `ToolStarted`; the harness emits `ToolStarted`, then `ToolApproval`, then `ToolFinished` (crates/aos-harness/src/agent.rs, ADR-0013 item 3). Rewrite that doc to the code's order: it must contain the literal text `ToolStarted -> ToolApproval -> ToolFinished` and say that only `approved: true` runs the tool. No test asserts this order today (crates/aos-harness/tests/agent.rs::irreversible_denied_by_default checks only that the approval is logged and the tool did not run), so the order claim ends with `(unchecked)`. The rustdoc warning `unresolved link to 0` at src/capability.rs:13 must be gone (a comment fix). src/lib.rs `//!` facts (money is integer micro-USD, unknown EventKind deserializes) are already in kb/modules/aos-core.md. KB notes must say the ADR-0013 open item and the `Open:` line in kb/modules/aos-core.md are resolved as option (a). Rustdoc: T-0065 adds `RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps` to scripts/check.sh, so this card leaves its files with zero rustdoc warnings; in a rewritten `///` put bracketed text such as `argv[0]` in backticks and never link a public doc to a private item (name it in backticks). Comment policy (owner decision 2026-12-01), apply it exactly: (1) Plain `//` comments: none anywhere in crates/ (tests included). Content worth keeping moves into a `///` on the item, into kb/, or is deleted. (2) `//!` module/crate docs: deleted. Orientation lives in kb/modules/<crate>.md. Exception: none. (3) `///` doc comments survive only when they carry something an agent cannot get from the name, signature, types or tests: an invariant, a contract (pre/postcondition, ordering, idempotence), a unit, or a hazard (e.g. \"dropping a Reservation keeps it charged in full\"). One or two terse lines, no prose, no restating the name/type, no history. Each invariant states its enforcement: append `(test: <path>::<name>)` or `(unchecked)`. Doc comments that are only restatements are deleted. Doc comments that contradict the code are fixed to match the code. (4) compile_fail doctests that pin privacy (aos-llm) stay; they are tests. Reference format: `<path>` is the test's file relative to the crate root (`src/spend.rs`, `tests/seam.rs`), or relative to the repo root when it starts with `crates/` (a test in another crate); `<name>` is the module path inside that file ending in the test fn (`tests::cap_is_never_exceeded`); several references are comma-separated inside one `(test: ...)`; a reference stays on one line. Cite only a test that exists and really exercises the claim (read it); otherwise write `(unchecked)`. kb/modules/<crate>.md already lists tests per invariant; reuse them after checking. Behaviour must not change: edit comment lines only (blank lines and rustfmt reflow are fine); no code, test body, attribute, name, signature or visibility change, no new test; `scripts/comment-lint.sh --same-code` enforces it. Never edit kb/: in the report's `## KB notes`, list every fact from a removed `//!` or `//` that is worth keeping and is not already in kb/modules/<crate>.md (or write `none`), and every doc you fixed because it contradicted the code.",
+  "why": "Every card loads code into a cheap model's context; restating, narrative or stale comments cost tokens and mislead (the aos-core ToolApproval doc contradicted the code for a day). A `///` that names an invariant plus its enforcement tells the next agent whether the claim is tested or a hazard to respect. Judgement calls: keep a `///` only if deleting it would lose a fact not visible in the name, signature, types or tests; when a doc and the code disagree, the code wins and the doc is rewritten; when no test pins an invariant, write `(unchecked)` rather than cite a loosely related test. This card changes comments only, so the crate's tests and clippy are the behaviour check and `--same-code` proves no code moved.",
+  "acceptance": [
+    "`scripts/comment-lint.sh crates/aos-core` exits 0: no `//`, `//!`, `////`, trailing or block comment remains and every `(test: ...)` reference resolves",
+    "`scripts/comment-lint.sh --same-code crates/aos-core` exits 0: the code is identical to HEAD apart from comment lines and whitespace",
+    "`cargo clippy -p aos-core --all-targets -- -D warnings` and `cargo test -p aos-core` pass, and `RUSTDOCFLAGS='-D warnings' cargo doc -p aos-core --no-deps` exits 0",
+    "the `ToolApproval` doc in crates/aos-core/src/event.rs contains `ToolStarted -> ToolApproval -> ToolFinished` and `(unchecked)` and no longer says approval may `proceed to its ToolStarted`",
+    "tasks/reports/T-0055.md has a `## KB notes` section listing each kept fact from removed `//!`/`//` lines absent from kb/modules (or `none`)"
+  ],
+  "scope": {
+    "read": [
+      "crates/aos-core/src/*.rs",
+      "crates/aos-harness/src/agent.rs",
+      "crates/aos-harness/tests/agent.rs",
+      ".claude/rules/rust.md",
+      "scripts/comment-lint.sh"
+    ],
+    "write": [
+      "crates/aos-core/src/*.rs"
+    ]
+  },
+  "deps": [
+    "T-0053",
+    "T-0054"
+  ],
+  "complexity": 2,
+  "risk": "low",
+  "tier": "sonnet",
+  "effort": "low",
+  "advisor": false,
+  "context_budget_tokens": 14000,
+  "kb_refs": [
+    "aos-core"
+  ],
+  "verify": [
+    "scripts/comment-lint.sh crates/aos-core",
+    "scripts/comment-lint.sh --same-code crates/aos-core",
+    "cargo fmt --all --check",
+    "cargo clippy -p aos-core --all-targets -- -D warnings",
+    "cargo test -p aos-core",
+    "RUSTDOCFLAGS='-D warnings' cargo doc -p aos-core --no-deps",
+    "rg -B4 '^\\s*ToolApproval \\{' crates/aos-core/src/event.rs | rg -q 'ToolStarted -> ToolApproval -> ToolFinished'",
+    "rg -B4 '^\\s*ToolApproval \\{' crates/aos-core/src/event.rs | rg -qF '(unchecked)'",
+    "! rg -q 'proceed to its .ToolStarted' crates/aos-core/src/event.rs",
+    "rg -q '^## KB notes' tasks/reports/T-0055.md"
+  ],
+  "attempts": []
+}

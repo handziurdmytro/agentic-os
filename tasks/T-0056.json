@@ -1,0 +1,55 @@
+{
+  "id": "T-0056",
+  "title": "aos-model comments for agents (spend ledger hazards kept)",
+  "status": "todo",
+  "milestone": "M2",
+  "kind": "doc-comments",
+  "goal": "Apply the comment policy to crates/aos-model (aos-model). Keep the hazard on `pub struct Reservation` in src/spend.rs: dropping it without `settle` keeps the full reserved amount charged; cite the test that pins it or `(unchecked)`. The rustdoc warning `unresolved link to fake::FakeProvider` comes from the src/lib.rs `//!`, which is deleted. The `fake` module is feature-gated: clippy, tests and rustdoc run with `--features fake` as well. Rustdoc: T-0065 adds `RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps` to scripts/check.sh, so this card leaves its files with zero rustdoc warnings; in a rewritten `///` put bracketed text such as `argv[0]` in backticks and never link a public doc to a private item (name it in backticks). Comment policy (owner decision 2026-12-01), apply it exactly: (1) Plain `//` comments: none anywhere in crates/ (tests included). Content worth keeping moves into a `///` on the item, into kb/, or is deleted. (2) `//!` module/crate docs: deleted. Orientation lives in kb/modules/<crate>.md. Exception: none. (3) `///` doc comments survive only when they carry something an agent cannot get from the name, signature, types or tests: an invariant, a contract (pre/postcondition, ordering, idempotence), a unit, or a hazard (e.g. \"dropping a Reservation keeps it charged in full\"). One or two terse lines, no prose, no restating the name/type, no history. Each invariant states its enforcement: append `(test: <path>::<name>)` or `(unchecked)`. Doc comments that are only restatements are deleted. Doc comments that contradict the code are fixed to match the code. (4) compile_fail doctests that pin privacy (aos-llm) stay; they are tests. Reference format: `<path>` is the test's file relative to the crate root (`src/spend.rs`, `tests/seam.rs`), or relative to the repo root when it starts with `crates/` (a test in another crate); `<name>` is the module path inside that file ending in the test fn (`tests::cap_is_never_exceeded`); several references are comma-separated inside one `(test: ...)`; a reference stays on one line. Cite only a test that exists and really exercises the claim (read it); otherwise write `(unchecked)`. kb/modules/<crate>.md already lists tests per invariant; reuse them after checking. Behaviour must not change: edit comment lines only (blank lines and rustfmt reflow are fine); no code, test body, attribute, name, signature or visibility change, no new test; `scripts/comment-lint.sh --same-code` enforces it. Never edit kb/: in the report's `## KB notes`, list every fact from a removed `//!` or `//` that is worth keeping and is not already in kb/modules/<crate>.md (or write `none`), and every doc you fixed because it contradicted the code.",
+  "why": "Every card loads code into a cheap model's context; restating, narrative or stale comments cost tokens and mislead (the aos-core ToolApproval doc contradicted the code for a day). A `///` that names an invariant plus its enforcement tells the next agent whether the claim is tested or a hazard to respect. Judgement calls: keep a `///` only if deleting it would lose a fact not visible in the name, signature, types or tests; when a doc and the code disagree, the code wins and the doc is rewritten; when no test pins an invariant, write `(unchecked)` rather than cite a loosely related test. This card changes comments only, so the crate's tests and clippy are the behaviour check and `--same-code` proves no code moved.",
+  "acceptance": [
+    "`scripts/comment-lint.sh crates/aos-model` exits 0: no `//`, `//!`, `////`, trailing or block comment remains and every `(test: ...)` reference resolves",
+    "`scripts/comment-lint.sh --same-code crates/aos-model` exits 0: the code is identical to HEAD apart from comment lines and whitespace",
+    "`cargo clippy -p aos-model --all-targets -- -D warnings` and `cargo test -p aos-model` pass, and `RUSTDOCFLAGS='-D warnings' cargo doc -p aos-model --no-deps` exits 0",
+    "the doc of `pub struct Reservation` in crates/aos-model/src/spend.rs still states the drop hazard, and `cargo test -p aos-model --features fake` passes",
+    "tasks/reports/T-0056.md has a `## KB notes` section listing each kept fact from removed `//!`/`//` lines absent from kb/modules (or `none`)"
+  ],
+  "scope": {
+    "read": [
+      "crates/aos-model/src/*.rs",
+      "crates/aos-model/tests/*.rs",
+      ".claude/rules/rust.md",
+      "scripts/comment-lint.sh"
+    ],
+    "write": [
+      "crates/aos-model/src/*.rs",
+      "crates/aos-model/tests/*.rs"
+    ]
+  },
+  "deps": [
+    "T-0053",
+    "T-0054"
+  ],
+  "complexity": 2,
+  "risk": "low",
+  "tier": "sonnet",
+  "effort": "low",
+  "advisor": false,
+  "context_budget_tokens": 20000,
+  "kb_refs": [
+    "aos-model"
+  ],
+  "verify": [
+    "scripts/comment-lint.sh crates/aos-model",
+    "scripts/comment-lint.sh --same-code crates/aos-model",
+    "cargo fmt --all --check",
+    "cargo clippy -p aos-model --all-targets -- -D warnings",
+    "cargo test -p aos-model",
+    "RUSTDOCFLAGS='-D warnings' cargo doc -p aos-model --no-deps",
+    "rg -B4 'pub struct Reservation' crates/aos-model/src/spend.rs | rg -qi 'drop'",
+    "cargo clippy -p aos-model --all-targets --features fake -- -D warnings",
+    "cargo test -p aos-model --features fake",
+    "RUSTDOCFLAGS='-D warnings' cargo doc -p aos-model --no-deps --features fake",
+    "rg -q '^## KB notes' tasks/reports/T-0056.md"
+  ],
+  "attempts": []
+}

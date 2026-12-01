@@ -1,0 +1,52 @@
+{
+  "id": "T-0061",
+  "title": "aos-cli comments for agents (default-deny approver kept)",
+  "status": "todo",
+  "milestone": "M2",
+  "kind": "doc-comments",
+  "goal": "Apply the comment policy to crates/aos-cli (aos-cli). Plain comments to resolve: src/approve.rs:60, tests/e2e.rs:252-253 (the ADR-0015 resume-spend reason may become a `///` on the test fn). Keep, cited: the terminal approver denies by default (non-interactive or unreadable input is a denial); bash is Reversible only under bwrap with network off. Do not touch README.md. This crate has no rustdoc warning today (checked 2026-12-01). Rustdoc: T-0065 adds `RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps` to scripts/check.sh, so this card leaves its files with zero rustdoc warnings; in a rewritten `///` put bracketed text such as `argv[0]` in backticks and never link a public doc to a private item (name it in backticks). Comment policy (owner decision 2026-12-01), apply it exactly: (1) Plain `//` comments: none anywhere in crates/ (tests included). Content worth keeping moves into a `///` on the item, into kb/, or is deleted. (2) `//!` module/crate docs: deleted. Orientation lives in kb/modules/<crate>.md. Exception: none. (3) `///` doc comments survive only when they carry something an agent cannot get from the name, signature, types or tests: an invariant, a contract (pre/postcondition, ordering, idempotence), a unit, or a hazard (e.g. \"dropping a Reservation keeps it charged in full\"). One or two terse lines, no prose, no restating the name/type, no history. Each invariant states its enforcement: append `(test: <path>::<name>)` or `(unchecked)`. Doc comments that are only restatements are deleted. Doc comments that contradict the code are fixed to match the code. (4) compile_fail doctests that pin privacy (aos-llm) stay; they are tests. Reference format: `<path>` is the test's file relative to the crate root (`src/spend.rs`, `tests/seam.rs`), or relative to the repo root when it starts with `crates/` (a test in another crate); `<name>` is the module path inside that file ending in the test fn (`tests::cap_is_never_exceeded`); several references are comma-separated inside one `(test: ...)`; a reference stays on one line. Cite only a test that exists and really exercises the claim (read it); otherwise write `(unchecked)`. kb/modules/<crate>.md already lists tests per invariant; reuse them after checking. Behaviour must not change: edit comment lines only (blank lines and rustfmt reflow are fine); no code, test body, attribute, name, signature or visibility change, no new test; `scripts/comment-lint.sh --same-code` enforces it. Never edit kb/: in the report's `## KB notes`, list every fact from a removed `//!` or `//` that is worth keeping and is not already in kb/modules/<crate>.md (or write `none`), and every doc you fixed because it contradicted the code.",
+  "why": "Every card loads code into a cheap model's context; restating, narrative or stale comments cost tokens and mislead (the aos-core ToolApproval doc contradicted the code for a day). A `///` that names an invariant plus its enforcement tells the next agent whether the claim is tested or a hazard to respect. Judgement calls: keep a `///` only if deleting it would lose a fact not visible in the name, signature, types or tests; when a doc and the code disagree, the code wins and the doc is rewritten; when no test pins an invariant, write `(unchecked)` rather than cite a loosely related test. This card changes comments only, so the crate's tests and clippy are the behaviour check and `--same-code` proves no code moved.",
+  "acceptance": [
+    "`scripts/comment-lint.sh crates/aos-cli` exits 0: no `//`, `//!`, `////`, trailing or block comment remains and every `(test: ...)` reference resolves",
+    "`scripts/comment-lint.sh --same-code crates/aos-cli` exits 0: the code is identical to HEAD apart from comment lines and whitespace",
+    "`cargo clippy -p aos-cli --all-targets -- -D warnings` and `cargo test -p aos-cli` pass, and `RUSTDOCFLAGS='-D warnings' cargo doc -p aos-cli --no-deps` exits 0",
+    "crates/aos-cli/src/approve.rs keeps the default-deny contract as a `///` ending in `(test: ...)` or `(unchecked)`",
+    "tasks/reports/T-0061.md has a `## KB notes` section listing each kept fact from removed `//!`/`//` lines absent from kb/modules (or `none`)"
+  ],
+  "scope": {
+    "read": [
+      "crates/aos-cli/src/*.rs",
+      "crates/aos-cli/tests/*.rs",
+      ".claude/rules/rust.md",
+      "scripts/comment-lint.sh"
+    ],
+    "write": [
+      "crates/aos-cli/src/*.rs",
+      "crates/aos-cli/tests/*.rs"
+    ]
+  },
+  "deps": [
+    "T-0053",
+    "T-0054"
+  ],
+  "complexity": 2,
+  "risk": "low",
+  "tier": "haiku",
+  "effort": "high",
+  "advisor": false,
+  "context_budget_tokens": 22000,
+  "kb_refs": [
+    "aos-cli"
+  ],
+  "verify": [
+    "scripts/comment-lint.sh crates/aos-cli",
+    "scripts/comment-lint.sh --same-code crates/aos-cli",
+    "cargo fmt --all --check",
+    "cargo clippy -p aos-cli --all-targets -- -D warnings",
+    "cargo test -p aos-cli",
+    "RUSTDOCFLAGS='-D warnings' cargo doc -p aos-cli --no-deps",
+    "rg -q '///.*\\((test: |unchecked\\))' crates/aos-cli/src/approve.rs",
+    "rg -q '^## KB notes' tasks/reports/T-0061.md"
+  ],
+  "attempts": []
+}
