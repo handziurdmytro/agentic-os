@@ -1,10 +1,3 @@
-//! # aos-model
-//!
-//! Single responsibility: the provider-neutral model seam (ADR-0009): neutral chat types, per-model
-//! capabilities and the [`ModelProvider`] trait. Adapters (Anthropic, OpenAI-compatible) live in
-//! their own crates; consumers depend on this crate only.
-//!
-//! Feature `fake` enables [`fake::FakeProvider`], a scripted provider for consumer tests.
 #![forbid(unsafe_code)]
 
 pub mod capabilities;

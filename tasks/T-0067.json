@@ -1,0 +1,65 @@
+{
+  "id": "T-0067",
+  "title": "Finish T-0056: cite the no-retry test on ModelProvider::send",
+  "status": "done",
+  "milestone": "M2",
+  "kind": "doc-comments",
+  "goal": "Finish the blocked T-0056 (aos-model comment cleanup), whose work is already in the working tree and passes all its verify commands. Fix the one defect from its attempt-3 review. In crates/aos-model/src/provider.rs, the `ModelProvider` trait doc has the line `/// - `send` never retries after output has begun (unchecked).`. Replace only `(unchecked)` on that line so it reads `/// - `send` never retries after output has begun (test: crates/aos-llm/src/transport_tests.rs::stream_not_retried_after_body_started).`. Keep the whole reference on that one line, because comment-lint R4 checks a `(test: ...)` group only when it opens and closes on the same line. That test lives in crates/aos-llm/src/transport_tests.rs, which crates/aos-llm/src/transport.rs pulls in with `#[path = \"transport_tests.rs\"] mod http_tests;`. It drives the real `post_stream` that `AnthropicProvider::send` -> `stream_to_message` uses. It asserts that a stream whose body was cut after it started yields `Error::Transport` and opens exactly one connection. Before you write the line, read the test to confirm it. Change no other line in provider.rs and no other file in crates/. Then correct tasks/reports/T-0056.md. (a) In `## Decisions`, delete the bullet that says `send` never retries after output has begun has no test anywhere, and add a bullet saying the claim now cites crates/aos-llm/src/transport_tests.rs::stream_not_retried_after_body_started, because attempt 3 missed a `#[path]` test file. (b) In `## Follow-ups`, delete the `send` never retries ... (aos-llm stream) item. (c) In `## Changes`, add a line for this follow-up that names T-0067 and the provider.rs change, and mark the attempt-2 clause `(4) Never retries after output has begun: (unchecked)` as superseded. (d) In `## KB notes`, add a verified invariant: `send` never retries after output has begun, enforced by crates/aos-llm/src/transport_tests.rs::stream_not_retried_after_body_started. Leave every other report line as it is. Do not touch tasks/T-0056.json; it stays `blocked`, and the orchestrator decides its status. Write your own report tasks/reports/T-0067.md as usual.",
+  "why": "T-0056 failed three reviews, each time on an `(unchecked)` that an existing test already pinned. The last miss is a test in a `src/*_tests.rs` file included via `#[path]`, which a search of `tests/` dirs and `mod tests` blocks does not find. The fix is one marker and a report correction. The defect was the report claiming 'no test exists', so the report must stop saying that, or a librarian will carry the false claim into kb/modules/aos-model.md. Judgement calls: cite the test only after reading it; if it does not exercise a body-started stream with retries enabled and assert a single connection, stop and report BLOCKED instead of citing it. Edit the comment line only; `--same-code` proves no code moved. Do not re-open any other T-0056 decision, because the reviewer accepted the rest.",
+  "acceptance": [
+    "crates/aos-model/src/provider.rs has the line `send` never retries after output has begun (test: crates/aos-llm/src/transport_tests.rs::stream_not_retried_after_body_started) with the reference on one line, and no `(unchecked)` remains on that claim",
+    "`scripts/comment-lint.sh crates/aos-model` exits 0 (the new reference resolves) and `scripts/comment-lint.sh --same-code crates/aos-model/src/provider.rs` exits 0",
+    "`cargo clippy -p aos-model --all-targets -- -D warnings` and `RUSTDOCFLAGS='-D warnings' cargo doc -p aos-model --no-deps` pass",
+    "tasks/reports/T-0056.md cites stream_not_retried_after_body_started, no longer says that claim has no test, and no longer lists it under Follow-ups",
+    "tasks/T-0056.json still has `status: blocked`"
+  ],
+  "scope": {
+    "read": [
+      "crates/aos-model/src/provider.rs",
+      "crates/aos-llm/src/transport_tests.rs",
+      "tasks/reports/T-0056.md",
+      "scripts/comment-lint.sh"
+    ],
+    "write": [
+      "crates/aos-model/src/provider.rs",
+      "tasks/reports/T-0056.md"
+    ]
+  },
+  "deps": [],
+  "complexity": 2,
+  "risk": "low",
+  "tier": "haiku",
+  "effort": "high",
+  "advisor": false,
+  "context_budget_tokens": 8000,
+  "kb_refs": [
+    "aos-model",
+    "comment-cleanup-over-deletes-contracts"
+  ],
+  "verify": [
+    "rg -q 'send` never retries after output has begun \\(test: crates/aos-llm/src/transport_tests\\.rs::stream_not_retried_after_body_started\\)' crates/aos-model/src/provider.rs",
+    "! rg -q 'never retries after output has begun.*\\(unchecked\\)' crates/aos-model/src/provider.rs",
+    "scripts/comment-lint.sh crates/aos-model",
+    "scripts/comment-lint.sh --same-code crates/aos-model/src/provider.rs",
+    "cargo fmt --all --check",
+    "cargo clippy -p aos-model --all-targets -- -D warnings",
+    "RUSTDOCFLAGS='-D warnings' cargo doc -p aos-model --no-deps",
+    "rg -q 'stream_not_retried_after_body_started' tasks/reports/T-0056.md",
+    "! rg -q 'no test anywhere' tasks/reports/T-0056.md",
+    "! rg -q 'never retries after output has begun \\(aos-llm stream\\)' tasks/reports/T-0056.md",
+    "rg -q '^## KB notes' tasks/reports/T-0056.md",
+    "jq -e '.status == \"blocked\"' tasks/T-0056.json"
+  ],
+  "attempts": [
+    {
+      "n": 1,
+      "tier": "haiku",
+      "effort": "high",
+      "advisor": false,
+      "result": "pass",
+      "reason": "cites aos-llm stream_not_retried_after_body_started; all 12 verify green",
+      "date": "2026-12-01",
+      "report": "tasks/reports/T-0067.md"
+    }
+  ]
+}

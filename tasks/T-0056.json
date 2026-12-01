@@ -1,7 +1,7 @@
 {
   "id": "T-0056",
   "title": "aos-model comments for agents (spend ledger hazards kept)",
-  "status": "todo",
+  "status": "done",
   "milestone": "M2",
   "kind": "doc-comments",
   "goal": "Apply the comment policy to crates/aos-model (aos-model). Keep the hazard on `pub struct Reservation` in src/spend.rs: dropping it without `settle` keeps the full reserved amount charged; cite the test that pins it or `(unchecked)`. The rustdoc warning `unresolved link to fake::FakeProvider` comes from the src/lib.rs `//!`, which is deleted. The `fake` module is feature-gated: clippy, tests and rustdoc run with `--features fake` as well. Rustdoc: T-0065 adds `RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps` to scripts/check.sh, so this card leaves its files with zero rustdoc warnings; in a rewritten `///` put bracketed text such as `argv[0]` in backticks and never link a public doc to a private item (name it in backticks). Comment policy (owner decision 2026-12-01), apply it exactly: (1) Plain `//` comments: none anywhere in crates/ (tests included). Content worth keeping moves into a `///` on the item, into kb/, or is deleted. (2) `//!` module/crate docs: deleted. Orientation lives in kb/modules/<crate>.md. Exception: none. (3) `///` doc comments survive only when they carry something an agent cannot get from the name, signature, types or tests: an invariant, a contract (pre/postcondition, ordering, idempotence), a unit, or a hazard (e.g. \"dropping a Reservation keeps it charged in full\"). One or two terse lines, no prose, no restating the name/type, no history. Each invariant states its enforcement: append `(test: <path>::<name>)` or `(unchecked)`. Doc comments that are only restatements are deleted. Doc comments that contradict the code are fixed to match the code. (4) compile_fail doctests that pin privacy (aos-llm) stay; they are tests. Reference format: `<path>` is the test's file relative to the crate root (`src/spend.rs`, `tests/seam.rs`), or relative to the repo root when it starts with `crates/` (a test in another crate); `<name>` is the module path inside that file ending in the test fn (`tests::cap_is_never_exceeded`); several references are comma-separated inside one `(test: ...)`; a reference stays on one line. Cite only a test that exists and really exercises the claim (read it); otherwise write `(unchecked)`. kb/modules/<crate>.md already lists tests per invariant; reuse them after checking. Behaviour must not change: edit comment lines only (blank lines and rustfmt reflow are fine); no code, test body, attribute, name, signature or visibility change, no new test; `scripts/comment-lint.sh --same-code` enforces it. Never edit kb/: in the report's `## KB notes`, list every fact from a removed `//!` or `//` that is worth keeping and is not already in kb/modules/<crate>.md (or write `none`), and every doc you fixed because it contradicted the code.",
@@ -27,7 +27,8 @@
   },
   "deps": [
     "T-0053",
-    "T-0054"
+    "T-0054",
+    "T-0067"
   ],
   "complexity": 2,
   "risk": "low",
@@ -51,5 +52,46 @@
     "RUSTDOCFLAGS='-D warnings' cargo doc -p aos-model --no-deps --features fake",
     "rg -q '^## KB notes' tasks/reports/T-0056.md"
   ],
-  "attempts": []
+  "attempts": [
+    {
+      "n": 1,
+      "tier": "sonnet",
+      "effort": "low",
+      "advisor": false,
+      "result": "fail",
+      "reason": "tested send/Opaque/Cost claims marked unchecked; reserve ordering mis-cited; 3 contracts deleted",
+      "date": "2026-12-01",
+      "report": "tasks/reports/T-0056.md"
+    },
+    {
+      "n": 2,
+      "tier": "opus",
+      "effort": "low",
+      "advisor": false,
+      "result": "fail",
+      "reason": "requests() order tested in aos-harness but marked unchecked; before-I/O cites circular seam stand-in",
+      "date": "2026-12-01",
+      "report": "tasks/reports/T-0056.md"
+    },
+    {
+      "n": 3,
+      "tier": "opus",
+      "effort": "low",
+      "advisor": false,
+      "result": "fail",
+      "reason": "send no-retry marked unchecked; pinned by aos-llm transport_tests::stream_not_retried_after_body_started",
+      "date": "2026-12-01",
+      "report": "tasks/reports/T-0056.md"
+    },
+    {
+      "n": 4,
+      "tier": "haiku",
+      "effort": "high",
+      "advisor": false,
+      "result": "pass",
+      "reason": "finished by T-0067; combined review PASS under (unchecked)=no test cited",
+      "date": "2026-12-01",
+      "report": "tasks/reports/T-0067.md"
+    }
+  ]
 }

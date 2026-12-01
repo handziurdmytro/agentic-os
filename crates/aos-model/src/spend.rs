@@ -1,8 +1,3 @@
-//! Hard per-run spend cap and request rate limit shared by every provider adapter.
-//!
-//! Reserve-then-settle: a caller reserves its worst-case cost before a billed call and settles
-//! the actual cost afterwards, so concurrent callers can never overspend together.
-
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -16,18 +11,19 @@ const DEFAULT_RPM: u32 = 30;
 const VAR_SPEND: &str = "AOS_MAX_SPEND_USD";
 const VAR_RPM: &str = "AOS_MAX_REQUESTS_PER_MINUTE";
 
-/// Errors of the spend ledger. Display shows micro-USD numbers only.
+/// Display shows micro-USD numbers only
+/// (test: src/spend.rs::tests::spend_error_display_shows_amounts_only).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum SpendError {
-    /// The reservation would push the charged total past the cap.
     #[error("spend cap {} micro-USD exceeded: charged {}, requested {}", cap.0, spent.0, requested.0)]
     BudgetExceeded {
         cap: MicroUsd,
         spent: MicroUsd,
         requested: MicroUsd,
     },
-    /// Too many reservations were admitted in the last 60 seconds.
+    /// Sliding 60 s window (test: src/spend.rs::tests::rate_limit_trips_and_recovers);
+    /// `retry_after_ms` is at least 1 (unchecked).
     #[error(
         "rate limit of {max_per_minute} requests per minute reached; retry in {retry_after_ms} ms"
     )]
@@ -35,7 +31,7 @@ pub enum SpendError {
         max_per_minute: u32,
         retry_after_ms: u64,
     },
-    /// A limit setting is unparsable, zero or overflowing.
+    /// Unparsable, zero or overflowing (test: src/spend.rs::tests::env_rejects_invalid_and_zero).
     #[error("invalid limit {var}: {reason}")]
     InvalidLimit {
         var: &'static str,
@@ -43,8 +39,8 @@ pub enum SpendError {
     },
 }
 
-/// The per-run limits. Invariant: `cap > 0` and `max_requests_per_minute > 0`; there is no
-/// unlimited value.
+/// `cap > 0` and `max_requests_per_minute > 0`; there is no unlimited value
+/// (test: src/spend.rs::tests::env_rejects_invalid_and_zero).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpendLimit {
     pub cap: MicroUsd,
@@ -52,12 +48,12 @@ pub struct SpendLimit {
 }
 
 impl SpendLimit {
-    /// Reads the limits from the process environment.
     pub fn from_env() -> Result<Self, SpendError> {
         Self::from_lookup(|name| std::env::var(name).ok())
     }
 
-    /// Reads the limits through `lookup` (absent -> defaults: $5.00 and 30 requests/minute).
+    /// Absent settings default to $5.00 and 30 requests/minute
+    /// (test: src/spend.rs::tests::env_defaults_to_five_dollars_and_30_rpm).
     pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<Self, SpendError> {
         let cap = match lookup(VAR_SPEND) {
             None => DEFAULT_CAP,
@@ -120,9 +116,12 @@ struct State {
     admitted: VecDeque<Instant>,
 }
 
-/// Shared spend ledger, used as `Arc<SpendLedger>`. Invariant: `reserve` never admits a
-/// reservation that would take `charged` (settled plus outstanding) past the cap; only `settle`
-/// with an actual above its reservation can exceed it, because that money is already spent.
+/// Used as `Arc<SpendLedger>`. `reserve` never admits a reservation that would take `charged` past
+/// the cap
+/// (test: src/spend.rs::tests::over_cap_reservation_rejected, src/spend.rs::tests::concurrent_reservations_never_exceed_cap);
+/// only `settle` with an actual
+/// above its reservation can exceed it, because that money is already spent
+/// (test: src/spend.rs::tests::settle_lowers_charge_to_actual).
 #[derive(Debug)]
 pub struct SpendLedger {
     limit: SpendLimit,
@@ -130,7 +129,6 @@ pub struct SpendLedger {
 }
 
 impl SpendLedger {
-    /// A ledger with nothing charged.
     pub fn new(limit: SpendLimit) -> SpendLedger {
         SpendLedger {
             limit,
@@ -145,7 +143,9 @@ impl SpendLedger {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Reserves `worst_case`; fails when the cap or the request rate would be exceeded.
+    /// A refused call changes no state
+    /// (test: src/spend.rs::tests::over_cap_reservation_rejected, src/spend.rs::tests::rate_limit_trips_and_recovers).
+    /// The cap is checked before the rate limit, so a budget refusal consumes no rate slot (unchecked).
     pub fn reserve(self: &Arc<Self>, worst_case: MicroUsd) -> Result<Reservation, SpendError> {
         self.reserve_at(worst_case, Instant::now())
     }
@@ -194,24 +194,24 @@ impl SpendLedger {
         })
     }
 
-    /// Settled spend plus every outstanding reservation.
+    /// Settled spend plus every outstanding reservation
+    /// (test: src/spend.rs::tests::over_cap_reservation_rejected, src/spend.rs::tests::settle_lowers_charge_to_actual).
     pub fn charged(&self) -> MicroUsd {
         MicroUsd(self.lock().charged)
     }
 
-    /// Headroom left under the cap (saturating at zero).
+    /// Saturates at zero (test: src/spend.rs::tests::settle_lowers_charge_to_actual).
     pub fn remaining(&self) -> MicroUsd {
         MicroUsd(self.limit.cap.0.saturating_sub(self.lock().charged))
     }
 
-    /// The limits this ledger enforces.
     pub fn limit(&self) -> SpendLimit {
         self.limit
     }
 }
 
-/// A claim on the ledger for one billed call. Invariant: its amount stays charged until
-/// `settle`; dropping it without settling keeps the full reserved amount charged.
+/// Hazard: dropping a `Reservation` without `settle` keeps the full reserved amount charged
+/// (test: src/spend.rs::tests::dropped_reservation_stays_charged).
 #[derive(Debug)]
 pub struct Reservation {
     ledger: Arc<SpendLedger>,
@@ -219,13 +219,12 @@ pub struct Reservation {
 }
 
 impl Reservation {
-    /// The reserved worst-case amount.
     pub fn amount(&self) -> MicroUsd {
         self.amount
     }
 
-    /// Replaces the reserved amount with `actual`; an `actual` above the reservation is
-    /// charged in full, even past the cap.
+    /// An `actual` above the reservation is charged in full, even past the cap
+    /// (test: src/spend.rs::tests::settle_lowers_charge_to_actual).
     pub fn settle(self, actual: MicroUsd) {
         let mut st = self.ledger.lock();
         st.charged = st

@@ -1,12 +1,10 @@
-//! Per-model capabilities.
-
 use serde::{Deserialize, Serialize};
 
 use crate::chat::ChatRequest;
 use crate::error::{Error, Result};
 
-/// What one model supports. Invariant: a `false` flag means requests hinting that feature must be
-/// rejected with `Error::Unsupported`, never silently degraded.
+/// A `false` flag means a request hinting that feature is rejected with `Error::Unsupported`
+/// (test: tests/seam.rs::unsupported_hint_rejected_before_send).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelCapabilities {
     /// Tokens.
@@ -22,8 +20,8 @@ pub struct ModelCapabilities {
 }
 
 impl ModelCapabilities {
-    /// Returns `Unsupported` naming the first hinted feature this model lacks, checked in the
-    /// order effort, output_schema, cache, advisor, tools.
+    /// Names the first missing feature, checked in the order effort, output_schema, cache,
+    /// advisor, tools (test: src/capabilities.rs::tests::names_first_missing_feature_in_order).
     pub fn check(&self, req: &ChatRequest) -> Result<()> {
         let missing = if req.effort.is_some() && !self.effort {
             Some("effort")

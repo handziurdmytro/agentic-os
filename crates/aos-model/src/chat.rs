@@ -1,5 +1,3 @@
-//! Neutral chat types. No provider wire format appears here.
-
 use std::collections::HashSet;
 
 use aos_core::{Effort, MicroUsd, ModelRef};
@@ -8,7 +6,7 @@ use serde_json::Value;
 
 use crate::error::{Error, Result};
 
-/// Author of a message. Invariant: system text travels in `ChatRequest::system`, not as a role.
+/// System text travels in `ChatRequest::system`, not as a role (unchecked).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
@@ -16,8 +14,10 @@ pub enum Role {
     Assistant,
 }
 
-/// One piece of content. Invariant: `Opaque` is valid only for the `ModelRef` that produced it and
-/// is carried verbatim; unknown part types deserialize to `Unknown`.
+/// `Opaque` is valid only for the `ModelRef` that produced it
+/// (test: tests/seam.rs::foreign_opaque_rejected) and is carried verbatim
+/// (test: crates/aos-llm/tests/provider.rs::thinking_round_trips_as_opaque).
+/// Unknown part types deserialize to `Unknown` (test: tests/seam.rs::unknown_part_round_trips).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[non_exhaustive]
@@ -43,14 +43,14 @@ pub enum Part {
     Unknown,
 }
 
-/// A message. Invariant: `parts` are in provider order.
+/// `parts` are in provider order (unchecked).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ChatMessage {
     pub role: Role,
     pub parts: Vec<Part>,
 }
 
-/// A tool offered to the model. Invariant: `input_schema` is a JSON Schema object.
+/// `input_schema` is a JSON Schema object (unchecked).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ToolSpec {
     pub name: String,
@@ -58,15 +58,18 @@ pub struct ToolSpec {
     pub input_schema: Value,
 }
 
-/// Prompt-cache breakpoint. Invariant: `after_message` indexes into `ChatRequest::messages`.
+/// `after_message` indexes into `ChatRequest::messages`
+/// (test: src/chat.rs::tests::rejects_duplicate_tools_and_bad_cache_index).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CacheHint {
     pub after_message: usize,
 }
 
-/// A provider-neutral request. Invariant (checked by [`ChatRequest::validate`]): messages
-/// non-empty, `max_output_tokens > 0`, unique tool names, opaque parts belong to `model`, cache
-/// hints in range. Optional fields are hints: a model that lacks the feature rejects the request.
+/// `validate` requires messages non-empty, `max_output_tokens > 0`, unique tool names, opaque parts
+/// of `model` and cache hints in range
+/// (test: src/chat.rs::tests::rejects_empty_messages_and_zero_tokens, src/chat.rs::tests::rejects_duplicate_tools_and_bad_cache_index, src/chat.rs::tests::rejects_foreign_opaque_even_nested).
+/// Optional fields are hints: a model
+/// that lacks the feature rejects the request (test: tests/seam.rs::unsupported_hint_rejected_before_send, src/fake.rs::tests::rejected_request_not_recorded_and_script_kept).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ChatRequest {
     pub model: ModelRef,
@@ -97,7 +100,7 @@ fn check_opaque(parts: &[Part], request_model: &ModelRef) -> Result<()> {
 }
 
 impl ChatRequest {
-    /// Structural validation; performs no I/O.
+    /// Performs no I/O (unchecked).
     pub fn validate(&self) -> Result<()> {
         if self.messages.is_empty() {
             return Err(Error::InvalidRequest("messages must not be empty".into()));
@@ -133,7 +136,7 @@ impl ChatRequest {
     }
 }
 
-/// Why generation stopped. Unknown reasons deserialize to `Other`.
+/// Unknown reasons deserialize to `Other` (test: src/chat.rs::tests::unknown_variants_deserialize).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
@@ -146,7 +149,7 @@ pub enum StopReason {
     Other,
 }
 
-/// Token usage. Invariant: counts are as reported by the provider, never estimated.
+/// Counts are as reported by the provider, never estimated (unchecked).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Usage {
     pub input: u64,
@@ -155,8 +158,9 @@ pub struct Usage {
     pub cache_write: u64,
 }
 
-/// Cost of one response. Invariant: `Free` means a free tier (tokens still recorded); `Unknown`
-/// means no price is available, which is not the same as zero.
+/// `Unknown` means no price is available, which is not zero
+/// (test: crates/aos-harness/tests/agent.rs::per_turn_spend_logged).
+/// `Free` means a free tier; tokens are still recorded (unchecked).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum Cost {
@@ -165,8 +169,8 @@ pub enum Cost {
     Unknown,
 }
 
-/// A provider-neutral response. Invariant: `model` is the model that produced `parts`; `Opaque`
-/// parts are verbatim and must be replayed only to that model.
+/// `model` produced `parts`; `Opaque` parts are verbatim and must be replayed only to that model
+/// (test: crates/aos-llm/tests/provider.rs::thinking_round_trips_as_opaque, tests/seam.rs::foreign_opaque_rejected).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ChatResponse {
     pub model: ModelRef,

@@ -1,5 +1,3 @@
-//! Scripted provider for consumer tests (feature `fake`).
-
 use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
 
@@ -10,9 +8,11 @@ use crate::chat::{ChatRequest, ChatResponse};
 use crate::error::{Error, Result};
 use crate::provider::ModelProvider;
 
-/// Replays scripted results in order and records every request that passed validation.
-/// Invariant: runs the same provider/validate/capability checks as a real adapter, so a request
-/// that fails them is neither recorded nor consumes a scripted result.
+/// Runs the same provider/validate/capability checks as a real adapter: a request that fails them
+/// is neither recorded nor consumes a scripted result
+/// (test: src/fake.rs::tests::rejected_request_not_recorded_and_script_kept).
+/// An exhausted script returns a non-retryable `Provider` error
+/// (test: src/fake.rs::tests::script_replays_in_order_then_exhausted).
 pub struct FakeProvider {
     id: ProviderId,
     caps: HashMap<String, ModelCapabilities>,
@@ -22,7 +22,8 @@ pub struct FakeProvider {
 }
 
 impl FakeProvider {
-    /// A provider with no models; `count_tokens` returns `token_count`.
+    /// A provider with no models; `count_tokens` returns `token_count`
+    /// (test: tests/seam.rs::fake_replays_and_records).
     pub fn new(id: ProviderId, token_count: u64) -> Self {
         Self {
             id,
@@ -38,14 +39,13 @@ impl FakeProvider {
         self
     }
 
-    /// Queues the result of a future `send`.
     pub fn push(&self, result: Result<ChatResponse>) {
         if let Ok(mut q) = self.script.lock() {
             q.push_back(result);
         }
     }
 
-    /// Requests accepted so far, in order.
+    /// Accepted requests in send order (test: crates/aos-harness/tests/agent.rs::runs_tool_then_completes).
     pub fn requests(&self) -> Vec<ChatRequest> {
         self.seen.lock().map(|s| s.clone()).unwrap_or_default()
     }
@@ -147,7 +147,6 @@ mod tests {
         }
     }
 
-    /// Model "full" supports every hint and exact counting; model "bare" supports none.
     fn scripted_fake() -> FakeProvider {
         FakeProvider::new(pid(), 42)
             .with_model("full", caps(true))
