@@ -2,13 +2,13 @@
 id: adr-0016-comments-for-agents
 type: adr
 title: Comments are for agents: no plain comments, gated doc comments
-summary: Crate comments are for agents only; no //, //! or trailing comments. A /// only states an invariant, contract, unit or hazard, and each invariant ends with (test: ...) or (unchecked).
+summary: Crate comments are for agents only; no //, //! or trailing comments. A /// states an invariant, contract, unit or hazard, ending in (test: ...) or (unchecked) = no test cited, not proof of absence.
 tags: [decision, comments, docs, lint, rules]
-related: [invariants, trait-seam, adr-0005-markdown-kb-tantivy, comment-lint-blind-spots]
-sources: [tasks/T-0054.json, tasks/reports/T-0054.md, tasks/T-0053.json, tasks/T-0065.json, .claude/rules/rust.md, CLAUDE.md, .claude/agents/aos-reviewer.md, scripts/comment-lint.sh, scripts/test-comment-lint.sh, scripts/check.sh]
+related: [invariants, trait-seam, adr-0005-markdown-kb-tantivy, comment-lint-blind-spots, comment-cleanup-over-deletes-contracts]
+sources: [tasks/T-0054.json, tasks/reports/T-0054.md, tasks/T-0053.json, tasks/T-0055.json, tasks/T-0056.json, tasks/T-0065.json, .claude/rules/rust.md, CLAUDE.md, .claude/agents/aos-reviewer.md, scripts/comment-lint.sh, scripts/test-comment-lint.sh, scripts/check.sh]
 status: draft
 confidence: verified
-last_verified: 2026-12-01@591c61f
+last_verified: 2026-12-01@0b6743a
 decision: proposed
 ---
 # ADR-0016: Comments are for agents: no plain comments, gated doc comments
@@ -30,7 +30,15 @@ agents. T-0053 added `scripts/comment-lint.sh`, which checks the mechanical part
    a contract (pre/postcondition, ordering, idempotence), a unit, or a hazard. One or two terse lines.
    A doc that contradicts the code is fixed to match the code.
 3. Each invariant ends with its enforcement: `(test: <path>::<name>)` or `(unchecked)`. The path is
-   relative to the crate root, or to the repo root when it starts with `crates/`.
+   relative to the crate root, or to the repo root when it starts with `crates/`. `(unchecked)` means
+   "no test cited", not "no test exists anywhere". The writer cites a test they know exercises the
+   claim, and otherwise writes `(unchecked)`. Nobody searches the whole workspace to prove a test is
+   absent. The reviewer fails only on a wrong citation (unresolved, or not exercising the claim on a
+   real implementation), never because a test for an `(unchecked)` claim exists somewhere.
+   Rationale (owner decision, 2026-12-01): under the old meaning T-0055 needed 2 attempts and T-0056
+   failed all 3, because each review found another test in another crate. Proving absence is an
+   open-ended search, and the cost per verified card grew. The new rule is deterministic:
+   `scripts/comment-lint.sh` R4 still verifies that every cited test resolves.
 4. `compile_fail` doctests that pin privacy are tests and stay. `missing_docs` stays off.
 5. `scripts/comment-lint.sh [paths]` fails on `//`, `//!`, `////`, trailing and block comments, and on
    a `(test: ...)` reference that does not resolve. The aos-reviewer judges content (item 5).

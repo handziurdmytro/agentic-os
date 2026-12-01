@@ -55,7 +55,8 @@ scripts/             check.sh, task.sh, kb-index.sh, kb-lint.sh, test-hooks.sh
 - Public cross-crate types: `Serialize + Deserialize`.
 - Comments are for agents: no `//` or `//!` in crates/; a `///` only for an invariant, contract,
   unit or hazard, never restating the name or type; each invariant ends with
-  `(test: <path>::<name>)` or `(unchecked)` (details: `.claude/rules/rust.md`; gate:
+  `(test: <path>::<name>)` or `(unchecked)` (= no test cited, not proof of absence; details:
+  `.claude/rules/rust.md`; gate:
   `scripts/comment-lint.sh`).
 - Stay inside the active card's write scope. If the scope is wrong, stop and report the gap; never
   route around the hook with Bash.

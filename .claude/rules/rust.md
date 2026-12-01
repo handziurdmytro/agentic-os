@@ -27,7 +27,9 @@ paths:
 - Each invariant ends with its enforcement: `(test: <path>::<name>)` or `(unchecked)`. `<path>` is
   the test file relative to the crate root (`src/spend.rs`), or to the repo root when it starts
   with `crates/`; `<name>` is the module path ending in the test fn (`tests::cap_holds`); several
-  references are comma-separated; a reference stays on one line.
+  references are comma-separated; a reference stays on one line. `(unchecked)` means "no test
+  cited", not "no test exists": cite a test you know exercises the claim, otherwise write
+  `(unchecked)`. Never search the whole workspace to prove a test is absent.
 - `compile_fail` doctests that pin privacy are tests and stay. `missing_docs` is off on purpose.
 - `scripts/comment-lint.sh [paths]` (run by `scripts/check.sh`) fails on `//`, `//!`, `////`,
   trailing and block comments, and on a `(test: ...)` reference that does not resolve.

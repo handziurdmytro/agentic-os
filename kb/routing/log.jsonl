@@ -59,3 +59,10 @@
 {"id":"T-0052","kind":"cli","complexity":3,"tier":"sonnet","effort":"medium","advisor":false,"result":"pass","attempts":2,"cost_usd":null,"date":"2026-12-01"}
 {"id":"T-0053","kind":"script","complexity":3,"tier":"sonnet","effort":"medium","advisor":false,"result":"pass","attempts":1,"cost_usd":null,"date":"2026-12-01"}
 {"id":"T-0054","kind":"rules","complexity":2,"tier":"haiku","effort":"high","advisor":false,"result":"pass","attempts":1,"cost_usd":null,"date":"2026-12-01"}
+{"id":"T-0055","kind":"doc-comments","complexity":2,"tier":"sonnet","effort":"low","advisor":false,"result":"fail","attempts":1,"cost_usd":null,"date":"2026-12-01"}
+{"id":"T-0055","kind":"doc-comments","complexity":2,"tier":"opus","effort":"low","advisor":false,"result":"pass","attempts":2,"cost_usd":null,"date":"2026-12-01"}
+{"id":"T-0056","kind":"doc-comments","complexity":2,"tier":"sonnet","effort":"low","advisor":false,"result":"fail","attempts":1,"cost_usd":null,"date":"2026-12-01"}
+{"id":"T-0056","kind":"doc-comments","complexity":2,"tier":"opus","effort":"low","advisor":false,"result":"fail","attempts":2,"cost_usd":null,"date":"2026-12-01"}
+{"id":"T-0056","kind":"doc-comments","complexity":2,"tier":"opus","effort":"low","advisor":false,"result":"fail","attempts":3,"cost_usd":null,"date":"2026-12-01"}
+{"id":"T-0056","kind":"doc-comments","complexity":2,"tier":"haiku","effort":"high","advisor":false,"result":"pass","attempts":4,"cost_usd":null,"date":"2026-12-01"}
+{"id":"T-0067","kind":"doc-comments","complexity":2,"tier":"haiku","effort":"high","advisor":false,"result":"pass","attempts":1,"cost_usd":null,"date":"2026-12-01"}

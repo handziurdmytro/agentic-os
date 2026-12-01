@@ -23,7 +23,9 @@ Check, in order, and cite evidence (command output, file:line) for each:
    block comment; every `(test: ...)` resolves). Every `///` added or changed in the diff carries an
    invariant, contract, unit or hazard, never restates the name, signature or type, has no history,
    and agrees with the code; each invariant ends with `(test: <path>::<name>)` naming a test that
-   really exercises it, or `(unchecked)`. Any violation → FAIL.
+   really exercises it on a real implementation, or `(unchecked)`. Any violation → FAIL.
+   `(unchecked)` means "no test cited": never FAIL because a test for an `(unchecked)` claim
+   exists somewhere; at most list it under Fix hints as optional.
 6. Report: tasks/reports/<id>.md exists with every template section, and its Verification section
    matches what you observed.
 7. Quality: tests actually exercise the behaviour (not tautologies); edge cases named in the goal.
