@@ -30,8 +30,10 @@ pub enum AppError {
     DbInsideWorkdir { db: PathBuf, workdir: PathBuf },
     #[error("model {0} is not served by the provider")]
     UnknownModel(String),
-    #[error("sandbox bwrap is not available yet")]
-    SandboxUnavailable,
+    #[error(
+        "bubblewrap unavailable: {0}; rerun with --sandbox none (every bash call will then need approval)"
+    )]
+    SandboxUnavailable(String),
     #[error("cannot determine the state directory: set XDG_STATE_HOME or HOME or pass --db")]
     NoStateDir,
     #[error("invalid argument: {0}")]
@@ -60,7 +62,7 @@ impl AppError {
             AppError::BadWorkdir(_)
             | AppError::DbInsideWorkdir { .. }
             | AppError::UnknownModel(_)
-            | AppError::SandboxUnavailable
+            | AppError::SandboxUnavailable(_)
             | AppError::NoStateDir
             | AppError::InvalidArgument(_)
             | AppError::Spend(_) => 2,
@@ -90,9 +92,30 @@ pub struct RunOpts {
     pub sandbox: SandboxChoice,
 }
 
-/// Whether the bash tool runs confined (filesystem and network). False until T-0052.
-pub fn bash_is_confined(_choice: SandboxChoice, _network: bool) -> bool {
-    false
+/// Sandbox settings of one invocation. Invariant: `ro_paths` and `network` only matter for
+/// `SandboxChoice::Bwrap`; `network` defaults to off.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SandboxConfig {
+    pub choice: SandboxChoice,
+    pub ro_paths: Vec<PathBuf>,
+    pub network: bool,
+}
+
+impl SandboxConfig {
+    /// `choice` with no extra paths and no network.
+    pub fn new(choice: SandboxChoice) -> Self {
+        Self {
+            choice,
+            ro_paths: Vec::new(),
+            network: false,
+        }
+    }
+}
+
+/// Whether bash runs confined (filesystem and network): true only for bubblewrap with network
+/// off. Only then is bash Reversible and runs without approval.
+pub fn bash_is_confined(choice: SandboxChoice, network: bool) -> bool {
+    choice == SandboxChoice::Bwrap && !network
 }
 
 /// Exit code for a run end reason.
@@ -204,22 +227,30 @@ async fn build_loop(
     deps: &Deps,
     log: Arc<dyn EventLog>,
     workdir: &Path,
-    choice: SandboxChoice,
+    cfg: &SandboxConfig,
 ) -> Result<AgentLoop, AppError> {
-    if choice == SandboxChoice::Bwrap {
-        return Err(AppError::SandboxUnavailable);
-    }
-    let network = false;
+    let choice = cfg.choice;
+    let network = cfg.network;
+    let confinement = match choice {
+        SandboxChoice::None => Confinement::None,
+        SandboxChoice::Bwrap => Confinement::Bubblewrap {
+            extra_ro_paths: cfg.ro_paths.clone(),
+        },
+    };
     let sandbox = Arc::new(LocalSandbox::default());
     let id = sandbox
         .create(SandboxSpec {
             repo: workdir.to_path_buf(),
             base_rev: None,
-            confinement: Confinement::None,
+            confinement,
             network,
             max_memory_bytes: None,
         })
-        .await?;
+        .await
+        .map_err(|e| match e {
+            aos_sandbox::Error::Unavailable(reason) => AppError::SandboxUnavailable(reason),
+            other => AppError::Sandbox(other),
+        })?;
     let tracker = Arc::new(ReadTracker::new());
     let tools = ToolSet::new(vec![
         Arc::new(ReadFile::new(tracker.clone())),
@@ -263,6 +294,18 @@ pub async fn run_task(
     db: &Path,
     out: &mut (dyn Write + Send),
 ) -> Result<i32, AppError> {
+    let cfg = SandboxConfig::new(opts.sandbox);
+    run_task_with(opts, &cfg, deps, db, out).await
+}
+
+/// Like `run_task` with explicit sandbox settings (`opts.sandbox` is ignored in favour of `cfg`).
+pub async fn run_task_with(
+    opts: RunOpts,
+    cfg: &SandboxConfig,
+    deps: Deps,
+    db: &Path,
+    out: &mut (dyn Write + Send),
+) -> Result<i32, AppError> {
     let workdir = canonical_workdir(&opts.workdir)?;
     check_db_outside(db, &workdir)?;
     if deps.provider.capabilities(&opts.model).is_none() {
@@ -271,7 +314,7 @@ pub async fn run_task(
     let model = ModelRef::new(deps.provider.provider().clone(), opts.model.clone())
         .map_err(|e| AppError::InvalidArgument(e.to_string()))?;
     let log = open_log(db).await?;
-    let agent = build_loop(&deps, log, &workdir, opts.sandbox).await?;
+    let agent = build_loop(&deps, log, &workdir, cfg).await?;
     let raw_id = opts.session.unwrap_or_else(|| {
         let ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -321,6 +364,19 @@ pub async fn resume_task(
     db: &Path,
     out: &mut (dyn Write + Send),
 ) -> Result<i32, AppError> {
+    let cfg = SandboxConfig::new(SandboxChoice::None);
+    resume_task_with(session, max_turns, &cfg, deps, db, out).await
+}
+
+/// Like `resume_task` with explicit sandbox settings; the tool set must match the logged one.
+pub async fn resume_task_with(
+    session: &str,
+    max_turns: u32,
+    cfg: &SandboxConfig,
+    deps: Deps,
+    db: &Path,
+    out: &mut (dyn Write + Send),
+) -> Result<i32, AppError> {
     let session = SessionId::new(session).map_err(|e| AppError::InvalidArgument(e.to_string()))?;
     let log = open_log(db).await?;
     let events = log.read(&session, 0).await?;
@@ -355,7 +411,7 @@ pub async fn resume_task(
             db.display()
         ),
     )?;
-    let agent = build_loop(&deps, log, &workdir, SandboxChoice::None).await?;
+    let agent = build_loop(&deps, log, &workdir, cfg).await?;
     let outcome = {
         let shared = Mutex::new(&mut *out);
         let ledger = deps.ledger.clone();
@@ -419,6 +475,14 @@ mod tests {
         ));
         let other = tempfile::tempdir().unwrap();
         assert!(check_db_outside(&other.path().join("e.db"), &work).is_ok());
+    }
+
+    #[test]
+    fn bash_confined_only_with_bwrap_and_no_network() {
+        assert!(bash_is_confined(SandboxChoice::Bwrap, false));
+        assert!(!bash_is_confined(SandboxChoice::Bwrap, true));
+        assert!(!bash_is_confined(SandboxChoice::None, false));
+        assert!(!bash_is_confined(SandboxChoice::None, true));
     }
 
     #[test]

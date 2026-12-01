@@ -2,13 +2,13 @@
 id: aos-cli
 type: module
 title: aos-cli
-summary: Binary `aos`: run, resume and events over the in-process harness; terminal approver and plain-line spend output. Composition root for the Anthropic adapter. Ratatui TUI deferred.
-tags: [module, cli]
-related: [aos-kernel, aos-api, aos-harness, aos-tools, aos-store, aos-model, aos-llm-provider, aos-sandbox, adr-0009-provider-neutral-model-seam, adr-0011-per-run-spend-ledger, adr-0014-irreversible-tool-approval-and-sandbox-policy, adr-0015-spend-carried-across-resume]
-sources: [crates/aos-cli/src/lib.rs, crates/aos-cli/src/main.rs, crates/aos-cli/src/app.rs, crates/aos-cli/src/args.rs, crates/aos-cli/src/approve.rs, crates/aos-cli/src/render.rs, crates/aos-cli/README.md, crates/aos-cli/Cargo.toml, crates/aos-cli/tests/e2e.rs, crates/aos-cli/tests/fixtures, tasks/T-0050.json, tasks/T-0051.json]
+summary: Binary `aos`: run, resume and events over the in-process harness; bubblewrap by default, bash Reversible only when confined; terminal approver. Composition root for the Anthropic adapter.
+tags: [module, cli, sandbox]
+related: [aos-kernel, aos-api, aos-harness, aos-tools, aos-store, aos-model, aos-llm-provider, aos-sandbox, adr-0009-provider-neutral-model-seam, adr-0011-per-run-spend-ledger, adr-0014-irreversible-tool-approval-and-sandbox-policy, adr-0015-spend-carried-across-resume, resume-sandbox-flags-not-logged]
+sources: [crates/aos-cli/src/lib.rs, crates/aos-cli/src/main.rs, crates/aos-cli/src/app.rs, crates/aos-cli/src/args.rs, crates/aos-cli/src/approve.rs, crates/aos-cli/src/render.rs, crates/aos-cli/README.md, crates/aos-cli/Cargo.toml, crates/aos-cli/tests/e2e.rs, crates/aos-cli/tests/fixtures, tasks/T-0050.json, tasks/T-0051.json, tasks/T-0052.json]
 status: active
 confidence: verified
-last_verified: 2026-12-01@0c6c105
+last_verified: 2026-12-01@cdf5479
 ---
 # aos-cli
 
@@ -23,7 +23,8 @@ the network.
 - aos-store — `SqliteEventLog` (the db); reads the log for `resume` and `events`.
 - aos-model — `SpendLedger`, `SpendLimit::from_env`, `ModelProvider::capabilities`.
 - aos-tools — the six model tools; `Bash` gets the sandbox and a confinement flag.
-- aos-sandbox — `LocalSandbox` (in place, `Confinement::None`, no network).
+- aos-sandbox — `LocalSandbox` with `Confinement::Bubblewrap { extra_ro_paths }` (default) or
+  `Confinement::None`; network flag from `--network`.
 - aos-llm-provider (via `aos_llm`) — named only in `main.rs`, never in `app.rs` or `args.rs`.
 
 ## Invariants
@@ -33,6 +34,12 @@ the network.
 - The db must not sit inside the workdir, so `bash` cannot touch the log. `check_db_outside` compares
   the canonical parent of the db with the canonical workdir; `run` and `resume` both call it.
   Test: `app::tests::db_inside_workdir_refused`.
+- Default sandbox is `bwrap` (`args.rs`, `--sandbox` default; test `args::tests::sandbox_defaults_to_bwrap`,
+  T-0052). A missing bwrap fails before the session is created with `AppError::SandboxUnavailable`, exit 2,
+  message `bubblewrap unavailable: <reason>; rerun with --sandbox none (...)`. No silent fallback (ADR-0014).
+- `app::bash_is_confined(choice, network)` is true only for `Bwrap` with network off. Only then is bash
+  Reversible and runs without a prompt; every other combination makes bash Irreversible. Test:
+  `app::tests::bash_confined_only_with_bwrap_and_no_network` (all four combinations; T-0052).
 - Exit codes: 0 completed, 1 runtime error, 2 configuration error, 3 budget exceeded (also a `resume`
   whose prior spend already exceeds the cap), 4 turn limit, 5 rate limited, 6 model stopped. Mapping is
   `app::exit_code(RunEndReason)`; test: `app::tests::exit_codes_map_reasons`. `AppError::exit_code`
@@ -40,7 +47,7 @@ the network.
 - `resume` charges the session's earlier spend to the new ledger with `reserve(prior)` then `settle(prior)`
   before any model call (ADR-0015, amends ADR-0011). Test: tests/e2e.rs::e2e_resume_after_turn_limit
   (T-0051, 2026-12-01): a fresh ledger at the resumed `/v1/messages` call already holds the first run's
-  summed `ModelResponded` cost; the reserve/settle order itself is read in `app::resume_task`.
+  summed `ModelResponded` cost; the reserve/settle order itself is read in `app::resume_task_with`.
 - Irreversible tool calls need an explicit `y`/`yes`; there is no auto-approve flag. Non-interactive
   (stdin or stderr not a TTY) denies without reading stdin or printing a prompt. Only `y`/`yes`
   (trimmed, case-insensitive) allows; EOF, read error, write error or a panicked read denies
@@ -51,12 +58,17 @@ the network.
   `unpriced_turn_says_unpriced`; T-0049).
 
 ## Known gaps (open)
-- `resume` always rebuilds the toolset with `SandboxChoice::None`, because the sandbox choice is not
-  written to the log. `--sandbox bwrap` is refused today (`AppError::SandboxUnavailable`), so no session
-  can yet be confined. When T-0052 enables bwrap, resume must read the confinement from the session
-  config or refuse; otherwise a confined session silently resumes unconfined (ADR-0014 forbids fallback).
-  Owner decision needed on how the choice is persisted (verified by reading `app::resume_task`, 2026-12-01).
-- `bash_is_confined` returns false for every input until the sandbox card lands.
+- The sandbox choice (`--sandbox`, `--ro-path`, `--network`) is not written to the event log. `resume`
+  takes the same flags again, and `main.rs` passes them to `app::resume_task_with`. Omitting them on
+  resume uses the default `bwrap` with network off, so a session first run with `--sandbox none` or
+  `--network` can silently resume with different confinement and bash risk. The shape of the fix is
+  an owner decision (persist the choice in the log, or refuse resume without the flags). Verified by
+  reading `app::resume_task_with` and `main.rs`, 2026-12-01 (T-0052). Gotcha: resume-sandbox-flags-not-logged.
+- Reviewer follow-ups (T-0052, not scheduled):
+  - `RunOpts.sandbox` is redundant: `run_task_with` ignores it in favour of `SandboxConfig`.
+  - The library `resume_task` wrapper defaults to `SandboxChoice::None`. Only tests/e2e.rs calls it, so
+    the library default is unconfined while the CLI default is bwrap.
+  - No test covers the bubblewrap-unavailable path (`AppError::SandboxUnavailable`, exit 2).
 - No live run exists: tests/e2e.rs (T-0051) uses wiremock, so a real-key run is still owner-only.
 
 ## Decisions (cheap to reverse)
@@ -67,10 +79,13 @@ the network.
 - The db-inside-workdir check canonicalizes the deepest existing ancestor, so a db directory that does not
   exist yet is still checked, without creating it first — T-0050, 2026-11-30.
 - `--effort` has no default; when absent the provider's own default applies — T-0050, 2026-11-30.
+- `--sandbox` defaults to `bwrap` and `--network` defaults off; the sandbox flags are on both `run` and
+  `resume` — T-0052, 2026-12-01.
 
 ## Status
 M2 (T-0050): `run`, `resume` and `events` are wired in `app.rs` and `main.rs`; `args.rs` holds the clap
 definitions. Plain lines, no TUI (ratatui deferred). Unit tests plus tests/e2e.rs (T-0051: run, budget
-stop, resume, denied bash; wiremock Anthropic, real SqliteEventLog, offline). Config is
-read from `AOS_MAX_SPEND_USD`, `AOS_MAX_REQUESTS_PER_MINUTE`, `XDG_STATE_HOME`/`HOME`; user docs in
+stop, resume, denied bash; wiremock Anthropic, real SqliteEventLog, offline). M2 T-0052 (2026-12-01):
+bubblewrap default with `--ro-path` and `--network`; `resume` takes the same flags. Config is read from
+`AOS_MAX_SPEND_USD`, `AOS_MAX_REQUESTS_PER_MINUTE`, `XDG_STATE_HOME`/`HOME`; user docs in
 `crates/aos-cli/README.md`.

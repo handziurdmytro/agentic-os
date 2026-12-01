@@ -40,6 +40,7 @@ profile and probe — `crates/aos-sandbox/src/bwrap.rs` (T-0047), used for `Conf
 - M0: trait + spec/exec types.
 - M2 T-0041 (2026-11-30): LocalSandbox, in-place only. `base_rev: Some(_)` returns Unsupported.
 - M2 T-0047 (2026-11-30): `Confinement::Bubblewrap` implemented: `bwrap_argv` wraps every command, `probe` runs in `create`, `LocalSandbox::with_bwrap_program` sets the program (default `bwrap`). Public shapes are final for M2.
+- M2 T-0052 (2026-12-01): aos-cli defaults to `Confinement::Bubblewrap` and passes `extra_ro_paths` and network from the flags; no change in this crate. The sandbox choice is not logged, so resume can change confinement (aos-cli Known gaps).
 - Landlock, memory limits: later (T-0047 why). Git worktrees: M3.
 
 ## Decisions (cheap to reverse)

@@ -1,7 +1,7 @@
 {
   "id": "T-0052",
   "title": "aos-cli: --sandbox bwrap by default; bash Reversible only when confined",
-  "status": "todo",
+  "status": "done",
   "milestone": "M2",
   "kind": "cli",
   "goal": "In crates/aos-cli/src/args.rs: change the `--sandbox` default to `bwrap` and add `--ro-path <PATH>` (repeatable, extra read-only paths for the sandbox, e.g. a toolchain dir) and `--network` (bool flag, default off). In src/app.rs: `SandboxChoice::Bubblewrap` creates the LocalSandbox with `Confinement::Bubblewrap { extra_ro_paths }` and `network` from the flag. If bwrap is unavailable, fail before the session is created with exit 2 and the message `bubblewrap unavailable: <reason>; rerun with --sandbox none (every bash call will then need approval)`. There is no silent fallback. `bash_is_confined(choice, network)` returns true only for Bubblewrap with network off. On resume, the sandbox choice is not logged in M2, so `resume` takes the same `--sandbox/--ro-path/--network` flags and the logged tool names still have to match. Update README.md (sandbox modes, what each does to bash risk, the toolchain caveat with --ro-path). Unit tests: `args::tests::sandbox_defaults_to_bwrap`, `app::tests::bash_confined_only_with_bwrap_and_no_network` (all four combinations).",
@@ -19,12 +19,14 @@
       "crates/aos-cli/README.md",
       "crates/aos-sandbox/src/lib.rs",
       "crates/aos-sandbox/src/local.rs",
-      "crates/aos-tools/src/bash.rs"
+      "crates/aos-tools/src/bash.rs",
+      "crates/aos-cli/src/main.rs"
     ],
     "write": [
       "crates/aos-cli/src/args.rs",
       "crates/aos-cli/src/app.rs",
-      "crates/aos-cli/README.md"
+      "crates/aos-cli/README.md",
+      "crates/aos-cli/src/main.rs"
     ]
   },
   "deps": [
@@ -48,8 +50,30 @@
     "cargo run -q -p aos-cli -- run --help | grep -q -- '--ro-path'",
     "cargo run -q -p aos-cli -- run --help | grep -q -- '--network'",
     "grep -q -- '--sandbox none' crates/aos-cli/README.md",
+    "rg -q 'run_task_with' crates/aos-cli/src/main.rs && rg -q 'resume_task_with' crates/aos-cli/src/main.rs && rg -q 'ro_paths' crates/aos-cli/src/main.rs && rg -q 'network' crates/aos-cli/src/main.rs",
     "cargo clippy -p aos-cli --all-targets -- -D warnings",
     "scripts/check.sh"
   ],
-  "attempts": []
+  "attempts": [
+    {
+      "n": 1,
+      "tier": "sonnet",
+      "effort": "medium",
+      "advisor": false,
+      "result": "fail",
+      "reason": "scope gap: --ro-path/--network/resume flags parsed but not wired; wiring needs crates/aos-cli/src/main.rs (not in scope.write)",
+      "date": "2026-12-01",
+      "report": "tasks/reports/T-0052.md"
+    },
+    {
+      "n": 2,
+      "tier": "sonnet",
+      "effort": "medium",
+      "advisor": false,
+      "result": "pass",
+      "reason": "main.rs wired after scope fix; all 8 verify green; no unconfined fallback",
+      "date": "2026-12-01",
+      "report": "tasks/reports/T-0052.md"
+    }
+  ]
 }

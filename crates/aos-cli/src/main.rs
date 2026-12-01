@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use aos_cli::app::{self, AppError, Deps, RunOpts};
+use aos_cli::app::{self, AppError, Deps, RunOpts, SandboxConfig};
 use aos_cli::approve::TerminalApprover;
 use aos_cli::args::{Cli, Command};
 use aos_llm::{AnthropicProvider, ClientConfig};
@@ -56,6 +56,11 @@ async fn dispatch(cli: Cli) -> Result<i32, Failure> {
         Command::Run(a) => {
             let db = db_path(a.db)?;
             let deps = deps()?;
+            let cfg = SandboxConfig {
+                choice: a.sandbox,
+                ro_paths: a.ro_paths,
+                network: a.network,
+            };
             let opts = RunOpts {
                 task: a.task,
                 workdir: a.workdir,
@@ -66,12 +71,17 @@ async fn dispatch(cli: Cli) -> Result<i32, Failure> {
                 session: a.session,
                 sandbox: a.sandbox,
             };
-            app::run_task(opts, deps, &db, &mut out).await?
+            app::run_task_with(opts, &cfg, deps, &db, &mut out).await?
         }
         Command::Resume(a) => {
             let db = db_path(a.db)?;
             let deps = deps()?;
-            app::resume_task(&a.session, a.max_turns, deps, &db, &mut out).await?
+            let cfg = SandboxConfig {
+                choice: a.sandbox,
+                ro_paths: a.ro_paths,
+                network: a.network,
+            };
+            app::resume_task_with(&a.session, a.max_turns, &cfg, deps, &db, &mut out).await?
         }
         Command::Events(a) => {
             let db = db_path(a.db)?;

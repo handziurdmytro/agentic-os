@@ -81,8 +81,15 @@ pub struct RunArgs {
     /// Session id; generated when absent.
     #[arg(long)]
     pub session: Option<String>,
-    #[arg(long, value_enum, default_value = "none")]
+    /// Where bash runs; `none` is unconfined and every bash call then needs approval.
+    #[arg(long, value_enum, default_value = "bwrap")]
     pub sandbox: SandboxChoice,
+    /// Extra read-only path inside the sandbox (repeatable), e.g. a toolchain directory.
+    #[arg(long = "ro-path")]
+    pub ro_paths: Vec<PathBuf>,
+    /// Allow network inside the sandbox (bash then needs approval for every call).
+    #[arg(long)]
+    pub network: bool,
 }
 
 /// Arguments of `resume`.
@@ -93,6 +100,13 @@ pub struct ResumeArgs {
     pub max_turns: u32,
     #[arg(long)]
     pub db: Option<PathBuf>,
+    /// Must match the original run; the choice is not logged.
+    #[arg(long, value_enum, default_value = "bwrap")]
+    pub sandbox: SandboxChoice,
+    #[arg(long = "ro-path")]
+    pub ro_paths: Vec<PathBuf>,
+    #[arg(long)]
+    pub network: bool,
 }
 
 /// Arguments of `events`.
@@ -122,7 +136,34 @@ mod tests {
         assert_eq!(a.model, "claude-sonnet-5-5");
         assert_eq!(a.max_turns, 30);
         assert_eq!(a.max_output_tokens, 16000);
-        assert_eq!(a.sandbox, SandboxChoice::None);
+        assert_eq!(a.sandbox, SandboxChoice::Bwrap);
         assert!(a.effort.is_none() && a.db.is_none() && a.session.is_none());
+    }
+
+    #[test]
+    fn sandbox_defaults_to_bwrap() {
+        let cli = Cli::try_parse_from(["aos", "run", "t", "--workdir", "/w"]).unwrap();
+        let Command::Run(a) = cli.command else {
+            panic!("expected run");
+        };
+        assert_eq!(a.sandbox, SandboxChoice::Bwrap);
+        assert!(!a.network && a.ro_paths.is_empty());
+        let cli = Cli::try_parse_from([
+            "aos",
+            "resume",
+            "s",
+            "--ro-path",
+            "/a",
+            "--ro-path",
+            "/b",
+            "--network",
+        ])
+        .unwrap();
+        let Command::Resume(r) = cli.command else {
+            panic!("expected resume");
+        };
+        assert_eq!(r.ro_paths.len(), 2);
+        assert!(r.network);
+        assert_eq!(r.sandbox, SandboxChoice::Bwrap);
     }
 }

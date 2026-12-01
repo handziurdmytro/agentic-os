@@ -8,12 +8,27 @@ SQLite, prints per-turn spend and the remaining budget, and stops cleanly when t
 ```
 aos run <TASK> --workdir <DIR> [--model claude-sonnet-5-5] [--effort low|medium|high|xhigh|max]
         [--max-turns 30] [--max-output-tokens 16000] [--db PATH] [--session ID]
-        [--sandbox none|bwrap]
-aos resume <SESSION> [--max-turns 30] [--db PATH]
+        [--sandbox bwrap|none] [--ro-path PATH]... [--network]
+aos resume <SESSION> [--max-turns 30] [--db PATH] [--sandbox bwrap|none] [--ro-path PATH]... [--network]
 aos events <SESSION> [--db PATH]
 ```
 
-`--sandbox bwrap` is not available yet (exit 2); `none` runs `bash` in place, unconfined.
+## Sandbox modes
+
+| Mode | Effect on `bash` | Risk |
+|---|---|---|
+| `--sandbox bwrap` (default) | Runs under bubblewrap: writes only inside the workdir, no HOME, no network. | Reversible: runs without approval. |
+| `--sandbox bwrap --network` | Same, with network access. | Irreversible: approval per call (denied when non-interactive). |
+| `--sandbox none` | Runs in place, unconfined. | Irreversible: bash needs approval for every call. |
+
+If bubblewrap is unavailable the run fails before the session is created (exit 2) with
+`bubblewrap unavailable: <reason>; rerun with --sandbox none (every bash call will then need
+approval)`. There is no silent fallback to unconfined.
+
+Toolchain caveat: the sandbox sees only a minimal system view, so tools installed elsewhere (for
+example `~/.cargo`, `~/.rustup`, an nvm directory) are missing. Expose them read-only with
+`--ro-path <DIR>` (repeatable). The sandbox choice is not logged, so `resume` takes the same
+`--sandbox/--ro-path/--network` flags.
 
 ## Environment
 
