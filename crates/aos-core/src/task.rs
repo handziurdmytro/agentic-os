@@ -1,17 +1,14 @@
-//! Task nodes and the task graph produced by the planner.
-
 use crate::{Budget, NodeId, RequestId};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-/// Planner-assigned difficulty, 1 (mechanical) ..= 5 (architecture/security). Picks the starting
-/// rung of the routing ladder. Invariant: always within 1..=5.
+/// 1 (mechanical) to 5 (architecture/security), also when deserialized; picks the starting rung.
+/// (test: src/task.rs::tests::complexity_bounds)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "u8", into = "u8")]
 pub struct Complexity(u8);
 
 impl Complexity {
-    /// Creates a complexity; fails outside 1..=5.
     pub fn new(value: u8) -> crate::Result<Self> {
         if (1..=5).contains(&value) {
             Ok(Self(value))
@@ -38,7 +35,7 @@ impl From<Complexity> for u8 {
     }
 }
 
-/// Blast radius of a node. Invariant: `High` nodes get an Opus judge in verification.
+/// `High` nodes get an Opus judge in verification. (unchecked)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Risk {
@@ -50,52 +47,44 @@ pub enum Risk {
     High,
 }
 
-/// Files a node may read and write, as repo-relative globs. Invariant: nodes that may run in
-/// parallel have non-overlapping `write` sets (checked by the planner).
+/// Repo-relative globs. Nodes that may run in parallel have non-overlapping `write` sets,
+/// checked by the planner. (unchecked)
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Scope {
-    /// Globs the context assembler may load.
+    /// What the context assembler may load.
     pub read: Vec<String>,
-    /// Globs the executor may modify.
+    /// What the executor may modify.
     pub write: Vec<String>,
 }
 
-/// Lifecycle of a node. Invariant: `Passed` and `Blocked` are terminal for an attempt chain.
+/// `Passed` and `Blocked` are terminal for an attempt chain. (unchecked)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NodeStatus {
-    /// Waiting for dependencies.
     Pending,
-    /// Dependencies passed; can be scheduled.
+    /// All deps `Passed`; can be scheduled.
     Ready,
-    /// An attempt is executing.
     Running,
-    /// An attempt is being verified.
     Verifying,
-    /// Verified.
     Passed,
     /// Escalation exhausted; returned to the planner.
     Blocked,
 }
 
-/// One independently verifiable unit of work: one conversation on one model per attempt.
-/// Invariant: `acceptance` and `verify` are non-empty; `deps` reference nodes of the same graph.
+/// `acceptance` and `verify` are non-empty; `deps` reference nodes of the same graph. (unchecked)
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskNode {
     pub id: NodeId,
     pub title: String,
-    /// Node kind, used to bucket routing statistics.
+    /// Buckets routing statistics.
     pub kind: String,
-    /// What must be true when the node is done.
     pub goal: String,
-    /// Checkable acceptance criteria (1..=5).
+    /// 1 to 5 checkable criteria. (unchecked)
     pub acceptance: Vec<String>,
     pub scope: Scope,
-    /// Nodes that must pass first.
+    /// Must pass before this node runs.
     pub deps: Vec<NodeId>,
-    /// Difficulty.
     pub complexity: Complexity,
-    /// Blast radius.
     pub risk: Risk,
     /// Commands that must all exit 0.
     pub verify: Vec<String>,
@@ -104,17 +93,17 @@ pub struct TaskNode {
     pub budget: Budget,
 }
 
-/// The planner's decomposition of one request. Invariant (after aos-planner validation):
-/// node ids are unique, deps resolve inside the graph, and the dependency relation is acyclic.
+/// After planner validation: node ids are unique, deps resolve inside the graph, and the
+/// dependency relation is acyclic. (unchecked)
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskGraph {
     pub request: RequestId,
-    /// Nodes, in planner order.
     pub nodes: Vec<TaskNode>,
 }
 
 impl TaskGraph {
-    /// Nodes not in `done` whose dependencies are all in `done`.
+    /// Nodes not in `done` whose deps are all in `done`, in planner order.
+    /// (test: src/task.rs::tests::ready_respects_deps)
     pub fn ready<'a>(&'a self, done: &BTreeSet<NodeId>) -> Vec<&'a TaskNode> {
         self.nodes
             .iter()

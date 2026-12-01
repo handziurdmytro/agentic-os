@@ -1,10 +1,8 @@
-//! Model tiers, effort levels and routing-ladder rungs (kb/decisions/ADR-0004).
-
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-/// Model family. Invariant: the derived order is cheapest → strongest.
+/// The derived order is cheapest to strongest. (unchecked)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Tier {
@@ -18,7 +16,8 @@ pub enum Tier {
     Fable,
 }
 
-/// Thinking effort (`output_config.effort`). Invariant: the derived order is least → most effort.
+/// Thinking effort, sent as `output_config.effort`; the derived order is least to most effort.
+/// (unchecked)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Effort {
@@ -29,48 +28,41 @@ pub enum Effort {
     Max,
 }
 
-/// A model configuration for one node conversation. Invariant: fixed for the whole conversation
-/// (tools and top-level effort never change inside a node); `advisor`, when set, is at least as
-/// capable as `tier`.
+/// Fixed for the whole conversation (tools and top-level effort never change inside a node);
+/// `advisor`, when set, is at least as capable as `tier`. (unchecked)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ModelChoice {
-    /// Executor model family.
     pub tier: Tier,
-    /// Executor effort.
     pub effort: Effort,
-    /// Advisor model family, if the advisor tool is enabled.
+    /// `Some` only when the advisor tool is enabled.
     pub advisor: Option<Tier>,
 }
 
-/// One rung of the routing ladder. Invariant: `NoLlm` is the cheapest rung.
+/// `NoLlm` is the cheapest rung. (unchecked)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Rung {
-    /// T0: deterministic tooling only (rustfmt, rg, cargo, scripts).
+    /// Deterministic tooling only (rustfmt, rg, cargo, scripts).
     NoLlm,
     Model(ModelChoice),
 }
 
-/// Error raised when a [`ProviderId`] or [`ModelRef`] is malformed.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ModelRefError {
-    /// A provider id not matching `^[a-z][a-z0-9-]{0,31}$`.
     #[error("invalid provider id {0:?}: must match ^[a-z][a-z0-9-]{{0,31}}$")]
     InvalidProviderId(String),
-    /// A model name that is empty.
     #[error("model name must not be empty")]
     EmptyModel,
 }
 
-/// Provider identifier. Invariant: matches `^[a-z][a-z0-9-]{0,31}$`; checked on construction and
-/// on deserialization.
+/// Matches `^[a-z][a-z0-9-]{0,31}$`, also when deserialized.
+/// (test: src/model.rs::tests::provider_id_accepts_valid, src/model.rs::tests::provider_id_rejects_invalid, src/model.rs::tests::provider_id_deserialize_validates)
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct ProviderId(String);
 
 impl ProviderId {
-    /// Validates and wraps `id`.
     pub fn new(id: impl Into<String>) -> Result<Self, ModelRefError> {
         let id = id.into();
         let mut chars = id.chars();
@@ -108,8 +100,8 @@ impl fmt::Display for ProviderId {
     }
 }
 
-/// A model on a specific provider. Invariant: `model` is non-empty; displayed as
-/// `provider/model`.
+/// `model` is non-empty, also when deserialized; displayed as `provider/model`.
+/// (test: src/model.rs::tests::model_ref_display_and_validation)
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "RawModelRef")]
 pub struct ModelRef {
@@ -131,7 +123,6 @@ impl TryFrom<RawModelRef> for ModelRef {
 }
 
 impl ModelRef {
-    /// Fails with [`ModelRefError::EmptyModel`] when `model` is empty.
     pub fn new(provider: ProviderId, model: impl Into<String>) -> Result<Self, ModelRefError> {
         let model = model.into();
         if model.is_empty() {

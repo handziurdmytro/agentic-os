@@ -4,11 +4,11 @@ type: module
 title: aos-core
 summary: Shared domain vocabulary: ids, TaskNode/TaskGraph, Budget/Spend/MicroUsd, Capability, Event, Tier/Effort/ModelChoice/Rung, BoxFuture. No I/O.
 tags: [module, core]
-related: [adr-0002-event-log-source-of-truth, adr-0007-boxfuture-trait-seams, adr-0013-event-vocabulary-tool-call-protocol, forward-compatible-serde, serde-unit-unknown-variant-rewrites-value, invariants]
-sources: [crates/aos-core/src/lib.rs, crates/aos-core/Cargo.toml, crates/aos-core/src/event.rs::EventKind, crates/aos-core/src/event.rs::RunEndReason, tasks/T-0037.json]
+related: [adr-0002-event-log-source-of-truth, adr-0004-routing-ladder, adr-0007-boxfuture-trait-seams, adr-0013-event-vocabulary-tool-call-protocol, adr-0016-comments-for-agents, forward-compatible-serde, serde-unit-unknown-variant-rewrites-value, invariants]
+sources: [crates/aos-core/src/lib.rs, crates/aos-core/Cargo.toml, crates/aos-core/src/event.rs::EventKind, crates/aos-core/src/event.rs::RunEndReason, crates/aos-core/src/capability.rs::Capability, tasks/T-0037.json, tasks/T-0055.json]
 status: active
 confidence: verified
-last_verified: 2026-11-30@9fb2622
+last_verified: 2026-12-01@0b6743a
 ---
 # aos-core
 
@@ -18,22 +18,29 @@ Seam: none (types only); `BoxFuture` is the async return type of every seam — 
 - serde, serde_json, thiserror — the only external deps allowed (I6)
 
 ## Invariants
-- Ids are non-empty, also when deserialized (check: src/ids.rs::tests::empty_id_is_rejected_on_construct_and_deserialize)
-- Complexity is always 1..=5, also when deserialized (check: src/task.rs::tests::complexity_bounds)
-- Unknown EventKind deserializes to Unknown (check: src/event.rs::tests::unknown_event_kind_deserializes)
-- M2 event kinds round-trip and their `type` tags are snake_case (check: src/event.rs::tests::m2_kinds_round_trip, src/event.rs::tests::m2_kind_tags_are_snake_case)
-- Unknown RunEndReason deserializes to Unknown; it re-serializes as "unknown", so logs are never rewritten (check: src/event.rs::tests::run_end_reason_unknown_deserializes)
-- Session config (`SessionStarted`: model, effort, tools, max_output_tokens) is a log fact, not a type guarantee; refusing a changed resume is the harness's job (inferred from doc comments; ADR-0013 item 6)
+- Ids are non-empty, also when deserialized (test: src/ids.rs::tests::empty_id_is_rejected_on_construct_and_deserialize; the test names NodeId, all four ids share one macro)
+- Complexity is always 1..=5, also when deserialized (test: src/task.rs::tests::complexity_bounds)
+- Unknown EventKind deserializes to Unknown (test: src/event.rs::tests::unknown_event_kind_deserializes)
+- M2 event kinds round-trip and their `type` tags are snake_case (test: src/event.rs::tests::m2_kinds_round_trip, src/event.rs::tests::m2_kind_tags_are_snake_case)
+- Unknown RunEndReason deserializes to Unknown; it re-serializes as "unknown", so logs are never rewritten (test: src/event.rs::tests::run_end_reason_unknown_deserializes)
+- Session config (`SessionStarted`: model, effort, tools, max_output_tokens) is a log fact, not a type guarantee. Resume takes model, effort and max_output_tokens from the log and refuses only a changed tool set (test: crates/aos-harness/tests/resume.rs::resume_refuses_changed_tool_set, crates/aos-harness/tests/resume.rs::resumed_request_equals_live_next_request; ADR-0013 item 6)
+- Irreversible tool calls are logged `ToolStarted -> ToolApproval -> ToolFinished`; only `approved: true` runs the tool (test: crates/aos-harness/tests/resume.rs::resume_runs_unstarted_calls, crates/aos-harness/tests/agent.rs::irreversible_denied_by_default, crates/aos-harness/tests/agent.rs::irreversible_runs_when_approved). That ToolApproval is appended before the tool has any effect is unchecked
+- `ModelResponded.spend` is the spend of one response, not a running total (test: crates/aos-harness/tests/agent.rs::per_turn_spend_logged); the harness sums it (test: crates/aos-harness/src/state.rs::tests::spend_sums_all_turns)
+- `RunStarted.max_turns` is the ceiling of one invocation, not of the session (unchecked)
 - ModelResponded.message is raw JSON, not a typed ChatMessage: aos-core cannot depend on aos-model (I6); the harness owns the typed projection (verified: src/event.rs::EventKind)
-- TaskGraph::ready returns nodes whose deps are all done (check: src/task.rs::tests::ready_respects_deps)
-- Money is integer micro-USD; Budget::allows checks only max_cost in M0 (check: untested beyond types)
+- TaskGraph::ready returns nodes whose deps are all done (test: src/task.rs::tests::ready_respects_deps)
+- Money is integer micro-USD; Budget::allows checks only max_cost in M0 (unchecked beyond types)
+- Budget.max_context_tokens applies to each model call (unchecked); a Budget field of None inherits from the parent, never unlimited (unchecked)
+- Capabilities only grant; absence denies. They are not enforced before M6 (inferred from the Capability doc; unchecked)
+- Capability Read/Write take repo-relative globs; Exec names argv[0] only, not a shell command; Mcp calls go through the credential proxy (unchecked, doc contracts)
 
 ## Status
 M0: real types with unit tests; fields will grow as M1–M4 need them.
-M2: seven session/turn/tool/run-end EventKind variants and RunEndReason added (T-0037), not yet written by any writer.
-Open: `Exec` doc in src/capability.rs:13 has `argv[0]` unbackticked, so rustdoc parses `[0]` as an intra-doc link (`unresolved link to 0`); cargo doc is not in the gate (see gotcha rustdoc-private-links-ungated). Verified by reading the source line; found by T-0037.
-Open: the doc comment on `EventKind::ToolApproval` (src/event.rs) says approval precedes `ToolStarted`. The harness and ADR-0013 put `ToolStarted` first. Owner decision pending; see ADR-0013 Open items (found by T-0046 review, 2026-11-30).
+M2: seven session/turn/tool/run-end EventKind variants and RunEndReason added (T-0037); written by the harness (aos-harness).
+Resolved 2026-12-01 (T-0055): the `ToolApproval` doc in src/event.rs said approval precedes `ToolStarted`. It now states the code and harness order, option (a) of ADR-0013 Open items. The doc had contradicted the code since T-0046.
+Resolved 2026-12-01 (T-0055): `argv[0]` in the `Exec` doc of src/capability.rs is backticked, so `cargo doc -p aos-core --no-deps` is warning-free. The gate runs cargo doc only after T-0065.
 
 ## Decisions (cheap to reverse)
 - 2026-11-29: ids validate via `serde(try_from = "String")`, so invalid ids never deserialize.
 - 2026-11-29: `Event.at_unix_ms` is supplied by the writer; aos-core reads no clock.
+- 2026-12-01: doc comments in crates/aos-core are for agents only (ADR-0016). Module orientation lives here, not in `//!`.

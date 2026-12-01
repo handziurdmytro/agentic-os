@@ -8,7 +8,7 @@ related: [adr-0002-event-log-source-of-truth, adr-0009-provider-neutral-model-se
 sources: [tasks/T-0037.json, tasks/T-0040.json, tasks/T-0042.json, tasks/T-0046.json, tasks/T-0048.json, crates/aos-core/src/event.rs, crates/aos-core/src/lib.rs, crates/aos-harness/src/agent.rs, crates/aos-harness/tests/agent.rs, CLAUDE.md]
 status: draft
 confidence: verified
-last_verified: 2026-11-30@9c6f413
+last_verified: 2026-12-01@0b6743a
 decision: proposed
 ---
 # ADR-0013: Event vocabulary and tool-call protocol for sessions
@@ -63,7 +63,7 @@ resumed request must match what a live run would have sent. Also, `aos-core` can
 - Allow model or tool set to change on resume: breaks I8 and invalidates the prompt cache
   (gotcha api-cache-invalidators). Rejected.
 
-## Open items (for the owner)
+## Resolved items
 - Event order for irreversible calls. Item 3 and the code agree: `ToolStarted`, then `ToolApproval`,
   then `ToolFinished` (read: crates/aos-harness/src/agent.rs::AgentLoop::dispatch; test:
   crates/aos-harness/tests/agent.rs::irreversible_denied_by_default). The doc comment on
@@ -72,10 +72,13 @@ resumed request must match what a live run would have sent. Also, `aos-core` can
   Observed effect of the current order: a call the user denies is logged as started, and a crash
   while the approver is waiting leaves a started call with no result. Resume treats that call as
   interrupted and never re-runs it, so no effect is repeated either way.
-- Options: (a) keep the order and change the aos-core doc comment (a code edit, outside kb/); or
-  (b) move the approval before `ToolStarted` for irreversible calls, which changes item 3 and
-  the tests. The conservative choice until the owner decides is (a) for the doc, since it changes no
-  behaviour. Status: open, raised by T-0046 review on 2026-11-30.
+- Options: (a) keep the order and change the aos-core doc comment; or (b) move the approval before
+  `ToolStarted` for irreversible calls, which changes item 3 and the tests.
+  Status: resolved as option (a) on 2026-12-01 (T-0055). The `ToolApproval` doc in
+  crates/aos-core/src/event.rs now states `ToolStarted -> ToolApproval -> ToolFinished` and that only
+  `approved: true` runs the tool. Item 3 and the code were already in agreement. Option (b) is not
+  taken. Raised by T-0046 review on 2026-11-30. Order is pinned by
+  crates/aos-harness/tests/resume.rs::resume_runs_unstarted_calls.
 
 ## Revisit when
 - A tool gets a real idempotency key or a dry-run check; then safe tools may be re-run on resume.

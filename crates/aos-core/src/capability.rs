@@ -1,24 +1,22 @@
-//! Capabilities granted to a node's sandbox and tools (enforced from M6).
-
 use serde::{Deserialize, Serialize};
 
-/// One permission. Invariant: capabilities only grant; absence denies (default-deny).
+/// Capabilities only grant; absence denies (default-deny). Not enforced before M6. (unchecked)
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Capability {
-    /// Read files matching a repo-relative glob.
+    /// Repo-relative glob.
     Read { glob: String },
-    /// Write files matching a repo-relative glob.
+    /// Repo-relative glob.
     Write { glob: String },
-    /// Run a program (argv[0]) in the sandbox.
+    /// `argv[0]` only, not a shell command.
     Exec { program: String },
-    /// Open network connections to a host.
+    /// Outbound connections to this host.
     Network { host: String },
-    /// Call one tool of one MCP server through the credential proxy.
+    /// One tool of one server, called through the credential proxy.
     Mcp { server: String, tool: String },
 }
 
-/// The capabilities of one node. Invariant: order-insensitive; duplicates are harmless.
+/// Order-insensitive; duplicates are harmless. (unchecked)
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct CapabilitySet(pub Vec<Capability>);

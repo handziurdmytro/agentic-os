@@ -1,22 +1,21 @@
-//! Events: the append-only log is the source of truth (kb/decisions/ADR-0002).
-
 use crate::{Effort, MicroUsd, ModelChoice, ModelRef, NodeId, RequestId, SessionId, Spend};
 use serde::{Deserialize, Serialize};
 
-/// One log record. Invariant: within a session, `seq` starts at 0 and increases by exactly 1;
-/// events are never modified or deleted once appended.
+/// Within a session `seq` starts at 0 and increases by exactly 1, across invocations
+/// (test: crates/aos-harness/tests/resume.rs::resume_after_turn_limit_completes).
+/// Appended events are never modified or deleted. (unchecked)
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Event {
     pub session: SessionId,
     pub seq: u64,
-    /// Milliseconds since the Unix epoch, supplied by the writer (aos-core reads no clock).
+    /// Milliseconds since the Unix epoch, supplied by the writer.
     pub at_unix_ms: i64,
     pub node: Option<NodeId>,
     pub kind: EventKind,
 }
 
-/// What happened. Invariant: logs written by newer AOS versions still deserialize — unknown
-/// kinds become [`EventKind::Unknown`] (their payload is dropped by older readers).
+/// Unknown kinds from newer versions become `Unknown` and lose their payload.
+/// (test: src/event.rs::tests::unknown_event_kind_deserializes)
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[non_exhaustive]
@@ -25,9 +24,8 @@ pub enum EventKind {
         request: RequestId,
         text: String,
     },
-    /// The router chose a model configuration for a node attempt.
     NodeRouted {
-        /// Chosen configuration (or `None` for a no-LLM rung).
+        /// `None` for a no-LLM rung.
         choice: Option<ModelChoice>,
     },
     ModelCalled {
@@ -39,97 +37,101 @@ pub enum EventKind {
         /// Failure reason carried into the next attempt.
         reason: Option<String>,
     },
-    /// Written once when a session is created. Invariant: no later event changes these values;
-    /// a resume that asks for another model, effort or tool set is refused (I8).
+    /// Written once, when the session is created. (unchecked)
+    /// Resume takes model, effort and `max_output_tokens` from this event
+    /// (test: crates/aos-harness/tests/resume.rs::resumed_request_equals_live_next_request).
+    /// A resume with a different tool set is refused
+    /// (test: crates/aos-harness/tests/resume.rs::resume_refuses_changed_tool_set).
     SessionStarted {
-        /// The request text the session works on.
         task: String,
-        /// Model fixed for every turn of the session.
         model: ModelRef,
-        /// Top-level thinking effort, `None` when the model is run without an effort setting.
+        /// `None` when the model runs without an effort setting.
         effort: Option<Effort>,
-        /// Absolute path of the working directory the tools operate in.
+        /// Absolute path.
         workdir: String,
-        /// Names of the tools offered to the model, in the order they were sent.
+        /// In the order sent to the model.
         tools: Vec<String>,
-        /// Output token ceiling sent with every model call of the session.
         max_output_tokens: u32,
     },
-    /// One per CLI invocation: the first run and every resume. Invariant: `max_turns` is the
-    /// turn ceiling for this invocation; `resumed` is false only for the first run of a session.
+    /// One per invocation (first run and every resume). (unchecked)
+    /// `resumed` is false only for the first run
+    /// (test: crates/aos-harness/tests/resume.rs::resume_after_turn_limit_completes).
     RunStarted {
+        /// Turn ceiling of this invocation only, not of the session. (unchecked)
         max_turns: u32,
-        /// True when this invocation rebuilt the session from earlier events.
         resumed: bool,
     },
-    /// One model response, recorded before any of its tool calls run. Invariant: `turn` is
-    /// 1-based and counts across the whole session; `message` is the verbatim assistant
-    /// `ChatMessage` JSON, including opaque parts (thinking blocks) that must be replayed unchanged.
+    /// Recorded before any of its tool calls run
+    /// (test: crates/aos-harness/tests/agent.rs::runs_tool_then_completes).
+    /// `turn` is 1-based and counts across the whole session. (unchecked)
     ModelResponded {
         turn: u32,
-        /// Serialized `aos_model::ChatMessage` with role `assistant`. Kept as raw JSON because
-        /// aos-core cannot depend on aos-model.
+        /// Verbatim assistant `aos_model::ChatMessage` as raw JSON (aos-core cannot depend on
+        /// aos-model); opaque parts such as thinking blocks are replayed unchanged. (unchecked)
         message: serde_json::Value,
-        /// Snake_case `aos_model::StopReason` of this response (e.g. `end_turn`, `tool_use`).
+        /// Snake_case `aos_model::StopReason`.
         stop: String,
-        /// Spend of this single response, as reported by the provider.
+        /// This response only, as reported by the provider; not cumulative.
+        /// (test: crates/aos-harness/tests/agent.rs::per_turn_spend_logged)
         spend: Spend,
         /// False when the provider reported `Cost::Unknown`; `spend.cost` is then not a price.
+        /// (test: crates/aos-harness/tests/agent.rs::per_turn_spend_logged)
         cost_known: bool,
     },
-    /// A tool call was about to run. Invariant: appended before the tool has any effect, so a
-    /// started call without a matching `ToolFinished` is never re-run on resume.
+    /// Appended before the tool has any effect, so a started call without a `ToolFinished` is
+    /// never re-run on resume (test: crates/aos-harness/tests/resume.rs::resume_never_reexecutes_started_call).
+    /// `call_id` is unique within the session. (unchecked)
     ToolStarted {
-        /// Id the model gave this call; unique within the session.
         call_id: String,
         name: String,
-        /// The tool input exactly as the model sent it.
+        /// Exactly as the model sent it.
         input: serde_json::Value,
     },
-    /// The approval decision for an irreversible tool call. Invariant: appended before the call
-    /// runs, and only a call with `approved: true` may proceed to its `ToolStarted`.
+    /// Irreversible tools only, ordered `ToolStarted -> ToolApproval -> ToolFinished`
+    /// (test: crates/aos-harness/tests/resume.rs::resume_runs_unstarted_calls).
+    /// Appended before the tool has any effect (unchecked); only `approved: true` runs the tool
+    /// (test: crates/aos-harness/tests/agent.rs::irreversible_denied_by_default, crates/aos-harness/tests/agent.rs::irreversible_runs_when_approved).
     ToolApproval {
         call_id: String,
         approved: bool,
     },
-    /// The result returned to the model for a call. Invariant: exactly one per `call_id`;
-    /// a failed tool is reported with `is_error: true`, never by ending the run.
+    /// Exactly one per `call_id`. (unchecked)
+    /// A failed tool sets `is_error: true`; it never ends the run
+    /// (test: crates/aos-harness/tests/agent.rs::tool_error_becomes_error_result).
     ToolFinished {
         call_id: String,
         /// Text the model receives as the tool result.
         content: String,
         is_error: bool,
     },
-    /// The run stopped. Invariant: appended at most once per invocation, and it is the last
-    /// event of that invocation.
+    /// The last event of its invocation (test: crates/aos-harness/tests/agent.rs::turn_limit_stops_run).
+    /// At most once per invocation. (unchecked)
     RunEnded {
         reason: RunEndReason,
-        /// Human-readable context for `reason`; never contains secrets, `None` when there is none.
+        /// Never contains secrets.
         detail: Option<String>,
     },
-    /// An event kind this version does not know.
     #[serde(other)]
     Unknown,
 }
 
-/// Why a run stopped. Invariant: unknown reasons from newer versions deserialize as
-/// [`RunEndReason::Unknown`] instead of failing the whole log read.
+/// Unknown reasons from newer versions deserialize as `Unknown`.
+/// (test: src/event.rs::tests::run_end_reason_unknown_deserializes)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RunEndReason {
-    /// The model finished its work with an end-of-turn stop.
+    /// The model ended with an end-of-turn stop.
     Completed,
-    /// The run reached the `max_turns` ceiling of its invocation.
+    /// The invocation's `max_turns` was reached.
     TurnLimit,
-    /// The spend ledger refused the next model call (ADR-0011).
+    /// The spend ledger refused the next model call.
     BudgetExceeded,
-    /// The provider rate limit stopped the run; the session can be resumed later.
+    /// The session can be resumed later.
     RateLimited,
-    /// The model stopped for a reason the harness does not continue from (e.g. refusal).
+    /// A stop the harness does not continue from, e.g. a refusal.
     ModelStopped,
-    /// The run failed on an internal or provider error; `detail` describes it.
+    /// `detail` describes the failure.
     Error,
-    /// A reason this version does not know.
     #[serde(other)]
     Unknown,
 }

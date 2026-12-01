@@ -1,5 +1,3 @@
-//! Opaque string ids.
-
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -11,7 +9,6 @@ macro_rules! id_type {
         pub struct $name(String);
 
         impl $name {
-            /// Creates an id. Fails on an empty string.
             pub fn new(raw: impl Into<String>) -> crate::Result<Self> {
                 let raw = raw.into();
                 if raw.is_empty() {
@@ -47,21 +44,27 @@ macro_rules! id_type {
 }
 
 id_type!(
-    /// One user request. Invariant: non-empty; unique within a deployment.
+    /// Non-empty, also when deserialized
+    /// (test: src/ids.rs::tests::empty_id_is_rejected_on_construct_and_deserialize).
+    /// Unique within a deployment. (unchecked)
     RequestId
 );
 id_type!(
-    /// One task node of a [`crate::TaskGraph`]. Invariant: non-empty; unique within its graph.
+    /// Non-empty, also when deserialized
+    /// (test: src/ids.rs::tests::empty_id_is_rejected_on_construct_and_deserialize).
+    /// Unique within its graph. (unchecked)
     NodeId
 );
 id_type!(
-    /// One append-only session log (one node attempt or one interactive session).
-    /// Invariant: non-empty; unique within a deployment; never reused.
+    /// One append-only log: one node attempt or one interactive session. Non-empty, also when
+    /// deserialized (test: src/ids.rs::tests::empty_id_is_rejected_on_construct_and_deserialize).
+    /// Unique within a deployment and never reused. (unchecked)
     SessionId
 );
 id_type!(
-    /// One attempt at a node (a fresh conversation on one model). Invariant: non-empty;
-    /// unique within its node.
+    /// A fresh conversation on one model. Non-empty, also when deserialized
+    /// (test: src/ids.rs::tests::empty_id_is_rejected_on_construct_and_deserialize).
+    /// Unique within its node. (unchecked)
     AttemptId
 );
 
