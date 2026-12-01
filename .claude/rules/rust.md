@@ -15,12 +15,22 @@ paths:
   or an async runtime. No dependency cycles. A new inter-crate edge needs a line in the module card.
 - Trait seams that may become network boundaries are dyn-compatible: methods return
   `aos_core::BoxFuture<'_, Result<T>>` (see kb/decisions/ADR-0007).
-- Public types crossing a crate boundary: `#[derive(Serialize, Deserialize)]` and a `///` doc comment
-  that states the invariant (what is always true of a value of this type). Error enums are exempt
-  from Serialize/Deserialize (they carry sources); events record errors as strings.
-- Comments are for agents, not people: a doc comment states an invariant, a contract, a unit or a
-  non-obvious meaning. No comment that restates a name (`/// The id.`), no narrative or history
-  comments. `missing_docs` is off on purpose; type-level invariant docs are checked in review.
+- Public types crossing a crate boundary: `#[derive(Serialize, Deserialize)]`. Error enums are
+  exempt (they carry sources); events record errors as strings.
+- Comments are for agents only. No plain `//` comments anywhere in `crates/` (tests included) and
+  no `//!` module or crate docs; orientation lives in `kb/modules/<crate>.md`. Content worth
+  keeping goes into a `///` on the item or, through the report's KB notes, into kb/.
+- A `///` doc comment exists only when it carries what the name, signature, types and tests do
+  not: an invariant, a contract (pre/postcondition, ordering, idempotence), a unit, or a hazard.
+  One or two terse lines; no prose, no restating the name or type, no history. A doc that
+  contradicts the code is fixed to match the code.
+- Each invariant ends with its enforcement: `(test: <path>::<name>)` or `(unchecked)`. `<path>` is
+  the test file relative to the crate root (`src/spend.rs`), or to the repo root when it starts
+  with `crates/`; `<name>` is the module path ending in the test fn (`tests::cap_holds`); several
+  references are comma-separated; a reference stays on one line.
+- `compile_fail` doctests that pin privacy are tests and stay. `missing_docs` is off on purpose.
+- `scripts/comment-lint.sh [paths]` (run by `scripts/check.sh`) fails on `//`, `//!`, `////`,
+  trailing and block comments, and on a `(test: ...)` reference that does not resolve.
 - Wire types (Anthropic API, MCP): unknown enum variants deserialize to an `Unknown`/`Other` variant
   via `#[serde(other)]` or keep the raw `serde_json::Value`; unknown fields are never an error
   (`deny_unknown_fields` is forbidden on wire types).

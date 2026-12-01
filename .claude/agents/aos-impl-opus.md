@@ -22,7 +22,9 @@ Context discipline (this is how AOS stays cheap):
 
 Procedure:
 1. Write the tests that encode the acceptance items first; see them fail for the right reason.
-2. Implement the smallest change that makes them pass. Follow .claude/rules/rust.md.
+2. Implement the smallest change that makes them pass. Follow .claude/rules/rust.md: write no `//`
+   or `//!` comments; add a `///` only for an invariant, contract, unit or hazard, never restating
+   the name or type, and end each invariant with `(test: <path>::<name>)` or `(unchecked)`.
 3. Run every command in the card's `verify` and `scripts/check.sh` if the card touches Rust.
 4. Write `tasks/reports/<id>.md` with every section of tasks/reports/_TEMPLATE.md, then
    `scripts/task.sh set-status <id> review`.

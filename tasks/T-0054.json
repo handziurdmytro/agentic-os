@@ -1,0 +1,57 @@
+{
+  "id": "T-0054",
+  "title": "Comment policy in CLAUDE.md, rust.md, reviewer and implementer agents",
+  "status": "done",
+  "milestone": "M2",
+  "kind": "rules",
+  "goal": "Write the owner's comment policy (2026-12-01) into the rules agents read. Use exactly these texts; markdown only, no other edits. (a) .claude/rules/rust.md: replace the two bullets that start `- Public types crossing a crate boundary` and `- Comments are for agents, not people` (lines 18-23) with:\n- Public types crossing a crate boundary: `#[derive(Serialize, Deserialize)]`. Error enums are\n  exempt (they carry sources); events record errors as strings.\n- Comments are for agents only. No plain `//` comments anywhere in `crates/` (tests included) and\n  no `//!` module or crate docs; orientation lives in `kb/modules/<crate>.md`. Content worth\n  keeping goes into a `///` on the item or, through the report's KB notes, into kb/.\n- A `///` doc comment exists only when it carries what the name, signature, types and tests do\n  not: an invariant, a contract (pre/postcondition, ordering, idempotence), a unit, or a hazard.\n  One or two terse lines; no prose, no restating the name or type, no history. A doc that\n  contradicts the code is fixed to match the code.\n- Each invariant ends with its enforcement: `(test: <path>::<name>)` or `(unchecked)`. `<path>` is\n  the test file relative to the crate root (`src/spend.rs`), or to the repo root when it starts\n  with `crates/`; `<name>` is the module path ending in the test fn (`tests::cap_holds`); several\n  references are comma-separated; a reference stays on one line.\n- `compile_fail` doctests that pin privacy are tests and stay. `missing_docs` is off on purpose.\n- `scripts/comment-lint.sh [paths]` (run by `scripts/check.sh`) fails on `//`, `//!`, `////`,\n  trailing and block comments, and on a `(test: ...)` reference that does not resolve.\n(b) CLAUDE.md, Hard rules: replace the bullet that starts `- Public cross-crate types:` and ends `and a doc comment stating their invariant.` with:\n- Public cross-crate types: `Serialize + Deserialize`.\n- Comments are for agents: no `//` or `//!` in crates/; a `///` only for an invariant, contract,\n  unit or hazard, never restating the name or type; each invariant ends with\n  `(test: <path>::<name>)` or `(unchecked)` (details: `.claude/rules/rust.md`; gate:\n  `scripts/comment-lint.sh`).\nand add a row to the Commands table after the full-gate row, first cell `Comment lint (no //, //!; test refs resolve)`, second cell the command `scripts/comment-lint.sh [paths]` in backticks like the other rows. (c) .claude/agents/aos-reviewer.md: in item 4 replace `public cross-crate types are Serialize + Deserialize with an invariant doc comment; dependency direction toward aos-core.` with `public cross-crate types are Serialize + Deserialize; dependency direction toward aos-core.`; insert a new item 5 below and renumber Report to 6 and Quality to 7:\n5. Comments: `scripts/comment-lint.sh <each changed crate dir>` exits 0 (no `//`, `//!`, trailing or\n   block comment; every `(test: ...)` resolves). Every `///` added or changed in the diff carries an\n   invariant, contract, unit or hazard, never restates the name, signature or type, has no history,\n   and agrees with the code; each invariant ends with `(test: <path>::<name>)` naming a test that\n   really exercises it, or `(unchecked)`. Any violation → FAIL.\n(d) .claude/agents/aos-impl-haiku.md, aos-impl-sonnet.md, aos-impl-opus.md: replace procedure step 2 (`2. Implement the smallest change that makes them pass. Follow .claude/rules/rust.md.`) with:\n2. Implement the smallest change that makes them pass. Follow .claude/rules/rust.md: write no `//`\n   or `//!` comments; add a `///` only for an invariant, contract, unit or hazard, never restating\n   the name or type, and end each invariant with `(test: <path>::<name>)` or `(unchecked)`.\nKeep every agent file's YAML frontmatter byte-identical. In the report's KB notes ask the librarian to update kb/architecture/invariants.md I5 (no longer requires an invariant doc comment on every public type; comment rules and their gate), kb/patterns/trait-seam.md (line about an invariant doc comment, I5), and to consider ADR-0016 `comments for agents` (decision: proposed) recording this policy.",
+  "why": "Cards T-0055..T-0064 are implemented and reviewed by agents that read these files; without the new rules a reviewer would still demand an invariant doc on every public type, and implementers would keep writing `//` notes, so the crate cleanups would regress on the next card. The texts are fixed by the planner so a cheap model only places them. Subagent definitions load at session start (kb gotcha subagents-load-at-session-start): the owner restarts Claude Code after this card before running the crate cards.",
+  "acceptance": [
+    "CLAUDE.md no longer contains `a doc comment stating their invariant` and names `scripts/comment-lint.sh` in the Commands table and the Hard rules",
+    ".claude/rules/rust.md no longer contains `Comments are for agents, not people` and contains `(test: <path>::<name>)`, `(unchecked)` and `kb/modules/<crate>.md`",
+    ".claude/agents/aos-reviewer.md no longer contains `invariant doc comment` and its item 5 names `scripts/comment-lint.sh` and `(unchecked)`",
+    "each of .claude/agents/aos-impl-{haiku,sonnet,opus}.md contains `(unchecked)` in step 2, and every agent file still starts with its `---` frontmatter",
+    "`scripts/test-hooks.sh` passes"
+  ],
+  "scope": {
+    "read": [],
+    "write": [
+      "CLAUDE.md",
+      ".claude/rules/rust.md",
+      ".claude/agents/aos-reviewer.md",
+      ".claude/agents/aos-impl-haiku.md",
+      ".claude/agents/aos-impl-sonnet.md",
+      ".claude/agents/aos-impl-opus.md"
+    ]
+  },
+  "deps": [],
+  "complexity": 2,
+  "risk": "medium",
+  "tier": "haiku",
+  "effort": "high",
+  "advisor": false,
+  "context_budget_tokens": 8000,
+  "kb_refs": [],
+  "verify": [
+    "! rg -q 'a doc comment stating their invariant' CLAUDE.md",
+    "test \"$(rg -c 'comment-lint.sh' CLAUDE.md || echo 0)\" -ge 2",
+    "! rg -q 'Comments are for agents, not people' .claude/rules/rust.md",
+    "rg -qF '(test: <path>::<name>)' .claude/rules/rust.md && rg -qF '(unchecked)' .claude/rules/rust.md && rg -qF 'kb/modules/<crate>.md' .claude/rules/rust.md",
+    "! rg -q 'invariant doc comment' .claude/agents/aos-reviewer.md && rg -q '^5\\. Comments:' .claude/agents/aos-reviewer.md && rg -q 'comment-lint.sh' .claude/agents/aos-reviewer.md && rg -qF '(unchecked)' .claude/agents/aos-reviewer.md",
+    "for t in haiku sonnet opus; do rg -qF '(unchecked)' .claude/agents/aos-impl-$t.md || exit 1; done",
+    "for f in .claude/agents/aos-*.md; do test \"$(head -1 \"$f\")\" = '---' || exit 1; done",
+    "scripts/test-hooks.sh"
+  ],
+  "attempts": [
+    {
+      "n": 1,
+      "tier": "haiku",
+      "effort": "high",
+      "advisor": false,
+      "result": "pass",
+      "reason": "rules texts applied verbatim; 8 verify green; hook tests 32/32",
+      "date": "2026-12-01",
+      "report": "tasks/reports/T-0054.md"
+    }
+  ]
+}

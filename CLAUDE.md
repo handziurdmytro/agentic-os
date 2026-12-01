@@ -12,6 +12,7 @@ Talk to the owner in Ukrainian. Code, comments, commits, cards and kb/ are in En
 | What | Command |
 |---|---|
 | Full gate (fmt, clippy -D warnings, tests) | `scripts/check.sh` |
+| Comment lint (no //, //!; test refs resolve) | `scripts/comment-lint.sh [paths]` |
 | One crate | `cargo check -p aos-core` / `cargo test -p aos-core` |
 | Card status / validate | `scripts/task.sh status` / `scripts/task.sh validate` |
 | Start / finish a card | `scripts/task.sh start T-0001` / `scripts/task.sh done T-0001` |
@@ -51,7 +52,11 @@ scripts/             check.sh, task.sh, kb-index.sh, kb-lint.sh, test-hooks.sh
   behind an explicit flag.
 - Unknown API fields and enum variants must deserialize (`#[serde(other)]` or raw `Value`).
 - No `unwrap()`/`expect()` outside tests and binaries; typed errors with `thiserror`.
-- Public cross-crate types: `Serialize + Deserialize` and a doc comment stating their invariant.
+- Public cross-crate types: `Serialize + Deserialize`.
+- Comments are for agents: no `//` or `//!` in crates/; a `///` only for an invariant, contract,
+  unit or hazard, never restating the name or type; each invariant ends with
+  `(test: <path>::<name>)` or `(unchecked)` (details: `.claude/rules/rust.md`; gate:
+  `scripts/comment-lint.sh`).
 - Stay inside the active card's write scope. If the scope is wrong, stop and report the gap; never
   route around the hook with Bash.
 - Deterministic before probabilistic: if rustfmt, rg, cargo or a script can do it, no model does it.

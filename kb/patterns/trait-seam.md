@@ -4,11 +4,11 @@ type: pattern
 title: How to add or implement a trait seam
 summary: Seams are Send + Sync traits returning aos_core::BoxFuture with a crate Error; callers hold Arc<dyn Trait>; tests above the seam use an in-memory fake.
 tags: [pattern, rust, async, traits, testing]
-related: [adr-0001-modular-monolith, adr-0007-boxfuture-trait-seams, aos-core]
-sources: [crates/aos-core/src/future.rs, crates/aos-store/src/lib.rs::EventLog, crates/aos-model/src/provider.rs::ModelProvider, kb/decisions/ADR-0009-provider-neutral-model-seam.md]
+related: [adr-0001-modular-monolith, adr-0007-boxfuture-trait-seams, aos-core, adr-0016-comments-for-agents]
+sources: [crates/aos-core/src/future.rs, crates/aos-store/src/lib.rs::EventLog, crates/aos-model/src/provider.rs::ModelProvider, kb/decisions/ADR-0009-provider-neutral-model-seam.md, .claude/rules/rust.md]
 status: active
 confidence: verified
-last_verified: 2026-11-30@7005f9a
+last_verified: 2026-12-01@591c61f
 ---
 # How to add or implement a trait seam
 
@@ -23,7 +23,8 @@ A component may move behind a network boundary later (ADR-0001), or tests above 
   reference for new seams: validate and check capabilities before I/O, no estimated counts.
 - Borrowed arguments share the future's lifetime: `fn read<'a>(&'a self, s: &'a SessionId, ...) -> BoxFuture<'a, ...>`.
 - Implement with `Box::pin(async move { ... })`.
-- Argument and return types are `Serialize + Deserialize` with an invariant doc comment (I5).
+- Argument and return types are `Serialize + Deserialize` (I5). Add a `///` to them only when it states
+  an invariant, contract, unit or hazard (ADR-0016); no `//` or `//!` notes.
 - The doc comment of each method states its contract (atomicity, idempotency, ordering).
 - Provide an in-memory fake (in the crate behind a `fake` feature or in the consumer's tests) and
   test consumers against it; only the real implementation's own tests touch I/O.

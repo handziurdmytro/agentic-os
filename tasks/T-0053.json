@@ -1,0 +1,56 @@
+{
+  "id": "T-0053",
+  "title": "scripts/comment-lint.sh: comment gate and same-code diff check, with self-test",
+  "status": "done",
+  "milestone": "M2",
+  "kind": "script",
+  "goal": "Create `scripts/comment-lint.sh` and its self-test `scripts/test-comment-lint.sh` (both `#!/usr/bin/env bash`, `set -euo pipefail`, executable). Do not wire it into scripts/check.sh (T-0065 does that once every crate is clean). The script first does `cd \"$(git rev-parse --show-toplevel)\"`; PATH arguments are relative to the repo root; with no PATH it scans `crates`. It reads every `*.rs` file under the PATHs (rg -g '*.rs', files or directories) and prints one line `<file>:<line>: <rule>` per violation, then exits 1 if there was any, else 0 (2 on a usage error). Rules: R1 a line starting (after whitespace) with `//` that is not a `///` doc line, i.e. plain `//`, `//!` and `////`: pcre2 `^\\s*//(?!/(?!/))`. R2 a trailing comment after code: pcre2 `^(?!\\s*//).*\\S\\s+//(\\s|$)` (must not match `\"http://x\"` or `\"**/*.rs\"`). R3 a block comment line: `^\\s*/\\*`. R4 every `(test: <ref>[, <ref>...])` on a `///` line resolves: `<ref>` must match `^[A-Za-z0-9_./-]+\\.rs(::[A-Za-z0-9_]+)+$`; the file part resolves against the repo root when it starts with `crates/`, otherwise against the crate root (`crates/<name>/`) of the file containing the reference; the file must exist and contain `fn <last segment>` (word-bounded). A malformed or unresolved reference is a violation. Mode `--same-code PATH...`: for every `*.rs` file under the PATHs that `git diff --name-only HEAD` lists or that is untracked: an untracked, added or deleted file is a violation; otherwise compare `git show HEAD:<file>` with the working file after dropping lines matching `^\\s*//` and deleting all whitespace; any difference prints `<file>: code changed` and fails. Self-test `scripts/test-comment-lint.sh`: creates a `mktemp -d` git repo (trap removes it; commit with `git -c user.name=t -c user.email=t@t`), lays out `crates/x/src/lib.rs` and `crates/x/tests/t.rs`, runs the script by absolute path from inside it, and asserts exit codes for: a clean file with `///` docs, an empty `///`, a doctest line `/// // x`, `\"http://x\"` and `\"**/*.rs\"` strings (0); each of `// x`, `//! x`, `//// x`, `fn f() {} // t`, `/* x */` (1); `/// I (test: src/lib.rs::tests::ok)` with that fn present (0), with a missing fn (1), with a missing file (1), `(test: crates/x/tests/t.rs::it)` repo-relative (0), two comma-separated refs (0); `--same-code` after deleting a `///` line and reflowing whitespace (0), after renaming an identifier (1), with a new untracked `.rs` file (1). It prints `test-comment-lint: OK` on success and names each failing case otherwise. On the tree at plan time R1 matches 310 lines (245 `//!`, 65 `//`), R2 and R3 match none; use that as a sanity check, not as a test. Owner rule: no comments of any kind in the two scripts (no `#` lines except the shebang). The dev shell is zsh: keep logic inside the bash scripts.",
+  "why": "Every per-crate comment card and the final gate depend on one deterministic check, so cheap models do not judge by eye what rg can decide (CLAUDE.md: deterministic before probabilistic). The same-code mode is the behaviour guarantee for comment-only cards: tests prove behaviour, but only a code-equality check proves nothing but comments moved. Comparing after dropping comment lines and all whitespace tolerates rustfmt reflow after a comment is removed. Negative patterns were run on the tree first (kb gotcha negative-rg-check-matches-required-attribute): R1 must never match `///`, R2 must not match URLs or globs in strings.",
+  "acceptance": [
+    "`scripts/test-comment-lint.sh` exits 0 and prints `test-comment-lint: OK`, covering every case listed in the goal",
+    "`scripts/comment-lint.sh --same-code crates` exits 0 on the unchanged tree",
+    "scripts/comment-lint.sh and scripts/test-comment-lint.sh are executable, pass `bash -n`, and contain no `#` comment line besides the shebang",
+    "scripts/check.sh is unchanged (`git diff --quiet HEAD -- scripts/check.sh`)"
+  ],
+  "scope": {
+    "read": [
+      "scripts/check.sh",
+      "scripts/kb-lint.sh"
+    ],
+    "write": [
+      "scripts/comment-lint.sh",
+      "scripts/test-comment-lint.sh"
+    ]
+  },
+  "deps": [],
+  "complexity": 3,
+  "risk": "medium",
+  "tier": "sonnet",
+  "effort": "medium",
+  "advisor": false,
+  "context_budget_tokens": 12000,
+  "kb_refs": [
+    "negative-rg-check-matches-required-attribute",
+    "dev-shell-is-zsh"
+  ],
+  "verify": [
+    "bash -n scripts/comment-lint.sh && bash -n scripts/test-comment-lint.sh",
+    "test -x scripts/comment-lint.sh && test -x scripts/test-comment-lint.sh",
+    "scripts/test-comment-lint.sh",
+    "scripts/comment-lint.sh --same-code crates",
+    "! rg -n --pcre2 '^\\s*#(?![!\\[])' scripts/comment-lint.sh scripts/test-comment-lint.sh",
+    "git diff --quiet HEAD -- scripts/check.sh"
+  ],
+  "attempts": [
+    {
+      "n": 1,
+      "tier": "sonnet",
+      "effort": "medium",
+      "advisor": false,
+      "result": "pass",
+      "reason": "all 6 verify green; lint + same-code + self-test, no comments",
+      "date": "2026-12-01",
+      "report": "tasks/reports/T-0053.md"
+    }
+  ]
+}

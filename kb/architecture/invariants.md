@@ -4,11 +4,11 @@ type: architecture
 title: System invariants
 summary: What must always hold in AOS (secrets, tests offline, serde forward-compat, errors, deps, event log, model switching, scopes, money) and how each is checked.
 tags: [invariants, security, architecture]
-related: [overview, aos-llm-transport, adr-0002-event-log-source-of-truth, adr-0003-own-anthropic-client, adr-0004-routing-ladder, adr-0009-provider-neutral-model-seam, adr-0011-per-run-spend-ledger]
-sources: [CLAUDE.md, Cargo.toml, crates/aos-core/src/event.rs, crates/aos-core/src/budget.rs, crates/aos-llm/src/messages.rs, crates/aos-llm/src/provider.rs, .claude/hooks/scope-guard.sh, .claude/hooks/impl-stop.sh, scripts/check.sh]
+related: [overview, aos-llm-transport, adr-0002-event-log-source-of-truth, adr-0003-own-anthropic-client, adr-0004-routing-ladder, adr-0009-provider-neutral-model-seam, adr-0011-per-run-spend-ledger, adr-0016-comments-for-agents, comment-lint-blind-spots]
+sources: [CLAUDE.md, Cargo.toml, crates/aos-core/src/event.rs, crates/aos-core/src/budget.rs, crates/aos-llm/src/messages.rs, crates/aos-llm/src/provider.rs, .claude/hooks/scope-guard.sh, .claude/hooks/impl-stop.sh, .claude/rules/rust.md, scripts/check.sh, scripts/comment-lint.sh]
 status: active
 confidence: verified
-last_verified: 2026-11-30@2cae0cc
+last_verified: 2026-12-01@591c61f
 ---
 # System invariants
 
@@ -21,7 +21,7 @@ candidate for automation.
 | I2 | Tests never call the real API: wiremock + recorded fixtures. Live calls only in `examples/` behind an explicit flag. | review; `examples/record_fixtures.rs::main` two-switch gate (pattern gated-live-recording, T-0015); test `record_fixtures::tests::redact_removes_api_key`; exact-value redaction `transport::tests::redact_key_replaces_exact_value` (T-0028) |
 | I3 | Unknown API fields and enum variants deserialize (`#[serde(other)]` or raw `Value`); `deny_unknown_fields` is forbidden on wire types. | unit tests per wire type; events: `crates/aos-core/src/event.rs::tests::unknown_event_kind_deserializes` |
 | I4 | No `unwrap`/`expect`/`panic!` outside tests and binaries; typed `thiserror` errors. | `clippy::{unwrap_used, expect_used, panic}` = deny in root `Cargo.toml` |
-| I5 | Public cross-crate types are `Serialize + Deserialize` and carry an invariant doc comment (error enums exempt). | aos-reviewer (missing_docs is off: fields and variants are documented only when the name is not enough) |
+| I5 | Public cross-crate types are `Serialize + Deserialize` (error enums exempt). Comments are for agents only: no `//`, `//!` or trailing or block comment in `crates/`; a `///` states only an invariant, contract, unit or hazard; each invariant ends with `(test: <path>::<name>)` or `(unchecked)` (ADR-0016). | `scripts/comment-lint.sh` (plain, `//!` and block comments; `(test:)` refs must resolve; blind spots in gotcha comment-lint-blind-spots); aos-reviewer item 5 judges content; `check.sh` runs the lint only after T-0065. Serde derive: review (unchecked). |
 | I6 | Dependencies point toward aos-core; no cycles; aos-core has no I/O and no async runtime. | cargo rejects cycles; aos-core deps are serde, serde_json, thiserror only |
 | I7 | The event log is append-only, `seq` gap-free per session; all state is a projection of it. | `crates/aos-store/src/lib.rs::check_batch` (shared rules) and `EventLog` contract; test: `crates/aos-store/src/memory.rs::tests`; SQLite tests in T-0039 |
 | I8 | A node conversation runs on one model with fixed tools and fixed top-level effort; escalation = fresh session with the failure reason. | `crates/aos-core/src/model.rs::ModelChoice` contract; harness tests from M2 |
