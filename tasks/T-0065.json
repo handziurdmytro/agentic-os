@@ -1,7 +1,7 @@
 {
   "id": "T-0065",
   "title": "check.sh gates comment lint and rustdoc; CLAUDE.md full-gate row",
-  "status": "todo",
+  "status": "done",
   "milestone": "M2",
   "kind": "gate",
   "goal": "Wire the comment gate and the rustdoc gate into scripts/check.sh now that every crate is clean (T-0055..T-0064 done). In scripts/check.sh: (1) delete the `#` header comment lines after the shebang (lines 2-3, `# Full gate: ...` and `# task cards and runs the hook self-tests.`); keep `#!/usr/bin/env bash` (owner rule: no comments in scripts). (2) Add `echo \"== comment lint\"; scripts/comment-lint.sh crates` as the first check, before `cargo fmt --check` (it is the fastest). (3) Directly after the `cargo clippy` line and before `cargo test` add `echo \"== cargo doc\"; RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps --locked`. (4) Inside the `--all` block add `echo \"== comment lint self-test\"; scripts/test-comment-lint.sh`. Change nothing else in check.sh. In CLAUDE.md change only the Commands table row `| Full gate (fmt, clippy -D warnings, tests) | `scripts/check.sh` |` to `| Full gate (comment lint, fmt, clippy -D warnings, rustdoc -D warnings, tests) | `scripts/check.sh` |`; leave the comment-lint row T-0054 added and every other line as they are. Every crate card cleared its own rustdoc warnings; the five present on 2026-12-01 and their owners: aos-core src/capability.rs:13 (T-0055), aos-model src/lib.rs:7 (T-0056), aos-sandbox src/lib.rs:79 (T-0059), aos-llm src/cost.rs:10 (T-0063), aos-llm src/batch.rs:138 (T-0064). If `scripts/comment-lint.sh crates` or the cargo doc step fails, a crate card left something behind: stop and report the crate, file and message (BLOCKED), do not edit crates/. In the report's `## KB notes` say that kb gotcha rustdoc-private-links-ungated is resolved because check.sh now runs cargo doc with -D warnings.",
@@ -59,5 +59,16 @@
     "scripts/check.sh --all",
     "rg -q 'rustdoc-private-links-ungated' tasks/reports/T-0065.md"
   ],
-  "attempts": []
+  "attempts": [
+    {
+      "n": 1,
+      "tier": "haiku",
+      "effort": "high",
+      "advisor": false,
+      "result": "pass",
+      "reason": "check.sh gates comment lint and rustdoc; set -e verified; CLAUDE.md row",
+      "date": "2026-12-03",
+      "report": "tasks/reports/T-0065.md"
+    }
+  ]
 }
