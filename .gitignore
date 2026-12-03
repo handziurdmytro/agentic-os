@@ -1,6 +1,6 @@
 /target
 .aos/
-.claude/settings.local.json
+.claude/
 *.swp
 .env
 .idea/
