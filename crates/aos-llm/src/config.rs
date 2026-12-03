@@ -1,5 +1,3 @@
-//! Generation configuration: effort, thinking and structured output, validated per model.
-
 use aos_core::Effort;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -8,7 +6,7 @@ use crate::model::Model;
 use crate::schema::json_schema_for;
 use crate::{Error, Result};
 
-/// The `output_config` request object. Invariant: absent fields are omitted on the wire.
+/// Absent fields are omitted on the wire (test: src/config.rs::tests::output_config_wire_shape).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct OutputConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -17,7 +15,7 @@ pub struct OutputConfig {
     pub format: Option<OutputFormat>,
 }
 
-/// Structured-output format (ADR-0006). Invariant: `schema` is a JSON Schema object.
+/// Structured output (ADR-0006). `schema` is a JSON Schema object (unchecked).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[non_exhaustive]
@@ -26,7 +24,6 @@ pub enum OutputFormat {
 }
 
 impl OutputFormat {
-    /// A `json_schema` format for `T`, via [`json_schema_for`].
     pub fn for_type<T: schemars::JsonSchema>() -> Self {
         Self::JsonSchema {
             schema: json_schema_for::<T>(),
@@ -34,8 +31,7 @@ impl OutputFormat {
     }
 }
 
-/// How thinking text is returned. Invariant: serializes to exactly the wire strings
-/// `summarized` / `omitted`; `None` in [`ThinkingParam::Adaptive`] means the API default (omitted).
+/// `None` in [`ThinkingParam::Adaptive`] means the API default, which is omitted (unchecked).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
@@ -44,7 +40,7 @@ pub enum ThinkingDisplay {
     Omitted,
 }
 
-/// The wire `thinking` parameter. Invariant: carries no token budget field.
+/// Carries no token budget field (unchecked).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[non_exhaustive]
@@ -57,25 +53,23 @@ pub enum ThinkingParam {
     Disabled,
 }
 
-/// Caller intent about thinking. Invariant: never sent on the wire; turned into a
-/// [`ThinkingParam`] only by [`GenerationConfig::new`], which applies the per-model rules.
-/// Serialized internally tagged by `mode` (`default`, `adaptive`, `off`) for configs and logs.
+/// Never sent on the wire; turned into a [`ThinkingParam`] only by [`GenerationConfig::new`] (unchecked).
+/// Serialized tagged by `mode` (`default`, `adaptive`, `off`) (test: src/config.rs::tests::thinking_mode_round_trips).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum ThinkingMode {
-    /// Leave `thinking` unset (model default).
     Default,
     Adaptive {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         display: Option<ThinkingDisplay>,
     },
-    /// Turn thinking off, as far as the model allows.
+    /// Rejected by [`GenerationConfig::new`] where the model cannot turn thinking off (test: src/config.rs::tests::opus_rejects_thinking_off).
     Off,
 }
 
-/// Validated effort + thinking. Invariant: the pair is accepted by the model it was built for;
-/// fields are private so invalid combinations cannot be constructed or deserialized.
+/// Fields are private, so [`Self::new`] and deserialization are the only constructors.
+/// Deserialization checks only the model-independent rule (test: src/config.rs::tests::deserialize_rejects_invalid_combo).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "RawGenerationConfig")]
 pub struct GenerationConfig {
@@ -94,8 +88,7 @@ struct RawGenerationConfig {
 impl TryFrom<RawGenerationConfig> for GenerationConfig {
     type Error = Error;
 
-    /// Validated against the strictest model rule that applies to the parameter alone:
-    /// `BetweenTools`/`Disabled` only at effort <= High.
+    /// `BetweenTools` and `Disabled` are accepted only at effort <= High (test: src/config.rs::tests::deserialize_rejects_invalid_combo).
     fn try_from(raw: RawGenerationConfig) -> Result<Self> {
         if matches!(
             raw.thinking,
@@ -115,7 +108,9 @@ impl TryFrom<RawGenerationConfig> for GenerationConfig {
 }
 
 impl GenerationConfig {
-    /// Builds the config for `model`, rejecting combinations the API answers with a 400.
+    /// `Off` maps to `BetweenTools` on Sonnet and `Disabled` on Haiku, only at effort <= High, and is rejected on Opus, Fable and Mythos
+    /// (test: src/config.rs::tests::sonnet_off_is_between_tools_at_high_or_below, src/config.rs::tests::haiku_off_is_disabled_at_high_or_below, src/config.rs::tests::fable_default_omits_thinking).
+    /// `Off` on an `Other` model is `Disabled` at any effort (unchecked).
     pub fn new(model: &Model, effort: Effort, mode: ThinkingMode) -> Result<Self> {
         let off_low = |p: ThinkingParam| -> Result<Option<ThinkingParam>> {
             if effort <= Effort::High {

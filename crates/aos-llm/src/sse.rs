@@ -1,9 +1,3 @@
-//! Incremental SSE parser.
-//!
-//! Independent of the Messages types: event names and data are passed through as strings, and
-//! `ping`/`error`/unknown events get no special treatment here. Own parser instead of
-//! reqwest-eventsource because a POST stream must never auto-reconnect (kb/decisions/ADR-0008).
-
 use std::collections::VecDeque;
 
 use bytes::Bytes;
@@ -11,19 +5,23 @@ use futures_util::{Stream, StreamExt, stream};
 
 use crate::{Error, Result};
 
-/// One dispatched SSE event. Invariant: `event` is never empty (defaults to `"message"`) and the
-/// event had at least one `data` line.
+/// Invariant: `event` is never empty (defaults to `"message"`) and the event had at least one
+/// `data` line. (test: src/sse.rs::tests::multi_line_data_joined_with_newline, src/sse.rs::tests::ping_and_comment_lines)
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SseEvent {
     pub event: String,
     pub data: String,
 }
 
-/// Chunk-boundary-independent SSE parser: any split of the same bytes yields the same events.
+/// Hazard: the parser never reconnects on its own; a POST stream must not auto-reconnect
+/// (ADR-0008). Event names and data pass through as strings, `ping`/`error`/unknown events
+/// included. (test: src/sse.rs::tests::error_event_passed_through, src/sse.rs::tests::unknown_event_type_passed_through)
+/// Invariant: any split of the same bytes yields the same events. (test: src/sse.rs::tests::crlf_lf_and_cr_line_endings, src/sse.rs::tests::utf8_code_point_split_across_chunks)
 #[derive(Debug, Default)]
 pub struct SseParser {
     line: Vec<u8>,
-    /// The previous line ended with CR; a directly following LF belongs to it.
+    /// The previous line ended with CR; a directly following LF belongs to it, even across
+    /// chunks. (test: src/sse.rs::tests::cr_at_chunk_boundary_then_lf)
     skip_lf: bool,
     event: Option<String>,
     data: Option<String>,
@@ -34,8 +32,7 @@ impl SseParser {
         Self::default()
     }
 
-    /// Feeds bytes and returns the events completed by them. Invalid UTF-8 in a complete line is
-    /// `Error::Stream`.
+    /// Invalid UTF-8 in a complete line is `Error::Stream`. (test: src/sse.rs::tests::invalid_utf8_is_stream_error)
     pub fn push(&mut self, chunk: &[u8]) -> Result<Vec<SseEvent>> {
         let mut out = Vec::new();
         for &b in chunk {
@@ -54,7 +51,7 @@ impl SseParser {
         Ok(out)
     }
 
-    /// Ends the input. An event not terminated by a blank line is dropped, per the SSE spec.
+    /// An event not terminated by a blank line is dropped, per the SSE spec. (test: src/sse.rs::tests::unterminated_event_at_eof_dropped)
     pub fn finish(self) {}
 
     fn end_line(&mut self, out: &mut Vec<SseEvent>) -> Result<()> {
@@ -101,7 +98,7 @@ struct State<S> {
     done: bool,
 }
 
-/// Adapts a byte stream into SSE events. After the first error item the stream ends.
+/// After the first error item the stream ends. (unchecked)
 pub fn events<S>(bytes: S) -> impl Stream<Item = Result<SseEvent>>
 where
     S: Stream<Item = Result<Bytes>>,

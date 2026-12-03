@@ -1,30 +1,3 @@
-//! Records real Messages API traffic as candidate fixtures for `crates/aos-llm/tests/fixtures/`.
-//!
-//! How to run (billed, owner only):
-//!
-//! ```text
-//! AOS_LLM_LIVE=1 cargo run -p aos-llm --example record_fixtures -- --live [--out DIR]
-//! ```
-//!
-//! Two independent switches must both be set: the `--live` argument and `AOS_LLM_LIVE=1`. Without
-//! both, the program prints `live recording disabled: pass --live and set AOS_LLM_LIVE=1`, exits 0,
-//! and neither reads `ANTHROPIC_API_KEY` nor touches the network.
-//!
-//! Cost: three billed calls on `claude-haiku-5-5` at effort low with `max_tokens` at most 256
-//! (plain text, streamed text, streamed tool use), each preceded by a free count_tokens call, plus
-//! one count_tokens recording; approximately < $0.01 in total.
-//!
-//! Spend cap: the recorder uses its own spend ledger, not `SpendLimit::from_env`: a hard cap of
-//! $0.05 (`MicroUsd(50_000)`) and 10 requests per minute. Each billed call reserves its worst case
-//! before it is sent and the raw methods keep that reservation, so the run stops with a spend
-//! error before it could exceed $0.05.
-//!
-//! Output: raw response bodies only, never headers, passed through `MessagesClient::redact_key`
-//! (the exact key value, any format) and then [`redact`] (token shapes). Files go to `--out`
-//! (default `target/fixture-recordings/`); a `--out` path inside `tests/fixtures/` is refused. A
-//! human reviews every file and copies the ones that are wanted into
-//! `crates/aos-llm/tests/fixtures/` by hand; nothing here writes into the repository's fixtures.
-
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -48,13 +21,13 @@ const LIVE_ENV: &str = "AOS_LLM_LIVE";
 const DISABLED_MESSAGE: &str = "live recording disabled: pass --live and set AOS_LLM_LIVE=1";
 const DEFAULT_OUT: &str = "target/fixture-recordings";
 
-/// The recorder's own hard limits ($0.05, 10 requests/minute), independent of the environment.
+/// Pinned at `MicroUsd(50_000)`, which covers the summed worst case of two plain calls and one tool call (test: examples/record_fixtures.rs::tests::recorder_calls_fit_the_cap).
+/// Not `SpendLimit::from_env`, so the environment cannot raise it (unchecked).
 const RECORDER_LIMIT: SpendLimit = SpendLimit {
     cap: MicroUsd(50_000),
     max_requests_per_minute: 10,
 };
 
-/// Each entry is a token prefix and the fixed placeholder that replaces the whole token.
 const REDACTIONS: [(&str, &str); 4] = [
     ("sk-ant-", "<api-key>"),
     ("req_", "req_REDACTED"),
@@ -62,6 +35,7 @@ const REDACTIONS: [(&str, &str); 4] = [
     ("toolu_", "toolu_REDACTED"),
 ];
 
+/// Billed run: both `--live` and `AOS_LLM_LIVE=1` must be set, else it prints `DISABLED_MESSAGE`, exits 0 and reads neither `ANTHROPIC_API_KEY` nor the network (unchecked).
 #[tokio::main]
 async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -109,7 +83,6 @@ async fn run(args: &[String]) -> Result<(), BoxError> {
     Ok(())
 }
 
-/// Sends `req` with `stream` on and writes the raw SSE bytes, decoded as UTF-8 and redacted.
 async fn record_stream(
     client: &MessagesClient,
     req: &MessagesRequest,
@@ -194,9 +167,9 @@ fn write_text(client: &MessagesClient, path: &Path, body: &str) -> Result<(), Bo
     Ok(())
 }
 
-/// Replaces `sk-ant-` key tokens and `req_`, `msg_`, `toolu_` ids with fixed placeholders, so the
-/// same input always gives the same output. Invariant: the output has no key token and no id body
-/// after those prefixes; text that is not a token is returned unchanged.
+/// Replaces the body after each `sk-ant-`, `req_`, `msg_`, `toolu_` prefix (test: examples/record_fixtures.rs::tests::redact_removes_api_key, examples/record_fixtures.rs::tests::redact_replaces_ids).
+/// A prefix glued to a preceding letter or digit is left as is (unchecked).
+/// Idempotent (test: examples/record_fixtures.rs::tests::redact_is_stable_and_idempotent).
 pub fn redact(text: &str) -> String {
     REDACTIONS
         .iter()
@@ -205,8 +178,6 @@ pub fn redact(text: &str) -> String {
         })
 }
 
-/// Replaces every token that starts with `prefix` (and is not glued to a preceding alphanumeric)
-/// by `placeholder`. A token is the prefix followed by one or more token characters.
 fn replace_tokens(text: &str, prefix: &str, placeholder: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;

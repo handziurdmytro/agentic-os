@@ -77,7 +77,6 @@ async fn read_then_edit_succeeds() {
     assert!(!o.is_error, "{}", o.content);
     assert_eq!(o.content, "edited a.txt: 1 replacement(s)");
     assert_eq!(std::fs::read_to_string(&p).unwrap(), "hello rust\n");
-    // The edit re-recorded the digest, so a second edit needs no re-read.
     let o = run(
         &e.edit,
         &e,
@@ -183,7 +182,6 @@ async fn write_new_file_creates_parents() {
         std::fs::read_to_string(e.root.join("a/b/c.txt")).unwrap(),
         "hi"
     );
-    // Recorded after writing: an edit works without a read.
     let o = run(
         &e.edit,
         &e,
@@ -191,7 +189,6 @@ async fn write_new_file_creates_parents() {
     )
     .await;
     assert!(!o.is_error, "{}", o.content);
-    // No temp files are left behind.
     let names: Vec<_> = std::fs::read_dir(e.root.join("a/b")).unwrap().collect();
     assert_eq!(names.len(), 1);
 }

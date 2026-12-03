@@ -8,7 +8,7 @@ related: [adr-0006-structured-output-over-forced-tools, forward-compatible-serde
 sources: [crates/aos-llm/src/schema.rs::json_schema_for, crates/aos-llm/src/schema.rs::close_objects, crates/aos-llm/src/schema.rs::tests::literal_values_untouched_but_named_properties_closed, crates/aos-llm/src/schema.rs::tests::map_additional_properties_kept, tasks/T-0004.json]
 status: active
 confidence: verified
-last_verified: 2026-11-29@e330ad5
+last_verified: 2026-12-04@4ab355f
 ---
 **Symptom:** a structured-output schema sent to the API either contains a literal `default`/`enum`
 value that was rewritten, or an object with a property named `default` (or `const`, `enum`, `examples`)

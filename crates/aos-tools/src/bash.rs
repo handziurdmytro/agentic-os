@@ -1,9 +1,3 @@
-//! `bash`: run a shell command through the [`Sandbox`] seam.
-//!
-//! Invariants: risk is fixed at construction (`Reversible` iff the sandbox is confined, else
-//! `Irreversible`); a sandbox failure is an `is_error` result, never `Err`; the timeout is always
-//! within `1..=max_timeout_secs`.
-
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -14,7 +8,7 @@ use serde_json::{Value, json};
 
 use crate::{Result, Risk, Tool, ToolContext, ToolOutput, ToolSpec};
 
-/// The `bash` tool.
+/// Risk is fixed at construction: `Reversible` iff confined, else `Irreversible` (test: tests/bash.rs::risk_follows_confinement). A sandbox failure is an `is_error` result, never `Err` (test: tests/bash.rs::sandbox_failure_is_tool_error).
 pub struct Bash {
     sandbox: Arc<dyn Sandbox>,
     confined: bool,
@@ -23,7 +17,7 @@ pub struct Bash {
 }
 
 impl Bash {
-    /// Build the tool; `confined` must be true only when the sandbox confines filesystem and network.
+    /// Hazard: `confined` must be true only when the sandbox confines filesystem and network; the flag is not checked. Timeout is clamped to `1..=max_timeout_secs` (test: tests/bash.rs::bash_passes_argv_and_clamps_timeout); a `max_timeout_secs` of 0 acts as 1 (unchecked).
     pub fn new(
         sandbox: Arc<dyn Sandbox>,
         confined: bool,

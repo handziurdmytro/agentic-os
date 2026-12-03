@@ -1,13 +1,9 @@
-//! A fixed set of tools for one node conversation.
-
 use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::{Error, Result, Tool, ToolSpec};
 
-/// An immutable, ordered tool set. Invariant: names are unique and match `^[a-zA-Z0-9_-]{1,64}$`;
-/// there is no way to add or remove tools after construction (changing tools mid-conversation
-/// invalidates the prompt cache).
+/// Invariant: names are unique and match `^[a-zA-Z0-9_-]{1,64}$` (test: src/toolset.rs::tests::duplicate_name_rejected, src/toolset.rs::tests::invalid_name_rejected). No add or remove after construction: changing tools mid-conversation invalidates the prompt cache (unchecked).
 #[derive(Clone)]
 pub struct ToolSet {
     tools: Vec<Arc<dyn Tool>>,
@@ -21,7 +17,6 @@ fn valid_name(n: &str) -> bool {
 }
 
 impl ToolSet {
-    /// Build a set, rejecting invalid or duplicate names.
     pub fn new(tools: Vec<Arc<dyn Tool>>) -> Result<ToolSet> {
         let mut seen = HashSet::new();
         let mut specs = Vec::with_capacity(tools.len());
@@ -38,12 +33,11 @@ impl ToolSet {
         Ok(ToolSet { tools, specs })
     }
 
-    /// Specs in insertion order.
+    /// Specs in insertion order (test: src/toolset.rs::tests::specs_keep_insertion_order).
     pub fn specs(&self) -> Vec<ToolSpec> {
         self.specs.clone()
     }
 
-    /// Look a tool up by name.
     pub fn get(&self, name: &str) -> Option<Arc<dyn Tool>> {
         self.specs
             .iter()
@@ -51,7 +45,7 @@ impl ToolSet {
             .map(|i| Arc::clone(&self.tools[i]))
     }
 
-    /// Tool names in insertion order.
+    /// Tool names in insertion order (test: src/toolset.rs::tests::specs_keep_insertion_order).
     pub fn names(&self) -> Vec<String> {
         self.specs.iter().map(|s| s.name.clone()).collect()
     }

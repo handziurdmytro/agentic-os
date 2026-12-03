@@ -312,6 +312,77 @@ async fn irreversible_runs_when_approved() {
     assert!(!finished(&evs)[0].1);
 }
 
+const IRREVERSIBLE_ORDER: [&str; 8] = [
+    "session_started",
+    "run_started",
+    "model_responded",
+    "tool_started",
+    "tool_approval",
+    "tool_finished",
+    "model_responded",
+    "run_ended",
+];
+
+#[tokio::test]
+async fn irreversible_approved_logs_started_approval_finished() {
+    let r = rig(Arc::new(Approve(true)));
+    r.fake.push(Ok(resp(
+        vec![call("c1", "danger")],
+        StopReason::ToolUse,
+        Cost::Free,
+    )));
+    r.fake
+        .push(Ok(resp(vec![text("ok")], StopReason::EndTurn, Cost::Free)));
+    run(&r, spec("s", 5)).await.unwrap();
+    let evs = events(&r, "s").await;
+    assert_eq!(kind_names(&evs), IRREVERSIBLE_ORDER);
+    match (&evs[3].kind, &evs[4].kind, &evs[5].kind) {
+        (
+            EventKind::ToolStarted { call_id: a, .. },
+            EventKind::ToolApproval {
+                call_id: b,
+                approved,
+            },
+            EventKind::ToolFinished { call_id: c, .. },
+        ) => {
+            assert_eq!((a.as_str(), b.as_str(), c.as_str()), ("c1", "c1", "c1"));
+            assert!(*approved);
+        }
+        other => panic!("unexpected tool events: {other:?}"),
+    }
+    assert_eq!(r.danger.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn irreversible_denied_logs_started_approval_finished() {
+    let r = rig(Arc::new(DenyAll));
+    r.fake.push(Ok(resp(
+        vec![call("c1", "danger")],
+        StopReason::ToolUse,
+        Cost::Free,
+    )));
+    r.fake
+        .push(Ok(resp(vec![text("ok")], StopReason::EndTurn, Cost::Free)));
+    run(&r, spec("s", 5)).await.unwrap();
+    let evs = events(&r, "s").await;
+    assert_eq!(kind_names(&evs), IRREVERSIBLE_ORDER);
+    match (&evs[3].kind, &evs[4].kind, &evs[5].kind) {
+        (
+            EventKind::ToolStarted { call_id: a, .. },
+            EventKind::ToolApproval {
+                call_id: b,
+                approved,
+            },
+            EventKind::ToolFinished { call_id: c, .. },
+        ) => {
+            assert_eq!((a.as_str(), b.as_str(), c.as_str()), ("c1", "c1", "c1"));
+            assert!(!*approved);
+        }
+        other => panic!("unexpected tool events: {other:?}"),
+    }
+    assert_eq!(r.danger.load(Ordering::SeqCst), 0);
+}
+
 #[tokio::test]
 async fn budget_exceeded_ends_cleanly() {
     let r = rig(Arc::new(DenyAll));

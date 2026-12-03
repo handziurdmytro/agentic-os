@@ -8,7 +8,7 @@ related: [aos-kb, adr-0005-markdown-kb-tantivy]
 sources: [crates/aos-context/src/lib.rs, crates/aos-context/Cargo.toml]
 status: active
 confidence: verified
-last_verified: 2026-11-29@0000000
+last_verified: 2026-12-04@4ab355f
 ---
 # aos-context
 
@@ -20,6 +20,7 @@ Seam: `ContextAssembler`, `TokenCounter` — `crates/aos-context/src/lib.rs`.
 
 ## Invariants
 - pack.tokens <= budget, always (check: M5 tests)
+- When a pack would exceed the budget it is trimmed, or refused so the router escalates (inferred from the removed M0 header; docs/ARCHITECTURE.md routing flow says "trim or escalate")
 - Tokens measured with count_tokens, never characters (I12) (check: TokenCounter seam)
 - Stable item order (cacheable prefix) (check: M5 tests)
 

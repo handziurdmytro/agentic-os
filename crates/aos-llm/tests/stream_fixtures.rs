@@ -1,4 +1,3 @@
-//! SSE transcripts through `SseParser` + `Accumulator`, with three chunkings that must agree.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use aos_llm::sse::SseParser;
@@ -26,7 +25,6 @@ fn run(transcript: &str, chunk: usize) -> Result<(MessageResponse, u64)> {
     Ok((acc.finish()?, ignored))
 }
 
-/// Whole, byte by byte, and 7-byte chunks; all must agree.
 fn run_all(transcript: &str) -> Vec<Result<(MessageResponse, u64)>> {
     [transcript.len().max(1), 1, 7]
         .into_iter()

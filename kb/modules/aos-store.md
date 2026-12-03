@@ -8,7 +8,7 @@ related: [adr-0002-event-log-source-of-truth, trait-seam, adr-0012-sqlite-event-
 sources: [crates/aos-store/src/lib.rs, crates/aos-store/src/memory.rs, crates/aos-store/src/sqlite.rs, crates/aos-store/tests/sqlite.rs, crates/aos-store/Cargo.toml, tasks/T-0038.json, tasks/T-0039.json]
 status: active
 confidence: verified
-last_verified: 2026-11-30@b7d29b7
+last_verified: 2026-12-04@4ab355f
 ---
 # aos-store
 

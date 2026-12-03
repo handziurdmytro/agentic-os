@@ -1,5 +1,4 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-//! End to end through the real Anthropic adapter (wiremock) and the real SQLite store.
 
 use std::collections::VecDeque;
 use std::io::Cursor;
@@ -25,8 +24,6 @@ fn fixture(rel: &str) -> String {
     std::fs::read_to_string(p).unwrap()
 }
 
-/// Pops one scripted SSE body per `/v1/messages` call and records the ledger's charged amount
-/// at the moment each call arrives.
 struct Script {
     bodies: Mutex<VecDeque<String>>,
     ledger: Arc<SpendLedger>,
@@ -225,6 +222,7 @@ async fn e2e_budget_cap_stops_before_send() {
     assert_eq!(run_end_reason(&evs), RunEndReason::BudgetExceeded);
 }
 
+/// The resumed call sees the prior run's spend already charged to the new ledger (ADR-0015) (test: tests/e2e.rs::e2e_resume_after_turn_limit).
 #[tokio::test]
 async fn e2e_resume_after_turn_limit() {
     let h = harness(1_000_000_000, &["read_file.sse"]).await;
@@ -249,8 +247,6 @@ async fn e2e_resume_after_turn_limit() {
         .sum();
     assert!(prior > 0, "first turn must have a nonzero cost");
 
-    // A fresh server, ledger and provider: a new process. The resumed call must see the prior
-    // spend already charged to the new ledger (ADR-0015).
     let h2 = harness(1_000_000_000, &["end_turn.sse"]).await;
     let mut out = Vec::new();
     let code = resume_task("e2e-session", 10, deps(&h2, false), &db, &mut out)

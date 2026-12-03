@@ -1,7 +1,7 @@
 {
   "id": "T-0058",
   "title": "aos-harness comments for agents (resume and approval contracts kept)",
-  "status": "todo",
+  "status": "done",
   "milestone": "M2",
   "kind": "doc-comments",
   "goal": "Apply the comment policy to crates/aos-harness (aos-harness). Plain comments to resolve: src/state.rs:78 and :112, src/agent.rs:294-295, tests/resume.rs (one line). Keep, with citations from tests/resume.rs and tests/agent.rs: a started call without `ToolFinished` is never re-run on resume; an irreversible call without approval is never executed; the event order `ToolStarted -> ToolApproval -> ToolFinished` if a doc here states it (no test asserts the order: `(unchecked)`). This crate has no rustdoc warning today (checked 2026-12-01). Rustdoc: T-0065 adds `RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps` to scripts/check.sh, so this card leaves its files with zero rustdoc warnings; in a rewritten `///` put bracketed text such as `argv[0]` in backticks and never link a public doc to a private item (name it in backticks). Comment policy (owner decision 2026-12-01), apply it exactly: (1) Plain `//` comments: none anywhere in crates/ (tests included). Content worth keeping moves into a `///` on the item, into kb/, or is deleted. (2) `//!` module/crate docs: deleted. Orientation lives in kb/modules/<crate>.md. Exception: none. (3) `///` doc comments survive only when they carry something an agent cannot get from the name, signature, types or tests: an invariant, a contract (pre/postcondition, ordering, idempotence), a unit, or a hazard (e.g. \"dropping a Reservation keeps it charged in full\"). One or two terse lines, no prose, no restating the name/type, no history. Each invariant states its enforcement: append `(test: <path>::<name>)` or `(unchecked)`. Doc comments that are only restatements are deleted. Doc comments that contradict the code are fixed to match the code. (4) compile_fail doctests that pin privacy (aos-llm) stay; they are tests. Reference format: `<path>` is the test's file relative to the crate root (`src/spend.rs`, `tests/seam.rs`), or relative to the repo root when it starts with `crates/` (a test in another crate); `<name>` is the module path inside that file ending in the test fn (`tests::cap_is_never_exceeded`); several references are comma-separated inside one `(test: ...)`; a reference stays on one line. Cite only a test that exists and really exercises the claim (read it); otherwise write `(unchecked)`. kb/modules/<crate>.md already lists tests per invariant; reuse them after checking. Behaviour must not change: edit comment lines only (blank lines and rustfmt reflow are fine); no code, test body, attribute, name, signature or visibility change, no new test; `scripts/comment-lint.sh --same-code` enforces it. Never edit kb/: in the report's `## KB notes`, list every fact from a removed `//!` or `//` that is worth keeping and is not already in kb/modules/<crate>.md (or write `none`), and every doc you fixed because it contradicted the code. Citation rule (owner decision 2026-12-01): `(unchecked)` means no test cited; do not search other crates to prove a test is absent. Cite a test only after reading it, by its own file path (a `#[path]`-included file such as crates/aos-llm/src/transport_tests.rs is cited by that path). A test of a stand-in defined in the same test file (e.g. a counting fake provider in tests/seam.rs) does not pin a contract on real implementations. When in doubt, keep a terse contract instead of deleting it.",
@@ -48,5 +48,16 @@
     "rg -qi '///.*never re-?run' crates/aos-harness/src/agent.rs",
     "rg -q '^## KB notes' tasks/reports/T-0058.md"
   ],
-  "attempts": []
+  "attempts": [
+    {
+      "n": 1,
+      "tier": "sonnet",
+      "effort": "low",
+      "advisor": false,
+      "result": "pass",
+      "reason": "harness comments cleaned; 4 citations verified; all 8 verify green",
+      "date": "2026-12-03",
+      "report": "tasks/reports/T-0058.md"
+    }
+  ]
 }

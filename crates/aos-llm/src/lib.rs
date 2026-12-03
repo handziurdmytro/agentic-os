@@ -1,16 +1,3 @@
-//! # aos-llm
-//!
-//! Single responsibility: AOS's own typed client for the Anthropic Messages API — request and
-//! response types, SSE streaming, tool-use blocks, prompt-cache controls, effort/thinking config,
-//! the advisor tool, the Batch API, count_tokens, retries honoring `retry-after`, typed errors and
-//! cost accounting from a price table (kb/decisions/ADR-0003).
-//!
-//! Adapter role (ADR-0009): [`AnthropicProvider`] implements `aos_model::ModelProvider`, mapping
-//! neutral chat types to the Anthropic wire types; consumers depend on aos-model only.
-//!
-//! Invariants: the API key is read only here, only from `ANTHROPIC_API_KEY`, and is never logged;
-//! unknown response fields and enum variants deserialize; tests use wiremock fixtures, never the
-//! real API. Status: M1, the client surface and the provider adapter are implemented.
 #![forbid(unsafe_code)]
 
 mod convert;

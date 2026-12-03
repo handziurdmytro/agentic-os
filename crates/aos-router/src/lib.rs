@@ -1,27 +1,15 @@
-//! # aos-router
-//!
-//! Single responsibility: decide which rung of the routing ladder runs a node attempt, and which
-//! rung comes next after a failed verification — by policy and statistics, never by a model call
-//! (kb/decisions/ADR-0004).
-//!
-//! Invariants: escalation moves strictly up the ladder; the router never picks a rung below
-//! [`Rung::NoLlm`] or above the top; with <20 observations in a bucket the complexity table
-//! decides, otherwise the expected-cost rule (docs/ARCHITECTURE.md).
 #![forbid(unsafe_code)]
 
 use aos_core::{Complexity, Effort, ModelChoice, Risk, Rung, Tier};
 use serde::{Deserialize, Serialize};
 
-/// Errors of aos-router.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
-    /// The operation is not implemented yet (M0 stub).
     #[error("not implemented yet: {0}")]
     Unimplemented(&'static str),
 }
 
-/// Result alias for aos-router.
 pub type Result<T> = std::result::Result<T, Error>;
 
 const fn m(tier: Tier, effort: Effort, advisor: Option<Tier>) -> Rung {
@@ -33,7 +21,7 @@ const fn m(tier: Tier, effort: Effort, advisor: Option<Tier>) -> Rung {
 }
 
 /// The routing ladder, cheapest first (ADR-0004). Invariant: strictly increasing expected
-/// capability and cost per call.
+/// capability and cost per call (unchecked).
 pub const LADDER: [Rung; 9] = [
     Rung::NoLlm,
     m(Tier::Haiku, Effort::Low, None),
@@ -46,8 +34,7 @@ pub const LADDER: [Rung; 9] = [
     m(Tier::Fable, Effort::High, None),
 ];
 
-/// What the router knows about a node attempt. Invariant: `failed_attempts` counts failed
-/// verifications of this node so far.
+/// Invariant: `failed_attempts` counts failed verifications of this node so far (unchecked).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RouteInput {
     /// Node kind (statistics bucket).
@@ -61,12 +48,16 @@ pub struct RouteInput {
     pub failed_attempts: u8,
 }
 
-/// Routing policy.
+/// Decides by policy and statistics, never by a model call (ADR-0004). With under 20
+/// observations in a bucket the complexity table decides, otherwise the expected-cost rule
+/// (docs/ARCHITECTURE.md) (unchecked).
 pub trait Router: Send + Sync {
-    /// The rung for the next attempt of a node.
+    /// The rung for the next attempt of a node, never below `Rung::NoLlm` or above the top of
+    /// `LADDER` (unchecked).
     fn route(&self, input: &RouteInput) -> Result<Rung>;
     /// The rung after `current` failed verification, or `None` when the node must go back to
-    /// the planner (two consecutive failures, or the top of the ladder).
+    /// the planner (two consecutive failures, or the top of the ladder). Escalation moves
+    /// strictly up the ladder (unchecked).
     fn escalate(&self, input: &RouteInput, current: Rung) -> Result<Option<Rung>>;
 }
 

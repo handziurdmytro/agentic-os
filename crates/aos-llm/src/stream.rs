@@ -1,9 +1,3 @@
-//! Typed streaming events and accumulation into a final message.
-//!
-//! The accumulated message must equal what the non-streaming endpoint returns, including thinking
-//! blocks (sent back unchanged) and unknown blocks. Blocks are accumulated as raw JSON and typed
-//! once, in `finish()`.
-
 use std::collections::BTreeMap;
 
 use futures_util::{Stream, StreamExt};
@@ -16,8 +10,8 @@ use crate::types::content::ContentBlock;
 use crate::types::response::{MessageResponse, StopReason, Usage};
 use crate::{Error, Result};
 
-/// One decoded stream event. Invariant: unknown event types are `Unknown` (never an error);
-/// `Error` holds the API error the stream reported.
+/// Invariant: unknown event types are `Unknown`, never an error. (test: src/stream.rs::tests::unknown_event_and_block_kept)
+/// `Error` holds the API error the stream reported. (test: src/stream.rs::tests::error_event_returns_api_error)
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum StreamEvent {
@@ -39,7 +33,8 @@ pub enum StreamEvent {
         stop_reason: Option<StopReason>,
         stop_sequence: Option<String>,
         stop_details: Option<Value>,
-        /// Cumulative usage fields; only the fields present overwrite `message_start` usage.
+        /// Cumulative usage fields; only its non-null fields overwrite `message_start` usage.
+        /// (test: src/stream.rs::tests::message_delta_usage_overwrites)
         usage: Value,
     },
     MessageStop,
@@ -51,8 +46,8 @@ pub enum StreamEvent {
     },
 }
 
-/// A content block delta. Invariant: a delta of unknown type, or missing its payload field, is
-/// `Unknown` with the raw JSON.
+/// Invariant: a delta of unknown type, or missing its payload field, is `Unknown` with the raw
+/// JSON. (test: src/stream.rs::tests::unknown_delta_ignored_and_counted)
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum Delta {
@@ -131,8 +126,8 @@ fn wire<T: serde::de::DeserializeOwned>(v: Value, context: &'static str) -> Resu
 }
 
 impl StreamEvent {
-    /// Decodes by the JSON `type` (falling back to the SSE event name). Malformed JSON or a known
-    /// event with a malformed payload is `Error::Decode`.
+    /// Decodes by the JSON `type`, falling back to the SSE event name. Malformed JSON or a known
+    /// event with a malformed payload is `Error::Decode`. (test: src/stream.rs::tests::malformed_json_is_decode_error)
     pub fn from_sse(sse: &SseEvent) -> Result<Self> {
         let data: Value =
             serde_json::from_str(&sse.data).map_err(|e| Error::decode("stream event", &e))?;
@@ -185,8 +180,11 @@ impl StreamEvent {
     }
 }
 
-/// Folds stream events into a [`MessageResponse`]. Invariant: `finish` succeeds only after
-/// `message_start` and `message_stop`; tool input JSON is parsed only in `finish`.
+/// Invariant: `finish` succeeds only after `message_start` and `message_stop`. (test: src/stream.rs::tests::missing_message_stop_is_incomplete)
+/// Tool input JSON is parsed only in `finish`. (test: src/stream.rs::tests::input_json_parsed_at_finish)
+/// Blocks are kept as raw JSON and typed once in `finish`, so the result equals the non-streaming
+/// message, thinking blocks (sent back unchanged) and unknown blocks included.
+/// (test: crates/aos-llm/tests/stream_fixtures.rs::thinking_transcript_round_trips, src/stream.rs::tests::unknown_event_and_block_kept)
 #[derive(Debug, Default)]
 pub struct Accumulator {
     message: Option<MessageResponse>,
@@ -201,7 +199,7 @@ impl Accumulator {
         Self::default()
     }
 
-    /// Number of deltas of unknown type that were dropped.
+    /// Count of dropped deltas of unknown type. (test: src/stream.rs::tests::unknown_delta_ignored_and_counted)
     pub fn ignored_deltas(&self) -> u64 {
         self.ignored
     }
@@ -357,8 +355,7 @@ fn append(block: &mut Value, field: &str, s: &str, index: usize) -> Result<()> {
     Ok(())
 }
 
-/// Overwrites the fields of `usage` that `delta` carries (non-null); the rule for cumulative
-/// `message_delta` usage.
+/// Overwrites only the fields of `usage` that `delta` carries non-null. (test: src/stream.rs::tests::message_delta_usage_overwrites)
 pub(crate) fn merge_usage(usage: &mut Usage, delta: &Value) -> Result<()> {
     let Some(d) = delta.as_object() else {
         return Ok(());
@@ -373,7 +370,7 @@ pub(crate) fn merge_usage(usage: &mut Usage, delta: &Value) -> Result<()> {
     Ok(())
 }
 
-/// Folds a whole SSE event stream into the final message. The first error ends it.
+/// The first error ends it. (unchecked)
 pub async fn accumulate(events: impl Stream<Item = Result<SseEvent>>) -> Result<MessageResponse> {
     let mut events = Box::pin(events);
     let mut acc = Accumulator::new();

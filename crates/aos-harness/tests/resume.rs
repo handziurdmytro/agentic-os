@@ -175,7 +175,6 @@ fn ev(seq: u64, kind: EventKind) -> Event {
     }
 }
 
-/// Hand-built log: one assistant message with calls `danger` (d1) and `echo` (e1).
 fn hand_log(extra: Vec<EventKind>) -> Vec<Event> {
     let msg = ChatMessage {
         role: Role::Assistant,

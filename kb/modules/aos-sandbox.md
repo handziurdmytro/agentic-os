@@ -8,7 +8,7 @@ related: [invariants, negative-rg-check-matches-required-attribute, aos-tools, a
 sources: [crates/aos-sandbox/src/lib.rs, crates/aos-sandbox/src/local.rs, crates/aos-sandbox/src/bwrap.rs, crates/aos-sandbox/tests/local.rs, crates/aos-sandbox/tests/bwrap.rs, crates/aos-sandbox/Cargo.toml, crates/aos-tools/tests/bash.rs, T-0041, T-0045, T-0047]
 status: active
 confidence: verified
-last_verified: 2026-11-30@7dbc936
+last_verified: 2026-12-04@4ab355f
 ---
 # aos-sandbox
 
@@ -23,7 +23,7 @@ profile and probe — `crates/aos-sandbox/src/bwrap.rs` (T-0047), used for `Conf
 ## Invariants
 - No secrets enter a sandbox: the child env is cleared and rebuilt from four names only (PATH, HOME, LANG, TERM); test: crates/aos-sandbox/tests/local.rs::exec_env_is_allowlisted
 - A timeout kills the whole process group, including background children; test: tests/local.rs::exec_timeout_kills_process_group
-- Captured stdout and stderr are each capped at 64 KiB with a `[truncated N bytes]` marker; test: tests/local.rs::exec_output_is_capped
+- Captured stdout is capped at 64 KiB with a `[truncated N bytes]` marker; test: tests/local.rs::exec_output_is_capped. Stderr is capped the same way in `local.rs` (the capture path), but no test checks the stderr cap (unchecked).
 - Command cwd resolves inside the sandbox root; lexical `..` escape or an outside absolute path is InvalidRequest; test: tests/local.rs::cwd_outside_root_rejected
 - destroy is idempotent and never deletes files in in-place mode; later exec is NotFound; test: tests/local.rs::destroy_is_idempotent_and_keeps_dir
 - Sandbox death surfaces as a tool error, not a crash. Tool side verified with a fake sandbox returning Err: test: crates/aos-tools/tests/bash.rs::sandbox_failure_is_tool_error. A real destroyed LocalSandbox end to end through the tool is not yet tested.
@@ -59,3 +59,4 @@ profile and probe — `crates/aos-sandbox/src/bwrap.rs` (T-0047), used for `Conf
 - The timeout test treats a zombie (state Z in /proc) as gone; a killed process can linger as a zombie while /proc is present.
 - `$HOME` is trusted as the user's home; a HOME that differs from the passwd entry is not detected.
 - The sandbox config (confinement, network, extra paths) is not recorded in the event log, so a resume can change confinement (ADR-0014 Consequences).
+- `SandboxSpec::max_memory_bytes` is ignored by every implementation: `LocalSandbox` (bubblewrap runs inside it) never reads the field, and no test sets a value other than `None`. Verified 2026-12-04 by rg over crates/ (only the field definition in `src/lib.rs` and `None` literals). Implement or remove the field; sources: crates/aos-sandbox/src/lib.rs::SandboxSpec.

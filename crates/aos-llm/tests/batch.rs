@@ -101,7 +101,6 @@ async fn create_posts_requests_with_custom_ids() {
     assert_eq!(items[1]["custom_id"], "req-b");
     assert_eq!(items[0]["params"]["model"], "claude-haiku-5-5");
 
-    // Invalid input never reaches the server.
     let err = client(&server).create(&[req("x"), req("x")]).await;
     assert!(err.is_err());
     assert_eq!(server.received_requests().await.unwrap().len(), 3);
@@ -243,7 +242,6 @@ async fn results_keyed_by_custom_id() {
     let mut s = Box::pin(c.results("msgbatch_01Ended").await.unwrap());
     assert_eq!(s.next().await.unwrap().unwrap().custom_id, "req-c");
 
-    // Duplicate custom_id is a stream error.
     let dup = server_with_body(&format!("{RESULTS}{}", RESULTS.lines().next().unwrap())).await;
     let err = client(&dup)
         .results_by_custom_id("msgbatch_01Ended")
@@ -348,7 +346,6 @@ async fn invalid_batch_id_sends_nothing() {
 
 #[tokio::test]
 async fn results_path_ignores_results_url_host() {
-    // ended.json points results_url at a foreign host; only the mock must be contacted.
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/v1/messages/batches/msgbatch_01Ended"))

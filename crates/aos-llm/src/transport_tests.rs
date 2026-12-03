@@ -230,7 +230,6 @@ async fn error_display_never_contains_key() {
     assert!(!format!("{e:?}").contains("SECRETKEY"));
     assert!(!format!("{c:?}").contains("SECRETKEY"));
 
-    // Transport failure: nothing listens on the discarded server's address.
     let addr = std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
@@ -408,18 +407,17 @@ async fn stream_not_retried_after_body_started() {
         .post_stream("/v1/messages", &json!({}), &[])
         .await
         .unwrap();
-    // transport_failure panics the test unless the first error is Error::Transport.
     transport_failure(first_error(stream).await.expect("stream yields an error"));
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(connections.load(Ordering::SeqCst), 1);
 }
 
+/// The raw header value is compared because wiremock's header matcher splits on commas and never equals "a-1,b-2".
 #[tokio::test]
 async fn get_stream_sends_betas() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/v1/stream"))
-        // Exact raw value: wiremock's header matcher splits on commas and never equals "a-1,b-2".
         .and(|req: &Request| {
             req.headers
                 .get("anthropic-beta")

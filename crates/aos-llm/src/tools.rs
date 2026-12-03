@@ -1,5 +1,3 @@
-//! Tool definitions and tool-use/tool-result blocks.
-
 use crate::types::cache::CacheControl;
 use crate::types::content::{ContentBlock, ToolResultBlock, ToolResultContent};
 use crate::{Error, Result};
@@ -7,8 +5,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-/// A tool the model may call. Invariant: `input_schema` is a JSON Schema object; `None` optional
-/// fields are omitted on the wire; fields this crate does not model are kept in `extra`.
+/// Unknown fields are kept in `extra` and re-serialized (test: src/tools.rs::tests::tool_definition_keeps_unknown_fields).
+/// `None` optional fields are omitted on the wire (test: src/tools.rs::tests::eager_input_streaming_omitted_unless_set).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ToolDefinition {
     pub name: String,
@@ -26,9 +24,9 @@ pub struct ToolDefinition {
 }
 
 impl ToolDefinition {
-    /// A tool with a hand-written JSON Schema. Invariant: `input_schema` is stored exactly as given
-    /// (no `additionalProperties` closing, unlike [`Self::for_type`]), every optional field is
-    /// `None` and `extra` is empty. Strict tool use additionally needs [`Self::strict`].
+    /// `input_schema` is stored exactly as given, with no `additionalProperties` closing unlike
+    /// [`Self::for_type`] (test: src/tools.rs::tests::new_keeps_schema_verbatim).
+    /// Strict tool use additionally needs [`Self::strict`] (test: src/tools.rs::tests::new_with_description_and_strict).
     pub fn new(name: impl Into<String>, input_schema: Value) -> Self {
         Self {
             name: name.into(),
@@ -41,9 +39,8 @@ impl ToolDefinition {
         }
     }
 
-    /// A tool whose input schema is derived from `T`, so the schema and the parser of
-    /// [`parse_tool_input`] cannot drift. The schema is closed (`additionalProperties: false`).
-    /// The result is not strict until [`Self::strict`] is called.
+    /// The schema derived from `T` is closed (`additionalProperties: false`) and the tool is not
+    /// strict until [`Self::strict`] is called (test: src/tools.rs::tests::schema_from_schemars_type).
     pub fn for_type<T: schemars::JsonSchema>(
         name: impl Into<String>,
         description: impl Into<String>,
@@ -51,34 +48,30 @@ impl ToolDefinition {
         Self::new(name, crate::schema::json_schema_for::<T>()).description(description)
     }
 
-    /// Sets the tool description (`description` on the wire).
     pub fn description(mut self, description: impl Into<String>) -> Self {
         self.description = Some(description.into());
         self
     }
 
-    /// Sets `strict: true`, which makes the model's tool input follow `input_schema` exactly.
     pub fn strict(mut self) -> Self {
         self.strict = Some(true);
         self
     }
 
-    /// Sets `eager_input_streaming: true`, so tool input streams before it is complete.
     pub fn eager_input_streaming(mut self) -> Self {
         self.eager_input_streaming = Some(true);
         self
     }
 
-    /// Sets a prompt-cache breakpoint on this tool definition.
     pub fn cache_control(mut self, cc: CacheControl) -> Self {
         self.cache_control = Some(cc);
         self
     }
 }
 
-/// How the model may use tools. Invariant: only `auto` and `none` exist; forced tool use
-/// (`any`, `tool`) is deliberately unrepresentable because current models reject it (ADR-0006).
-/// `Unknown` is only for deserializing a stored value from a newer AOS and is never sendable.
+/// Only `auto` and `none` exist; forced tool use (`any`, `tool`) is unrepresentable because current
+/// models reject it and deserializes to `Unknown` (test: src/tools.rs::tests::forced_tool_choice_unrepresentable).
+/// `Unknown` is never sendable (test: src/tools.rs::tests::unknown_tool_choice_not_sendable).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[non_exhaustive]
@@ -93,17 +86,14 @@ pub enum ToolChoice {
 }
 
 impl ToolChoice {
-    /// `true` unless the value is `Unknown`; only sendable values may be placed in a request.
     pub fn is_sendable(&self) -> bool {
         !matches!(self, Self::Unknown)
     }
 }
 
-/// Deserializes the input of a `tool_use` block into `T`.
-///
-/// Errors: `Error::InvalidRequest` when `block` is not a `ToolUse` block; `Error::Decode` when its
-/// input does not match `T`. The decode error holds only the category and position, never the
-/// input value.
+/// Errors: `Error::InvalidRequest` when `block` is not a `ToolUse` block, `Error::Decode` when its
+/// input does not match `T` (test: src/tools.rs::tests::parse_tool_input_mismatch_is_decode_error).
+/// The decode error never shows the input value (test: src/tools.rs::tests::parse_tool_input_error_hides_input_value).
 pub fn parse_tool_input<T: DeserializeOwned>(block: &ContentBlock) -> Result<T> {
     match block {
         ContentBlock::ToolUse(t) => {
@@ -115,9 +105,8 @@ pub fn parse_tool_input<T: DeserializeOwned>(block: &ContentBlock) -> Result<T> 
     }
 }
 
-/// A successful (`is_error` false) or failed tool result with plain-text content. Invariant:
-/// `is_error` is `Some(true)` only for failures and `None` otherwise, so the wire omits the
-/// default.
+/// `is_error` is `Some(true)` only for failures and `None` otherwise, so the wire omits the default
+/// (test: src/tools.rs::tests::tool_result_helper_sets_is_error).
 pub fn tool_result(
     tool_use_id: impl Into<String>,
     content: impl Into<String>,
@@ -220,7 +209,6 @@ mod tests {
 
     #[test]
     fn forced_tool_choice_unrepresentable() {
-        // Exhaustive match: adding an `Any` or `Tool` variant breaks this test at compile time.
         fn name(c: ToolChoice) -> &'static str {
             match c {
                 ToolChoice::Auto { .. } => "auto",

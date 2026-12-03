@@ -8,7 +8,7 @@ related: [aos-kernel, aos-api, aos-harness, aos-tools, aos-store, aos-model, aos
 sources: [crates/aos-cli/src/lib.rs, crates/aos-cli/src/main.rs, crates/aos-cli/src/app.rs, crates/aos-cli/src/args.rs, crates/aos-cli/src/approve.rs, crates/aos-cli/src/render.rs, crates/aos-cli/README.md, crates/aos-cli/Cargo.toml, crates/aos-cli/tests/e2e.rs, crates/aos-cli/tests/fixtures, tasks/T-0050.json, tasks/T-0051.json, tasks/T-0052.json]
 status: active
 confidence: verified
-last_verified: 2026-12-01@cdf5479
+last_verified: 2026-12-04@4ab355f
 ---
 # aos-cli
 
@@ -30,7 +30,15 @@ the network.
 ## Invariants
 - The CLI never reads `ANTHROPIC_API_KEY`; `main.rs::deps` calls `AnthropicProvider::from_env`, which
   reads it at the adapter edge (I1). Test: `rg -l aos_llm crates/aos-cli/src` prints only `main.rs`
-  (card T-0050 verify; checked by the reviewer).
+  (card T-0050 verify; checked by the reviewer). The CLI never prints the key either: no output path
+  in `crates/aos-cli/src` names it (verified by rg, T-0061, 2026-12-04).
+- Paths are canonicalized in `app::run_task_with` (`canonical_workdir`) before `check_db_outside`;
+  `resume_task_with` canonicalizes the stored workdir the same way (verified by reading, T-0061).
+- `network` goes into `SandboxSpec` for both sandbox choices; `ro_paths` reach the sandbox only as
+  `Confinement::Bubblewrap { extra_ro_paths }`, so under `--sandbox none` they have no effect
+  (verified by reading `app::build_loop`, T-0061).
+- `render.rs` is pure: no I/O. `render_event` and `render_outcome` return strings and the caller prints
+  them (verified by reading render.rs, T-0061).
 - The db must not sit inside the workdir, so `bash` cannot touch the log. `check_db_outside` compares
   the canonical parent of the db with the canonical workdir; `run` and `resume` both call it.
   Test: `app::tests::db_inside_workdir_refused`.
@@ -69,13 +77,20 @@ the network.
   - The library `resume_task` wrapper defaults to `SandboxChoice::None`. Only tests/e2e.rs calls it, so
     the library default is unconfined while the CLI default is bwrap.
   - No test covers the bubblewrap-unavailable path (`AppError::SandboxUnavailable`, exit 2).
+- `Target` (`InProcess` | `Remote { url }`, lib.rs) is defined but unused in the crate (rg, T-0061,
+  2026-12-04). Inferred: reserved for a remote mode over aos-api. Keep or remove is open.
 - No live run exists: tests/e2e.rs (T-0051) uses wiremock, so a real-key run is still owner-only.
 
 ## Decisions (cheap to reverse)
 - Approval prompt and errors go to stderr; stdout stays free for the final outcome — T-0049, 2026-11-30.
 - Blocking stdin read runs in `spawn_blocking` behind `Arc<Mutex<Io>>` — T-0049, 2026-11-30.
-- Tool text in `render_event` is cut to its first line and 200 chars; a `RunEnded` detail is shown whole
-  (no cut specified; untested for multi-line detail) — T-0049, 2026-11-30.
+- `render_event` cuts tool input and error text to 200 chars (`MAX_LINE_CHARS`); only error text is also
+  cut to its first line; the `RunEnded` detail is never cut (untested for multi-line detail) — T-0049,
+  2026-11-30; corrected T-0061, 2026-12-04 (the first-line cut never applied to tool input).
+- clap `///` doc comments on Subcommand variants, Args fields and ValueEnum variants stay even where they
+  only restate the name. clap renders them as `--help` text, so they are an exception to the comment
+  policy (ADR-0016); deleting them would change `aos --help` output (T-0061, 2026-12-04). Owner decision
+  open: move help text to `#[arg(help = ...)]` so the policy applies in full.
 - The db-inside-workdir check canonicalizes the deepest existing ancestor, so a db directory that does not
   exist yet is still checked, without creating it first — T-0050, 2026-11-30.
 - `--effort` has no default; when absent the provider's own default applies — T-0050, 2026-11-30.

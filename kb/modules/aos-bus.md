@@ -8,7 +8,7 @@ related: [adr-0001-modular-monolith, adr-0002-event-log-source-of-truth]
 sources: [crates/aos-bus/src/lib.rs, crates/aos-bus/Cargo.toml]
 status: active
 confidence: verified
-last_verified: 2026-11-29@0000000
+last_verified: 2026-12-04@4ab355f
 ---
 # aos-bus
 
@@ -19,6 +19,7 @@ Seam: `Bus` (publish, pull, ack) — `crates/aos-bus/src/lib.rs`.
 
 ## Invariants
 - At-least-once delivery; consumers idempotent (check: M3/M7 tests)
+- An un-acked message is redelivered after its ack deadline (inferred from the `Bus::ack` contract in crates/aos-bus/src/lib.rs; no implementation yet)
 - Payload is ids/metadata only; state lives in the event log (check: review)
 
 ## Status

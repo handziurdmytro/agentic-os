@@ -8,7 +8,7 @@ related: [aos-llm, aos-llm-transport, aos-llm-request, aos-llm-wire, aos-llm-str
 sources: [crates/aos-llm/src/batch.rs, crates/aos-llm/src/batch.rs::BatchClient, crates/aos-llm/src/batch.rs::validate_requests, crates/aos-llm/src/batch.rs::check_batch_id, crates/aos-llm/src/batch.rs::jsonl_results, crates/aos-llm/src/batch.rs::BatchResult, crates/aos-llm/src/batch.rs::ProcessingStatus, crates/aos-llm/tests/batch.rs, crates/aos-llm/tests/fixtures/batch, crates/aos-llm/src/cost.rs::cost, crates/aos-llm/src/cost.rs::worst_case, crates/aos-llm/src/cost.rs::input_ceiling, crates/aos-llm/src/messages.rs::count_input_tokens, crates/aos-model/src/spend.rs::SpendLedger, tasks/T-0013.json, tasks/reports/T-0013.md, tasks/T-0022.json, tasks/reports/T-0022.md, tasks/T-0033.json, tasks/reports/T-0033.md]
 status: active
 confidence: verified
-last_verified: 2026-11-30@299c8a8
+last_verified: 2026-12-04@4ab355f
 ---
 # aos-llm Message Batches client
 
@@ -74,7 +74,9 @@ reservation is never settled (see open items). Cancel and list endpoints are not
 - Forward compatibility: `MessageBatch` ignores unknown fields; `ProcessingStatus` has a `serde(other)`
   Unknown variant (`batch::tests::unknown_processing_status`); `BatchResult` is `#[non_exhaustive]`
   with manual serde over `Value`, so an unknown `type` becomes `Unknown(Value)` holding the whole object
-  (`batch::tests::result_variants_and_unknown`). `Errored` keeps its `error` as raw `Value`.
+  (`batch::tests::result_variants_and_unknown`, which covers only the unrecognized `type` "teleported").
+  A missing `type` also lands in `Unknown` (`BatchResult` deserialize; unchecked). A `succeeded` result
+  whose `message` is missing or undecodable fails deserialization (unchecked). `Errored` keeps its `error` as raw `Value`.
 
 ## Decisions (cheap to reverse)
 - 2026-11-30: `BatchResult::Succeeded` carries `MessageResponse` unboxed, with
@@ -88,9 +90,9 @@ reservation is never settled (see open items). Cancel and list endpoints are not
 - Cost of the guard: one count_tokens call per item, sequential. Large batches are slow (inferred, not
   measured); batching the counts is open. The count calls are not rate-counted, so they can meet the
   API's own rate limits (inferred, not observed).
-- Rustdoc warning (T-0022 reviewer note, not blocking): the `BatchClient` doc comment links to the
-  private fn `validate_requests`, so `cargo doc` warns "public documentation links to private item".
-  The gate does not run rustdoc (gotcha `rustdoc-private-links-ungated`). Fix: write the link as plain
-  code, or make the link target public.
+- Closed by T-0064 (2026-12-04): the `BatchClient` doc names `validate_requests` in backticks, with no
+  link, so no public doc links to a private item. The gate runs rustdoc with `-D warnings` since
+  T-0065 (gotcha `rustdoc-private-links-ungated`, resolved).
+- Open (T-0064 follow-up): no test for a missing `type` or for a `succeeded` result without a decodable `message`.
 - Batch cancel and list endpoints are not implemented.
 - Follow-up card (T-0022 report): `created_at`, `ended_at`, `expires_at` as typed timestamps.

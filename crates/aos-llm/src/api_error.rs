@@ -1,5 +1,3 @@
-//! Parsing API error bodies and headers into `ApiError`.
-
 use std::time::Duration;
 
 use reqwest::header::HeaderMap;
@@ -8,10 +6,11 @@ use serde::{Deserialize, Serialize};
 use crate::{ApiError, ApiErrorKind, Error};
 
 /// Upper bound on the body bytes kept as the message of a non-structured error.
+/// (test: src/api_error.rs::tests::non_json_body_falls_back_to_status)
 const MAX_FALLBACK_MESSAGE_BYTES: usize = 512;
 
-/// Response metadata taken from headers. Invariant: `retry_after` is never negative or
-/// non-finite; it is None for an HTTP-date or a missing or unparseable header.
+/// Invariant: `retry_after` is never negative or non-finite; it is None for an HTTP-date or a
+/// missing or unparseable header. (test: src/api_error.rs::tests::headers_request_id_retry_after_should_retry)
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResponseMeta {
     pub request_id: Option<String>,
@@ -21,8 +20,8 @@ pub struct ResponseMeta {
 }
 
 impl ResponseMeta {
-    /// Reads `request-id`, `retry-after-ms` (preferred), `retry-after` (seconds) and
-    /// `x-should-retry`. A value that does not parse is ignored, never an error.
+    /// `retry-after-ms` is preferred over `retry-after` (seconds). (test: src/api_error.rs::tests::retry_after_ms_preferred_over_seconds)
+    /// A value that does not parse is ignored, never an error. (test: src/api_error.rs::tests::headers_request_id_retry_after_should_retry)
     pub fn from_headers(headers: &HeaderMap) -> Self {
         Self {
             request_id: header_str(headers, "request-id").map(str::to_owned),
@@ -41,15 +40,15 @@ fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers.get(name)?.to_str().ok()
 }
 
-/// Parses a numeric header and divides it by `divisor` to get seconds.
 fn header_secs(headers: &HeaderMap, name: &str, divisor: f64) -> Option<Duration> {
     let value: f64 = header_str(headers, name)?.trim().parse().ok()?;
     Duration::try_from_secs_f64(value / divisor).ok()
 }
 
-/// Builds `Error::Api` from an HTTP error response or an SSE `error` event (`status` None).
-/// A body shaped `{"error":{"type":str,"message":str}}` is used as is; any other body gives a
-/// kind derived from `status` and the body itself (lossy UTF-8, at most 512 bytes) as message.
+/// `status` is None for an SSE `error` event. A body shaped `{"error":{"type":str,"message":str}}`
+/// is used as is. (test: src/api_error.rs::tests::parses_error_body_type_and_message)
+/// Any other body gives a kind derived from `status` and the body's first 512 bytes (lossy
+/// UTF-8) as message. (test: src/api_error.rs::tests::non_json_body_falls_back_to_status)
 pub fn api_error(status: Option<u16>, body: &[u8], meta: ResponseMeta) -> Error {
     let (kind, message) = match parse_structured(body) {
         Some(parsed) => parsed,
@@ -164,7 +163,6 @@ mod tests {
             assert_eq!(e.message, "<html>bad gateway</html>");
         }
 
-        // A JSON body without the expected `error.type` / `error.message` strings also falls back.
         let e = api_of(api_error(
             Some(502),
             br#"{"unexpected":true}"#,
@@ -172,7 +170,6 @@ mod tests {
         ));
         assert_eq!(e.kind, ApiErrorKind::Api);
 
-        // Fallback message is capped at 512 bytes.
         let long = vec![b'a'; 600];
         let e = api_of(api_error(Some(400), &long, ResponseMeta::default()));
         assert_eq!(e.message.len(), 512);
@@ -195,11 +192,9 @@ mod tests {
         assert_eq!(meta.retry_after, Some(Duration::from_millis(250)));
         assert_eq!(meta.should_retry, Some(true));
 
-        // HTTP-date form is ignored.
         let h = headers(&[("retry-after", "Wed, 21 Oct 2015 07:28:00 GMT")]);
         assert_eq!(ResponseMeta::from_headers(&h).retry_after, None);
 
-        // Garbage values are ignored, not errors.
         let h = headers(&[("retry-after", "-3"), ("x-should-retry", "maybe")]);
         let meta = ResponseMeta::from_headers(&h);
         assert_eq!(meta.retry_after, None);
@@ -215,7 +210,6 @@ mod tests {
             Some(Duration::from_millis(1500))
         );
 
-        // An unusable retry-after-ms falls back to retry-after.
         let h = headers(&[("retry-after-ms", "soon"), ("retry-after", "9")]);
         assert_eq!(
             ResponseMeta::from_headers(&h).retry_after,

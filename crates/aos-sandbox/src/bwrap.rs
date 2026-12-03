@@ -1,7 +1,3 @@
-//! Bubblewrap confinement: the argv profile that wraps every command of a `Bubblewrap` sandbox,
-//! and the probe that `create` runs before any command. Policy: kb ADR-0014 (no unconfined
-//! fallback; the user's home and `/` are never bound; network only when the spec asks for it).
-
 use crate::{Error, Result};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -22,13 +18,11 @@ fn s(p: &Path) -> String {
     p.to_string_lossy().into_owned()
 }
 
-/// Builds the full bwrap command line for one command. Pure.
-///
-/// Contract: only `root` is bound read-write; `/usr`, the system dirs and `extra_ro` are
-/// read-only; the environment is exactly PATH, HOME=`root`, LANG, TERM; all namespaces are
-/// unshared and the network is shared only when `network` is true. An `extra_ro` entry equal to
-/// `/` is dropped, so `/` is never bound as a whole. Callers pass absolute, UTF-8 paths
-/// (`LocalSandbox::create` checks this) and `cwd` inside `root`.
+/// Pure. Only `root` is bound read-write; `/usr`, the system dirs and `extra_ro` are read-only (test: src/bwrap.rs::tests::argv_binds_root_rw_and_system_ro).
+/// The environment is exactly PATH, HOME=`root`, LANG, TERM (test: src/bwrap.rs::tests::argv_clears_env).
+/// All namespaces are unshared; the network is shared only when `network` is true (test: src/bwrap.rs::tests::argv_unshares_net_unless_network).
+/// An `extra_ro` entry equal to `/` is dropped, so `/` is never bound (test: src/bwrap.rs::tests::argv_never_binds_home_or_slash).
+/// Callers pass absolute UTF-8 paths and a `cwd` inside `root` (unchecked).
 pub(crate) fn bwrap_argv(
     program: &Path,
     root: &Path,
@@ -76,11 +70,9 @@ pub(crate) fn bwrap_argv(
     a
 }
 
-/// Checks that `program` can build a fully unshared sandbox on this host.
-///
-/// Runs `<program> --unshare-all --ro-bind /usr /usr` (plus the optional system dirs, without
-/// which a merged-usr host cannot load `true`) `true`, waiting at most 5 s. Any failure (missing
-/// program, non-zero exit, timeout) is `Error::Unavailable` naming the reason.
+/// Waits at most 5 s. A missing program is `Error::Unavailable` (test: tests/bwrap.rs::missing_bwrap_is_unavailable_not_fallback).
+/// A non-zero exit or a timeout is `Error::Unavailable` too (unchecked).
+/// The optional system dirs are bound because a merged-usr host cannot load `true` without them (unchecked).
 pub(crate) async fn probe(program: &Path) -> Result<()> {
     let mut cmd = Command::new(program);
     cmd.args(["--unshare-all", "--ro-bind", "/usr", "/usr"]);

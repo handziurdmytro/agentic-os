@@ -8,7 +8,7 @@ related: []
 sources: [scripts/comment-lint.sh, scripts/test-comment-lint.sh, tasks/T-0053.json, tasks/reports/T-0053.md]
 status: active
 confidence: verified
-last_verified: 2026-12-01@591c61f
+last_verified: 2026-12-04@4ab355f
 ---
 **Symptom:** `scripts/comment-lint.sh` exits 0 on a file containing `fn a() {} //x`, `fn b() {} /// x`
 or `fn c() {} /* x */`. It exits 1 on `let s = " // in string";` (R2 false positive). `--same-code`
@@ -18,7 +18,7 @@ reports no change when only whitespace inside a string literal changed.
 line after code, so `//x` and `///` after code are missed. R3 only looks at line start, so a mid-line
 `/* */` is missed. R2 has no string awareness. `--same-code` deletes all whitespace before comparing.
 `(test:` is matched only with a space after the colon, and a trailing comma in a ref list is accepted
-silently. Probed on 2026-12-01 in a temp git repo; the `--same-code` string case is from the reviewer
+silently. A `(test: ...)` split across two `///` lines is not matched either (T-0057). Probed on 2026-12-01 in a temp git repo; the `--same-code` string case is from the reviewer
 of T-0053, not re-run.
 
 **Fix:** until the patterns are widened, a reviewer checks these forms by hand with

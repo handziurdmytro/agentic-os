@@ -1,5 +1,3 @@
-//! Terminal approval for irreversible tool calls (ADR-0014).
-
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::sync::{Arc, Mutex};
 
@@ -8,12 +6,12 @@ use aos_harness::approval::{ApprovalRequest, Approver};
 
 use crate::render::truncate_chars;
 
-/// Longest tool input shown in the prompt, in characters (the truncation marker included).
+/// Unit: characters, truncation marker included; longer tool input is cut in the prompt (unchecked).
 const MAX_INPUT_CHARS: usize = 2000;
 
-/// Asks a human on a terminal before an irreversible tool call runs. Invariant: `approve` returns
-/// true only when `interactive` is set and the line read is `y` or `yes`; a non-interactive
-/// approver neither reads nor writes, and no flag or setting makes it approve (ADR-0014).
+/// Default-deny: approves only when `interactive` is set (test: src/approve.rs::tests::non_interactive_denies_without_reading).
+/// Approves only on `y` or `yes` after trimming and case folding (test: src/approve.rs::tests::yes_allows, src/approve.rs::tests::other_answers_deny).
+/// No flag or setting approves (unchecked).
 pub struct TerminalApprover {
     io: Arc<Mutex<Io>>,
     interactive: bool,
@@ -25,8 +23,7 @@ struct Io {
 }
 
 impl TerminalApprover {
-    /// Builds an approver over the given streams. With `interactive: false` every request is
-    /// denied and neither stream is touched.
+    /// With `interactive` false every request is denied and neither stream is touched (test: src/approve.rs::tests::non_interactive_denies_without_reading).
     pub fn new(
         input: Box<dyn BufRead + Send>,
         output: Box<dyn Write + Send>,
@@ -38,7 +35,7 @@ impl TerminalApprover {
         }
     }
 
-    /// Reads answers from stdin and prompts on stderr. Interactive only when both are terminals.
+    /// Interactive only when stdin and stderr are both terminals; otherwise every request is denied (unchecked).
     pub fn stdio() -> Self {
         let interactive = io::stdin().is_terminal() && io::stderr().is_terminal();
         Self::new(
@@ -50,6 +47,7 @@ impl TerminalApprover {
 }
 
 impl Approver for TerminalApprover {
+    /// A join failure, such as a panicked reader thread, denies (unchecked).
     fn approve<'a>(&'a self, req: &'a ApprovalRequest) -> BoxFuture<'a, bool> {
         Box::pin(async move {
             if !self.interactive {
@@ -57,7 +55,6 @@ impl Approver for TerminalApprover {
             }
             let prompt = prompt_text(req);
             let io = Arc::clone(&self.io);
-            // Any join failure (a panicked reader thread) is a denial.
             tokio::task::spawn_blocking(move || ask(&io, &prompt))
                 .await
                 .unwrap_or(false)
@@ -65,7 +62,8 @@ impl Approver for TerminalApprover {
     }
 }
 
-/// Writes the prompt, then reads one line. A write failure, EOF or a read error denies.
+/// EOF denies (test: src/approve.rs::tests::eof_denies).
+/// A write failure, a read error or a poisoned lock denies (unchecked).
 fn ask(io: &Mutex<Io>, prompt: &str) -> bool {
     let Ok(mut io) = io.lock() else {
         return false;
@@ -85,7 +83,8 @@ fn ask(io: &Mutex<Io>, prompt: &str) -> bool {
     }
 }
 
-/// True only for `y` or `yes` after trimming and case folding; every other answer denies.
+/// Accepts only `y` or `yes` after trimming and case folding (test: src/approve.rs::tests::yes_allows).
+/// Every other answer denies (test: src/approve.rs::tests::other_answers_deny).
 fn is_yes(line: &str) -> bool {
     matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes")
 }
@@ -108,7 +107,6 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
 
-    /// Output sink whose bytes the test can inspect after the approver ran.
     #[derive(Clone, Default)]
     struct Shared(Arc<Mutex<Vec<u8>>>);
 
@@ -131,7 +129,6 @@ mod tests {
         }
     }
 
-    /// Input that records whether anything tried to read from it.
     struct Probe(Arc<AtomicBool>);
 
     impl Read for Probe {

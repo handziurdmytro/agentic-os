@@ -1,22 +1,19 @@
-//! Pure rendering of events and run outcomes for the terminal (no I/O).
-
 use aos_core::{Event, EventKind, MicroUsd, RunEndReason};
 use aos_harness::RunOutcome;
 
-/// Longest tool input or result line shown in an event line, in characters.
+/// Unit: characters; tool input and error text are cut to this (unchecked).
 const MAX_LINE_CHARS: usize = 200;
 
-/// Formats money as `$D.DDDDDD` from integer micro-USD. Invariant: integer math only; the
-/// fractional part always has six digits.
+/// Formats `amount` as `$D.DDDDDD`; the fraction always has six digits (test: crates/aos-cli/src/render.rs::tests::usd_formats_with_integer_math).
+/// Integer math only, no float (unchecked).
 pub fn format_usd(amount: MicroUsd) -> String {
     let dollars = amount.0 / 1_000_000;
     let micros = amount.0 % 1_000_000;
     format!("${dollars}.{micros:06}")
 }
 
-/// One terminal line for an event, or `None` when the event is not shown. `remaining` is the
-/// budget left after the event. Tool text is cut to its first line; a run-end detail is shown
-/// whole.
+/// `None` for events not shown; tool input and error text are cut to `MAX_LINE_CHARS` (unchecked).
+/// Error text keeps only its first line; a run-end detail is never cut (unchecked).
 pub fn render_event(ev: &Event, remaining: MicroUsd) -> Option<String> {
     match &ev.kind {
         EventKind::ModelResponded {
@@ -66,8 +63,6 @@ pub fn render_event(ev: &Event, remaining: MicroUsd) -> Option<String> {
     }
 }
 
-/// The final block printed when a run stops: reason, turns, total spend, remaining budget and,
-/// when present, the final text of the model.
 pub fn render_outcome(outcome: &RunOutcome, remaining: MicroUsd) -> String {
     let mut text = format!(
         "reason: {}\nturns: {}\nspend: {}\nremaining: {}",
@@ -95,8 +90,8 @@ fn reason_name(reason: RunEndReason) -> &'static str {
     }
 }
 
-/// Cuts `text` to at most `max` characters, ending a cut with `...` inside the limit.
-/// Invariant: never splits a character and the result has at most `max` characters.
+/// Never splits a character (unchecked).
+/// The result has at most `max` characters when `max` is at least 3 (unchecked).
 pub(crate) fn truncate_chars(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
         return text.to_string();

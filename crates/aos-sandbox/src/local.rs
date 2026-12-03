@@ -1,7 +1,3 @@
-//! In-place local sandbox: runs commands as child processes inside a directory, with a
-//! cleared environment, output caps and a hard timeout that kills the whole process group.
-//! With `Confinement::Bubblewrap` every command is wrapped by `bwrap::bwrap_argv`.
-
 use crate::bwrap::{CHILD_PATH, bwrap_argv, probe};
 use crate::{Confinement, Error, ExecOutput, ExecRequest, Result, Sandbox, SandboxId, SandboxSpec};
 use aos_core::BoxFuture;
@@ -16,33 +12,30 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 
-/// Per-stream capture cap in bytes.
+/// Bytes per stream (test: tests/local.rs::exec_output_is_capped).
 const OUTPUT_CAP: usize = 64 * 1024;
 /// Time allowed to drain pipes after the process is gone.
 const DRAIN_GRACE: Duration = Duration::from_secs(2);
 const DEFAULT_BWRAP: &str = "bwrap";
 
-/// Bubblewrap settings fixed at `create` for one sandbox.
 #[derive(Debug, Clone)]
 struct BwrapProfile {
     program: PathBuf,
     network: bool,
-    /// Canonical, absolute, UTF-8; none is `/`, the user's home or an ancestor of it.
+    /// Canonical absolute UTF-8 paths (unchecked); none is `/` or the user's home (test: tests/bwrap.rs::bwrap_rejects_binding_slash_or_home).
     extra_ro: Vec<PathBuf>,
 }
 
-/// A live sandbox. Invariant: `root` is canonical; `bwrap` is `Some` iff the spec asked for
-/// `Confinement::Bubblewrap` and the probe passed.
+/// `root` is canonical; `bwrap` is `Some` iff the spec asked for `Confinement::Bubblewrap` and the probe passed (unchecked).
 #[derive(Debug, Clone)]
 struct Entry {
     root: PathBuf,
     bwrap: Option<BwrapProfile>,
 }
 
-/// Sandbox that runs commands in place in a registered directory. Invariant: children see only
-/// the allowlisted environment (never parent secrets); `destroy` never deletes files; a sandbox
-/// created with `Confinement::Bubblewrap` runs every command under bwrap and is never created
-/// unconfined (a failed probe is `Error::Unavailable`).
+/// Hazard: a sandbox created with `Confinement::Bubblewrap` is never unconfined; a failed probe is `Error::Unavailable` (test: tests/bwrap.rs::missing_bwrap_is_unavailable_not_fallback).
+/// Children see only the allowlisted env PATH, HOME, LANG, TERM, never parent secrets (test: tests/local.rs::exec_env_is_allowlisted).
+/// A timeout kills the whole process group (test: tests/local.rs::exec_timeout_kills_process_group).
 #[derive(Debug)]
 pub struct LocalSandbox {
     next: AtomicU64,
@@ -61,8 +54,7 @@ impl Default for LocalSandbox {
 }
 
 impl LocalSandbox {
-    /// Sets the bubblewrap program used by later `create` calls (default `bwrap`, resolved via
-    /// the child PATH).
+    /// Affects later `create` calls only; default `bwrap`, resolved via the child PATH (unchecked).
     #[must_use]
     pub fn with_bwrap_program(mut self, path: impl Into<PathBuf>) -> Self {
         self.bwrap_program = path.into();
@@ -74,7 +66,6 @@ impl LocalSandbox {
     }
 }
 
-/// The user's home as seen by this process, canonical when possible.
 fn user_home() -> Option<PathBuf> {
     let home = PathBuf::from(std::env::var_os("HOME")?);
     if home.as_os_str().is_empty() {
@@ -83,7 +74,7 @@ fn user_home() -> Option<PathBuf> {
     Some(std::fs::canonicalize(&home).unwrap_or(home))
 }
 
-/// Rejects a bind source that is `/`, non-UTF-8, or the user's home or one of its ancestors.
+/// Rejects `/`, non-UTF-8 paths, and the user's home or its ancestors (test: tests/bwrap.rs::bwrap_rejects_binding_slash_or_home).
 fn check_bind(path: &Path, home: Option<&Path>, what: &str) -> Result<()> {
     let shown = path.display();
     if path.to_str().is_none() {
@@ -99,7 +90,7 @@ fn check_bind(path: &Path, home: Option<&Path>, what: &str) -> Result<()> {
     Ok(())
 }
 
-/// Validates a bubblewrap request for `root` and returns the extra read-only paths, canonical.
+/// Returns the extra read-only paths canonicalized; relative paths are `InvalidRequest` (test: tests/bwrap.rs::bwrap_rejects_binding_slash_or_home).
 fn bwrap_paths(root: &Path, extra_ro_paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
     let home = user_home();
     check_bind(root, home.as_deref(), "sandbox root")?;
@@ -151,7 +142,7 @@ fn render(cap: &Mutex<Capture>) -> String {
     s
 }
 
-/// Lexically resolves `cwd` against `root`; rejects anything that lands outside it.
+/// Lexical only: symlinks are not resolved. Outside `root` is `InvalidRequest` (test: tests/local.rs::cwd_outside_root_rejected).
 fn resolve_cwd(root: &Path, cwd: &Path) -> Result<PathBuf> {
     let joined = root.join(cwd);
     let mut out = PathBuf::new();
@@ -236,7 +227,6 @@ async fn run(entry: Entry, request: ExecRequest) -> Result<ExecOutput> {
         }
     };
 
-    // Background children may keep the pipes open; keep whatever was captured after the grace.
     let drain = async {
         for r in &mut readers {
             let _ = r.await;

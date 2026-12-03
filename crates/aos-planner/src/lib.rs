@@ -1,29 +1,18 @@
-//! # aos-planner
-//!
-//! Single responsibility: turn a request into a [`TaskGraph`] (decomposition prompts on a strong
-//! model) and validate it deterministically — acyclic, unique ids, resolvable deps,
-//! non-overlapping write scopes for parallel nodes, budgets within the request budget.
-//!
-//! Invariants: no graph reaches the kernel without passing [`validate`]; re-planning after two
-//! consecutive failures of a node replaces that node's subgraph, never the passed part of the graph.
 #![forbid(unsafe_code)]
 
 use aos_core::{BoxFuture, Budget, NodeId, RequestId, TaskGraph};
 use serde::{Deserialize, Serialize};
 
-/// Errors of aos-planner.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
-    /// The operation is not implemented yet (M0 stub).
     #[error("not implemented yet: {0}")]
     Unimplemented(&'static str),
 }
 
-/// Result alias for aos-planner.
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// Input to planning. Invariant: `budget` is the whole request's ceiling.
+/// Invariant: `budget` is the whole request's ceiling (unchecked).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlanRequest {
     pub request: RequestId,
@@ -52,16 +41,17 @@ pub enum GraphError {
     },
 }
 
-/// Validates `graph`; returns every problem found.
+/// Returns every problem found: cycles, duplicate ids, unknown deps, overlapping write scopes of
+/// parallel nodes. No graph reaches the kernel without passing it (unchecked).
 pub fn validate(graph: &TaskGraph) -> std::result::Result<(), Vec<GraphError>> {
     let _ = graph;
     todo!("M3: aos-planner graph validation")
 }
 
-/// Produces and repairs task graphs.
 pub trait Planner: Send + Sync {
     fn plan(&self, request: PlanRequest) -> BoxFuture<'_, Result<TaskGraph>>;
-    /// Re-decomposes `failed` after two consecutive verification failures.
+    /// Re-decomposes `failed` after two consecutive verification failures. Never replaces the
+    /// passed part of `graph` (unchecked).
     fn replan<'a>(
         &'a self,
         graph: &'a TaskGraph,

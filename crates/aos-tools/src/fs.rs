@@ -1,10 +1,3 @@
-//! File tools: `read_file`, `write_file`, `edit_file` with a staleness check.
-//!
-//! Invariants: every path goes through [`crate::path::resolve`]; a failure caused by the model's
-//! input is an `is_error` output, never `Err`. Writes never follow a symlink at the final path
-//! component: the content goes to a temp file in the same directory and is renamed over the
-//! target (rename replaces a link instead of following it), and a symlink target is refused.
-
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -96,7 +89,7 @@ fn refuse_symlink(path: &Path, shown: &str) -> std::result::Result<(), String> {
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// Write `bytes` to `path` without following a symlink at the final component.
+/// Never follows a symlink at the final component: a symlink target is refused (test: tests/fs.rs::write_refuses_symlink_final_component). The symlink is re-checked right before the rename, which replaces a link instead of following it; a link created between that check and the rename is replaced, not followed (unchecked).
 fn atomic_write(path: &Path, shown: &str, bytes: &[u8]) -> std::result::Result<(), String> {
     refuse_symlink(path, shown)?;
     let parent = path
@@ -121,7 +114,6 @@ fn atomic_write(path: &Path, shown: &str, bytes: &[u8]) -> std::result::Result<(
         if let Some(p) = existing_perms {
             std::fs::set_permissions(&tmp, p).map_err(|e| io_msg("cannot chmod", shown, &e))?;
         }
-        // Re-check right before the rename; rename replaces a link rather than following it.
         refuse_symlink(path, shown)?;
         std::fs::rename(&tmp, path).map_err(|e| io_msg("cannot replace", shown, &e))
     })();
@@ -140,16 +132,13 @@ fn spec(name: &str, description: &str, schema: Value, risk: Risk) -> ToolSpec {
     }
 }
 
-// ---------------------------------------------------------------- read_file
-
-/// `read_file`: numbered lines of a text file; records the file's digest for the staleness check.
+/// Risk: `ReadOnly` (test: tests/fs.rs::schemas_are_strict). Records the file's digest for the staleness check (test: tests/fs.rs::edit_after_external_change_is_stale).
 #[derive(Debug, Clone)]
 pub struct ReadFile {
     tracker: Arc<ReadTracker>,
 }
 
 impl ReadFile {
-    /// Build the tool over a shared tracker.
     pub fn new(tracker: Arc<ReadTracker>) -> Self {
         Self { tracker }
     }
@@ -251,16 +240,13 @@ impl Tool for ReadFile {
     }
 }
 
-// --------------------------------------------------------------- write_file
-
-/// `write_file`: create or overwrite a file; an existing file must have been read and unchanged.
+/// Risk: `Reversible` (test: tests/fs.rs::schemas_are_strict). An existing file must have been read and be unchanged (test: tests/fs.rs::write_existing_requires_fresh_read).
 #[derive(Debug, Clone)]
 pub struct WriteFile {
     tracker: Arc<ReadTracker>,
 }
 
 impl WriteFile {
-    /// Build the tool over a shared tracker.
     pub fn new(tracker: Arc<ReadTracker>) -> Self {
         Self { tracker }
     }
@@ -325,16 +311,13 @@ impl Tool for WriteFile {
     }
 }
 
-// ---------------------------------------------------------------- edit_file
-
-/// `edit_file`: exact string replacement in a file that was read and is unchanged since.
+/// Risk: `Reversible` (test: tests/fs.rs::schemas_are_strict). The file must have been read and be unchanged since (test: tests/fs.rs::edit_without_read_is_error, tests/fs.rs::edit_after_external_change_is_stale).
 #[derive(Debug, Clone)]
 pub struct EditFile {
     tracker: Arc<ReadTracker>,
 }
 
 impl EditFile {
-    /// Build the tool over a shared tracker.
     pub fn new(tracker: Arc<ReadTracker>) -> Self {
         Self { tracker }
     }

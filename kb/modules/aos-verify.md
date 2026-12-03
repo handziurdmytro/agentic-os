@@ -8,7 +8,7 @@ related: [adr-0004-routing-ladder, adr-0006-structured-output-over-forced-tools,
 sources: [crates/aos-verify/src/lib.rs, crates/aos-verify/Cargo.toml]
 status: active
 confidence: verified
-last_verified: 2026-11-29@06c6a26
+last_verified: 2026-12-04@4ab355f
 ---
 # aos-verify
 
@@ -21,7 +21,7 @@ Seam: `Verifier` (verify) — `crates/aos-verify/src/lib.rs`.
 
 ## Invariants
 - A failing command fails the attempt regardless of the judge (I9) (check: M3 tests)
-- A failed verdict always has a non-empty reason (check: M3 tests)
+- A failed verdict always has a non-empty reason that the next attempt can use (check: M3 tests)
 - The judge never sees the executor transcript (check: review)
 
 ## Status

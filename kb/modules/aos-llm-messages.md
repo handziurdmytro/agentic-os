@@ -8,7 +8,7 @@ related: [aos-llm, aos-llm-request, aos-llm-stream, aos-llm-transport, api-force
 sources: [crates/aos-llm/src/messages.rs::MessagesClient, crates/aos-llm/src/messages.rs::MessagesClient::reserve, crates/aos-llm/src/messages.rs::count_input_tokens, crates/aos-llm/tests/messages.rs, crates/aos-llm/src/messages.rs::Settle, crates/aos-llm/src/stream.rs::merge_usage, crates/aos-llm/src/messages.rs::MessagesClient::stream, tasks/T-0034.json, tasks/reports/T-0034.md, tasks/T-0032.json, tasks/reports/T-0032.md, crates/aos-llm/src/messages.rs::MessagesClient::count_tokens, crates/aos-llm/src/messages.rs::MessagesClient::create_raw, crates/aos-llm/src/messages.rs::MessagesClient::stream_raw, crates/aos-llm/src/messages.rs::MessagesClient::count_tokens_raw, crates/aos-llm/src/messages.rs::with_stream, crates/aos-llm/src/messages.rs::MessagesClient::redact_key, tasks/T-0028.json, crates/aos-llm/tests/messages.rs, crates/aos-llm/tests/fixtures/count_tokens/response.json, tasks/T-0012.json, tasks/reports/T-0012.md, tasks/T-0019.json, tasks/reports/T-0019.md]
 status: active
 confidence: verified
-last_verified: 2026-11-30@e2a9539
+last_verified: 2026-12-04@4ab355f
 ---
 # aos-llm Messages client
 
@@ -52,7 +52,7 @@ the validate-bypass was closed by T-0019 (sonnet/medium, PASS, 2026-11-30).
   (test `stream_raw_returns_sse_bytes_with_stream_on`); `count_tokens_raw` returns the count_tokens
   response as a `Value` and omits max_tokens, stream and metadata (test `count_tokens_raw_omits_max_tokens`).
 - `redact_key(text)` (T-0028) delegates to `HttpClient::redact_key`: the exact key value becomes `<api-key>`
-  and the key is never returned. It does not send anything. Test: `transport::tests::redact_key_replaces_exact_value`.
+  and the key is never returned. It does not send anything. The delegate's behaviour (every whole occurrence replaced, partial prefix kept) is pinned by `transport::tests::redact_key_replaces_exact_value`, which calls `HttpClient` directly. The wrapper is pinned only by `examples/record_fixtures.rs::tests::redact_removes_unprefixed_key`, which calls `MessagesClient::redact_key`.
   Typed and raw siblings share the body builders (`count_tokens_body`, `count_tokens_json`), so they cannot drift.
 - Betas come from the request: every method passes `req.required_betas()` to the transport, so the
   advisor header cannot be forgotten. Test: `advisor_request_sends_beta_header`. Rules: gotcha `api-advisor-pairing`.

@@ -88,7 +88,7 @@ pub enum EventKind {
         input: serde_json::Value,
     },
     /// Irreversible tools only, ordered `ToolStarted -> ToolApproval -> ToolFinished`
-    /// (test: crates/aos-harness/tests/resume.rs::resume_runs_unstarted_calls).
+    /// (test: crates/aos-harness/tests/resume.rs::resume_runs_unstarted_calls, crates/aos-harness/tests/agent.rs::irreversible_approved_logs_started_approval_finished, crates/aos-harness/tests/agent.rs::irreversible_denied_logs_started_approval_finished).
     /// Appended before the tool has any effect (unchecked); only `approved: true` runs the tool
     /// (test: crates/aos-harness/tests/agent.rs::irreversible_denied_by_default, crates/aos-harness/tests/agent.rs::irreversible_runs_when_approved).
     ToolApproval {

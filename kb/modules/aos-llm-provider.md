@@ -8,7 +8,7 @@ related: [aos-llm, aos-model, adr-0009-provider-neutral-model-seam, aos-llm-mess
 sources: [crates/aos-llm/src/provider.rs::AnthropicProvider, crates/aos-llm/src/provider.rs::AnthropicProvider::new, crates/aos-llm/src/error.rs::Error, crates/aos-llm/tests/provider.rs::provider_over_cap_is_spend_error, tasks/T-0032.json, tasks/reports/T-0032.md, crates/aos-llm/src/convert.rs::to_wire, crates/aos-llm/src/convert.rs::from_wire, crates/aos-llm/src/convert.rs::map_error, crates/aos-llm/src/convert.rs::block_to_part, crates/aos-llm/src/convert.rs::tests, crates/aos-llm/tests/provider.rs, crates/aos-model/src/provider.rs::ModelProvider, tasks/T-0014.json, tasks/reports/T-0014.md, tasks/T-0019.json, tasks/T-0023.json, tasks/reports/T-0023.md]
 status: active
 confidence: verified
-last_verified: 2026-11-30@64c9851
+last_verified: 2026-12-04@4ab355f
 ---
 # aos-llm provider adapter
 
@@ -31,10 +31,11 @@ in the working tree at HEAD 7fa828c, not yet committed when this card was writte
   `Error::Spend` unchanged, and it is not retryable.
 - Advisor requests get `max_uses` 3 and `max_tokens` 2048 in `to_wire` (`convert::ADVISOR_MAX_USES`,
   `ADVISOR_MAX_TOKENS`), because `worst_case` refuses an advisor without limits.
-- `provider()` is `anthropic`. `capabilities` serves only the static table for claude-fable-5-2, claude-mythos-5-2, claude-opus-5-5, claude-sonnet-5-5 and claude-haiku-5-5; any other id gives `None`, and `send` gives `Unsupported { feature: "model" }`. Test: none for the table itself (untested).
+- `provider()` is `anthropic`. `capabilities` serves only the static table for claude-fable-5-2, claude-mythos-5-2, claude-opus-5-5, claude-sonnet-5-5 and claude-haiku-5-5; any other id gives `None`, and `send` gives `Unsupported { feature: "model" }`. Test: none for the table or for the `Unsupported` path (unchecked).
 - The `messages` field is private, so `send` is the only route from outside the crate that reaches a
   Messages call through this type (T-0019; `compile_fail` doctest in `provider.rs`).
-- `send` runs in this order: `ChatRequest::validate`, `to_wire` (provider check), capability check, then I/O. So a wrong provider or an unknown model costs no request. Tests: `wrong_provider_rejected_without_request`, `foreign_opaque_rejected_without_request`.
+- `send` runs in this order: `ChatRequest::validate`, `to_wire` (provider check), capability check (`caps.check`), then I/O. A wrong provider or a foreign opaque part costs no request. Tests: `wrong_provider_rejected_without_request`, `foreign_opaque_rejected_without_request` (tests/provider.rs). The capability check and the `Unsupported` path have no test in aos-llm (unchecked).
+- `count_tokens` runs `prepare` (validate and `to_wire`) and then the count. It does no capability check (`provider.rs::count_tokens`). Test: none (unchecked).
 - `to_wire` builds the request through the builder, so `MessagesRequest::validate` runs on every send (see [aos-llm-request](aos-llm-request.md)).
 - `to_wire` maps a cache hint to `cache_control` on the last block of the hinted message. An out-of-range index, or a last block that cannot hold `cache_control`, is `InvalidRequest`. Tools map to `{name, description, input_schema, strict: true}`. `output_config.format` equals `OutputFormat::JsonSchema` serialized. An advisor adds an `advisor_20260301` tool and `ADVISOR_BETA`. A foreign advisor or request provider is `WrongProvider`; a Haiku advisor on a Sonnet 5.5 executor is `InvalidRequest`. Tests: `convert::tests::cache_hint_marks_last_block_of_message`, `tools_map_strict_with_description`, `output_schema_maps_to_json_schema_format`, `advisor_maps_to_advisor_tool_and_beta`, `wrong_request_provider_rejected` (T-0023).
 - `to_wire` does not call `ChatRequest::validate`. A foreign `Part::Opaque` passes through `part_to_block` unchecked (it only deserializes `raw`). The rejection is done by `send`, which validates first. Verified by reading `convert.rs::part_to_block` and `provider.rs::send`; no direct `to_wire` test covers it.

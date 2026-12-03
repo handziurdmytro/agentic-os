@@ -1,5 +1,3 @@
-//! `aos` binary: the composition root. The only place that names the Anthropic adapter.
-
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -11,7 +9,7 @@ use aos_model::ModelProvider;
 use aos_model::spend::{SpendLedger, SpendLimit};
 use clap::Parser;
 
-/// A failure with the exit code to use; config errors are 2.
+/// Exit code 2 is reserved for configuration errors (unchecked).
 struct Failure {
     code: i32,
     text: String,

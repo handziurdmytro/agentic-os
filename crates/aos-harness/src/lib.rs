@@ -1,12 +1,3 @@
-//! # aos-harness
-//!
-//! Single responsibility: the stateless agent loop for one node attempt — model call → tool
-//! dispatch → events, until the model ends its turn or a budget is hit.
-//!
-//! Invariants: all state lives in the event log (a harness can be killed and the attempt resumed
-//! from the last event on any worker); one attempt = one conversation on one [`ModelChoice`];
-//! tools and top-level effort never change inside it; prompt layout is system → tools → first user
-//! message (context pack) → conversation, with cache breakpoints after tools and at the latest message.
 #![forbid(unsafe_code)]
 
 use aos_context::ContextPack;
@@ -52,7 +43,7 @@ pub use agent::{AgentLoop, RunOutcome, RunSpec};
 pub type Result<T> = std::result::Result<T, Error>;
 
 /// Everything an attempt needs. Invariant: `session` is fresh for each attempt (escalation never
-/// reuses a conversation).
+/// reuses a conversation) (unchecked).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttemptSpec {
     pub session: SessionId,
@@ -64,7 +55,7 @@ pub struct AttemptSpec {
     pub previous_failure: Option<String>,
 }
 
-/// How an attempt ended. Invariant: `spend` covers every model call of the attempt.
+/// How an attempt ended. Invariant: `spend` covers every model call of the attempt (unchecked).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttemptOutcome {
     /// Whether the model ended its turn normally (as opposed to a budget or turn limit).

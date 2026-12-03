@@ -1,12 +1,10 @@
-//! Session state projection: the conversation is a pure function of the event log (ADR-0002).
-
 use crate::{Error, Result};
 use aos_core::{Effort, Event, EventKind, ModelRef, RunEndReason, Spend};
 use aos_model::{ChatMessage, Part, Role};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// Session parameters fixed by `SessionStarted`. Invariant: never changes during a session.
+/// Session parameters fixed by `SessionStarted`. Invariant: never changes during a session (unchecked).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionConfig {
     pub task: String,
@@ -18,7 +16,7 @@ pub struct SessionConfig {
 }
 
 /// A tool call of the latest model response that has no result yet. Invariant: `started` is true
-/// iff a `ToolStarted` was logged, i.e. the call may have taken effect and must not be re-run.
+/// iff a `ToolStarted` was logged, i.e. the call may have taken effect and must not be re-run (unchecked).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PendingCall {
     pub call_id: String,
@@ -29,7 +27,7 @@ pub struct PendingCall {
 
 /// The projection of one session's log. Invariant: `messages` is exactly the conversation the live
 /// run would send next; `pending` is non-empty only while tool results are missing; `next_seq` is
-/// the seq of the next event to append.
+/// the seq of the next event to append (unchecked).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionState {
     pub config: SessionConfig,
@@ -72,10 +70,11 @@ fn corrupt(seq: u64, reason: &'static str) -> Error {
     Error::CorruptLog { seq, reason }
 }
 
-/// Rebuilds the session state from its full, ordered event log.
+/// Rebuilds the session state from its full, ordered event log. An empty log yields
+/// `SessionNotFound` with the placeholder id `<empty log>`; callers that know the id must map it
+/// (unchecked).
 pub fn project(events: &[Event]) -> Result<SessionState> {
     let Some(first) = events.first() else {
-        // The caller's session id is unknown here; the placeholder is never a real id.
         return Err(match aos_core::SessionId::new("<empty log>") {
             Ok(id) => Error::SessionNotFound(id),
             Err(_) => corrupt(0, "empty log"),
@@ -109,7 +108,6 @@ pub fn project(events: &[Event]) -> Result<SessionState> {
         last_end: None,
         next_seq: 0,
     };
-    // Parallel to `state.pending`: (content, is_error) once finished.
     let mut results: Vec<Option<(String, bool)>> = Vec::new();
 
     for (i, event) in events.iter().enumerate() {

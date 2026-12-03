@@ -8,7 +8,7 @@ related: [adr-0002-event-log-source-of-truth, adr-0004-routing-ladder, adr-0007-
 sources: [crates/aos-core/src/lib.rs, crates/aos-core/Cargo.toml, crates/aos-core/src/event.rs::EventKind, crates/aos-core/src/event.rs::RunEndReason, crates/aos-core/src/capability.rs::Capability, tasks/T-0037.json, tasks/T-0055.json]
 status: active
 confidence: verified
-last_verified: 2026-12-01@0b6743a
+last_verified: 2026-12-04@4ab355f
 ---
 # aos-core
 
@@ -24,7 +24,7 @@ Seam: none (types only); `BoxFuture` is the async return type of every seam — 
 - M2 event kinds round-trip and their `type` tags are snake_case (test: src/event.rs::tests::m2_kinds_round_trip, src/event.rs::tests::m2_kind_tags_are_snake_case)
 - Unknown RunEndReason deserializes to Unknown; it re-serializes as "unknown", so logs are never rewritten (test: src/event.rs::tests::run_end_reason_unknown_deserializes)
 - Session config (`SessionStarted`: model, effort, tools, max_output_tokens) is a log fact, not a type guarantee. Resume takes model, effort and max_output_tokens from the log and refuses only a changed tool set (test: crates/aos-harness/tests/resume.rs::resume_refuses_changed_tool_set, crates/aos-harness/tests/resume.rs::resumed_request_equals_live_next_request; ADR-0013 item 6)
-- Irreversible tool calls are logged `ToolStarted -> ToolApproval -> ToolFinished`; only `approved: true` runs the tool (test: crates/aos-harness/tests/resume.rs::resume_runs_unstarted_calls, crates/aos-harness/tests/agent.rs::irreversible_denied_by_default, crates/aos-harness/tests/agent.rs::irreversible_runs_when_approved). That ToolApproval is appended before the tool has any effect is unchecked
+- Irreversible tool calls are logged `ToolStarted -> ToolApproval -> ToolFinished`; reversible calls log no ToolApproval; only `approved: true` runs the tool (test: crates/aos-harness/tests/resume.rs::resume_runs_unstarted_calls, crates/aos-harness/tests/agent.rs::irreversible_denied_by_default, crates/aos-harness/tests/agent.rs::irreversible_runs_when_approved, crates/aos-harness/tests/agent.rs::irreversible_approved_logs_started_approval_finished, crates/aos-harness/tests/agent.rs::irreversible_denied_logs_started_approval_finished). That ToolApproval is appended before the tool has any effect is unchecked
 - `ModelResponded.spend` is the spend of one response, not a running total (test: crates/aos-harness/tests/agent.rs::per_turn_spend_logged); the harness sums it (test: crates/aos-harness/src/state.rs::tests::spend_sums_all_turns)
 - `RunStarted.max_turns` is the ceiling of one invocation, not of the session (unchecked)
 - ModelResponded.message is raw JSON, not a typed ChatMessage: aos-core cannot depend on aos-model (I6); the harness owns the typed projection (verified: src/event.rs::EventKind)
@@ -38,7 +38,7 @@ Seam: none (types only); `BoxFuture` is the async return type of every seam — 
 M0: real types with unit tests; fields will grow as M1–M4 need them.
 M2: seven session/turn/tool/run-end EventKind variants and RunEndReason added (T-0037); written by the harness (aos-harness).
 Resolved 2026-12-01 (T-0055): the `ToolApproval` doc in src/event.rs said approval precedes `ToolStarted`. It now states the code and harness order, option (a) of ADR-0013 Open items. The doc had contradicted the code since T-0046.
-Resolved 2026-12-01 (T-0055): `argv[0]` in the `Exec` doc of src/capability.rs is backticked, so `cargo doc -p aos-core --no-deps` is warning-free. The gate runs cargo doc only after T-0065.
+Resolved 2026-12-01 (T-0055): `argv[0]` in the `Exec` doc of src/capability.rs is backticked, so `cargo doc -p aos-core --no-deps` is warning-free. The gate runs cargo doc with `-D warnings` since T-0065.
 
 ## Decisions (cheap to reverse)
 - 2026-11-29: ids validate via `serde(try_from = "String")`, so invalid ids never deserialize.

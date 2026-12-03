@@ -1,23 +1,20 @@
-//! The crate's error vocabulary and the retryability rule (kb/decisions/ADR-0003).
-
 use std::time::Duration;
 
-/// Errors of aos-llm. Display never includes request headers or the API key.
+/// Display never includes request headers or the API key. (unchecked)
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
     #[error("ANTHROPIC_API_KEY is not set")]
     MissingApiKey,
-    /// Client-side validation failure; the request was never sent.
+    /// The request was never sent. (unchecked)
     #[error("invalid request: {0}")]
     InvalidRequest(String),
-    /// HTTP error status or SSE error event.
     #[error("API error: {0}")]
     Api(ApiError),
     #[error("transport error: {0}")]
     Transport(#[source] reqwest::Error),
-    /// Deserialization failure. Invariant: carries no input value; only the serde category and
-    /// the position of the failure. Built by [`Error::decode`].
+    /// Invariant: carries no input value, only the serde category and the position of the
+    /// failure. Built by [`Error::decode`]. (test: src/error.rs::tests::decode_display_has_no_value)
     #[error("failed to decode {context}: {category} at line {line} column {column}")]
     Decode {
         context: &'static str,
@@ -25,23 +22,25 @@ pub enum Error {
         line: usize,
         column: usize,
     },
-    /// Malformed or incomplete SSE/JSONL.
     #[error("stream error: {0}")]
     Stream(String),
-    /// No price-table entry for this model id.
     #[error("no price for model {0}")]
     UnknownPrice(String),
-    /// The per-run spend ledger refused the call before the billed request was sent. Never
-    /// retryable: repeating the same request cannot fit a cap that is already spent.
+    /// Raised before the billed request is sent. Never retryable: the same request cannot fit a
+    /// cap that is already spent. (unchecked)
     #[error("spend limit: {0}")]
     Spend(#[from] aos_model::SpendError),
 }
 
-/// Result alias for aos-llm.
 pub type Result<T> = std::result::Result<T, Error>;
 
 impl Error {
-    /// True when repeating the same request may succeed.
+    /// `Api` follows `ApiError::should_retry` first, then the kinds rate_limit, overloaded and api
+    /// and statuses 408, 409, 429, 5xx. (test: src/error.rs::tests::should_retry_overrides_status, src/error.rs::tests::overloaded_529_is_retryable)
+    /// A `Transport` error that is neither a timeout nor a connect failure is not retried.
+    /// (test: src/transport_tests.rs::error_body_read_failure_not_retried)
+    /// Every variant other than `Api` and `Transport` is false.
+    /// (test: src/error.rs::tests::invalid_request_400_not_retryable)
     pub fn is_retryable(&self) -> bool {
         match self {
             Error::Api(e) => e.is_retryable(),
@@ -50,8 +49,8 @@ impl Error {
         }
     }
 
-    /// Builds a [`Error::Decode`] that keeps only the category and position of `err`; its message
-    /// is dropped because serde_json quotes the offending value in it.
+    /// The `err` message is dropped because serde_json quotes the offending value in it.
+    /// (test: src/error.rs::tests::decode_display_has_no_value)
     pub fn decode(context: &'static str, err: &serde_json::Error) -> Self {
         Error::Decode {
             context,
@@ -62,18 +61,13 @@ impl Error {
     }
 }
 
-/// The kind of a deserialization failure. Invariant: mirrors `serde_json::error::Category`
-/// one-to-one; `Display` is the lowercase name.
+/// Invariant: mirrors `serde_json::error::Category` one-to-one. (test: src/error.rs::tests::decode_category_maps)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[non_exhaustive]
 pub enum DecodeCategory {
-    /// Malformed JSON.
     Syntax,
-    /// Well-formed JSON that does not match the target type.
     Data,
-    /// Input ended too early.
     Eof,
-    /// The reader failed.
     Io,
 }
 
@@ -99,7 +93,7 @@ impl From<serde_json::error::Category> for DecodeCategory {
     }
 }
 
-/// An error reported by the API. Invariant: `status` is None only for SSE error events.
+/// Invariant: `status` is None only for SSE error events. (unchecked)
 #[derive(Debug, Clone, PartialEq)]
 pub struct ApiError {
     pub status: Option<u16>,
@@ -108,6 +102,7 @@ pub struct ApiError {
     pub request_id: Option<String>,
     pub retry_after: Option<Duration>,
     /// The `x-should-retry` header; overrides the status/kind heuristic when present.
+    /// (test: src/error.rs::tests::should_retry_overrides_status)
     pub should_retry: Option<bool>,
 }
 
@@ -138,7 +133,7 @@ impl std::fmt::Display for ApiError {
     }
 }
 
-/// The API's error `type`. Invariant: `Other` holds the raw string unchanged.
+/// Invariant: `Other` holds the raw API `type` string unchanged. (test: src/error.rs::tests::unknown_error_type_passes_through)
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ApiErrorKind {

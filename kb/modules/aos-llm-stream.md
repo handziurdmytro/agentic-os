@@ -8,7 +8,7 @@ related: [aos-llm, aos-llm-wire, adr-0008-own-sse-parser, forward-compatible-ser
 sources: [crates/aos-llm/src/stream.rs::merge_usage, crates/aos-llm/src/stream.rs::StreamEvent, crates/aos-llm/src/stream.rs::Delta, crates/aos-llm/src/stream.rs::StreamEvent::from_sse, crates/aos-llm/src/stream.rs::Accumulator, crates/aos-llm/src/stream.rs::Accumulator::push, crates/aos-llm/src/stream.rs::Accumulator::finish, crates/aos-llm/src/stream.rs::Accumulator::ignored_deltas, crates/aos-llm/src/stream.rs::accumulate, crates/aos-llm/src/stream.rs::tests::citations_delta_appends_to_block, crates/aos-llm/tests/stream_fixtures.rs, crates/aos-llm/tests/stream_fixtures.rs::unterminated_final_event_is_incomplete, crates/aos-llm/tests/fixtures/sse/, tasks/T-0010.json, tasks/reports/T-0010.md, tasks/T-0021.json, tasks/reports/T-0021.md, tasks/T-0034.json, tasks/reports/T-0034.md]
 status: active
 confidence: verified
-last_verified: 2026-11-30@e2a9539
+last_verified: 2026-12-04@4ab355f
 ---
 # aos-llm stream events and accumulation
 
@@ -32,8 +32,8 @@ response, including thinking blocks sent back later ([api-thinking-blocks-model-
 - `input_json_delta` is buffered per index and parsed in `finish()` into `input`. Empty buffer gives
   `{}`. Invalid JSON gives `Error::Stream` naming the index and no serde text. Tests:
   `input_json_parsed_at_finish`, `empty_input_json_is_empty_object`, `invalid_tool_json_is_stream_error`.
-- `message_delta` usage: each non-null field overwrites the `message_start` usage field. Usage is
-  cumulative, and a null must not reset a count to 0. Test: `message_delta_usage_overwrites`.
+- `MessageDelta.usage`: each non-null field overwrites the `message_start` usage field. Usage is
+  cumulative, and a null must not reset a count to 0. Test: `message_delta_usage_overwrites` (stream.rs).
 - Ordering is enforced: `content_block_start` index must equal the number of blocks so far; a delta
   for an unstarted block, a duplicate `message_start` or an event before it are `Error::Stream`
   (source only, no dedicated test).

@@ -68,10 +68,9 @@ async fn bwrap_cannot_write_outside_root() {
     assert!(entries.is_empty(), "host dir was written: {entries:?}");
 }
 
+/// A live host listener makes the check meaningful: the same connect succeeds with `network: true` (control) and fails in the empty network namespace.
 #[tokio::test]
 async fn bwrap_has_no_network() {
-    // A live host listener makes the check meaningful: the same connect succeeds with
-    // `network: true` (control) and fails in the empty network namespace.
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let script = format!("exec 3<>/dev/tcp/127.0.0.1/{port}");
@@ -179,6 +178,7 @@ async fn bwrap_rejects_binding_slash_or_home() {
     }
 }
 
+/// bwrap's `--chdir` also sets PWD (the cwd inside the root); it carries nothing from the host.
 #[tokio::test]
 async fn bwrap_env_is_allowlisted_and_home_is_root() {
     let Some((dir, sb, id)) = setup(false).await else {
@@ -193,7 +193,6 @@ async fn bwrap_env_is_allowlisted_and_home_is_root() {
         .collect();
     vars.sort_unstable();
     let names: Vec<&str> = vars.iter().map(|(k, _)| *k).collect();
-    // bwrap's --chdir also sets PWD (the cwd inside the root); it carries nothing from the host.
     assert_eq!(names, vec!["HOME", "LANG", "PATH", "PWD", "TERM"]);
     let root = dir.path().canonicalize().unwrap();
     let root = root.to_str().unwrap();

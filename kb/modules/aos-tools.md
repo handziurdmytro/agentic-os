@@ -8,7 +8,7 @@ related: [aos-sandbox, aos-harness, path-canonicalize-dangling-symlink]
 sources: [crates/aos-tools/src/lib.rs, crates/aos-tools/src/path.rs, crates/aos-tools/src/tracker.rs, crates/aos-tools/src/toolset.rs, crates/aos-tools/src/schema.rs, crates/aos-tools/src/fs.rs, crates/aos-tools/src/search.rs, crates/aos-tools/tests/fs.rs, crates/aos-tools/tests/search.rs, crates/aos-tools/src/bash.rs, crates/aos-tools/tests/bash.rs, crates/aos-tools/Cargo.toml, T-0040, T-0043, T-0044, T-0045]
 status: active
 confidence: verified
-last_verified: 2026-11-30@d4e8402
+last_verified: 2026-12-04@4ab355f
 ---
 # aos-tools
 
@@ -19,8 +19,10 @@ Seam: `Tool` (spec, execute) — `crates/aos-tools/src/lib.rs`.
 - aos-sandbox — SandboxId in ToolContext
 
 ## Contracts
-- `ToolContext { sandbox, root }`: `root` is absolute and canonical; every path a tool touches must
-  resolve inside it (doc on `ToolContext` in `lib.rs`).
+- `ToolContext { sandbox, root }`: `root` is absolute and canonical. The fs and search tools resolve
+  every path they touch inside it (test: tests/fs.rs::paths_outside_root_are_errors,
+  tests/search.rs::path_outside_root_is_error). `bash` does not resolve paths, so only the sandbox
+  bounds what it touches (unchecked). Doc on `ToolContext` in `lib.rs`.
 - `Tool::execute`: a failure caused by the model's input (bad path, stale file, no match) is
   `Ok(ToolOutput { is_error: true, .. })`. `Err` is reserved for infrastructure failure. The harness
   turns both into is_error tool_results and never aborts the run (doc on `Tool::execute`).
@@ -32,10 +34,11 @@ Seam: `Tool` (spec, execute) — `crates/aos-tools/src/lib.rs`.
   specs_keep_insertion_order)
 - Path confinement: `path::resolve` rejects empty paths and any path that leaves `root` after
   lexical `.`/`..` normalisation or through a symlink. A symlink component must canonicalize to a
-  path inside root; dangling or looping symlinks are rejected. test:
+  path inside root; dangling links and link chains are rejected. test:
   crates/aos-tools/src/path.rs::tests (symlink_escape_rejected, dotdot_escape_rejected).
+  A looping symlink is rejected as OutsideRoot (fail-safe): untested, no test builds a loop (unchecked).
   Known limit: resolve is a snapshot; a symlink created between resolve and open is not caught
-  (TOCTOU, documented on `resolve`).
+  (TOCTOU, documented on `resolve`; the sandbox bounds that race, unchecked).
 - Edits fail if the file changed since it was read. `ReadTracker` keeps sha256 digests per path in
   memory for one run; `check` returns `NotRead` or `Changed`. After a resume the tracker is empty, so
   the model must re-read before editing (fail-safe). test: crates/aos-tools/src/tracker.rs::tests
@@ -54,6 +57,10 @@ Seam: `Tool` (spec, execute) — `crates/aos-tools/src/lib.rs`.
   target; the original permissions are kept and the temp file is removed on error. test:
   tests/fs.rs::write_refuses_symlink_final_component. Parent directories swapped for symlinks after
   resolve are still followed (see path.rs TOCTOU limit).
+  Hazard: the symlink re-check runs again right before the rename. A link created in the window
+  between that re-check and the rename is replaced by the rename, not followed, because rename does
+  not follow a symlink at the destination. The rename is what protects, not the check (unchecked).
+  Source: crates/aos-tools/src/fs.rs::atomic_write.
 - Tool schemas are hand-written and checked by `schema::check_strict_schema` against the subset
   aos-llm accepts with `strict: true`: closed objects (`additionalProperties: false`) and keywords
   type, properties, required, description, additionalProperties, items, enum only. test:

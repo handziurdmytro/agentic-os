@@ -1,5 +1,3 @@
-//! `aos-api` binary (M0 stub).
-
 fn main() {
     let config = aos_api::ApiConfig::default();
     eprintln!(

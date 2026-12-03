@@ -1,5 +1,3 @@
-//! Price table and cost accounting from usage.
-
 use crate::model::Model;
 use crate::types::request::{MessagesRequest, Tool};
 use crate::types::response::{CacheCreation, Usage};
@@ -7,12 +5,13 @@ use crate::{Error, Result};
 use aos_core::{MicroUsd, Spend};
 use serde::{Deserialize, Serialize};
 
-/// Version of [`PRICE_TABLE`]. Bump it with every table edit so stored costs can be attributed.
+/// Version of `PRICE_TABLE`. Bump it with every table edit so stored costs can be attributed. (unchecked)
 pub const PRICE_TABLE_VERSION: &str = "2026-11-29";
 
 /// Rates in micro-USD per 1_000_000 tokens, one per token kind. Invariant: every rate is
 /// uUSD per million tokens (1 USD = 1_000_000 uUSD); the cache-write rates are not stored and
 /// are derived from `input` (5-minute TTL x 5/4, 1-hour TTL x 2).
+/// (test: src/cost.rs::tests::cache_write_5m_and_1h_multipliers)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Prices {
     pub input: u64,
@@ -22,6 +21,7 @@ pub struct Prices {
 
 /// How a model is priced. Invariant: `PromptTiered` selects its card by prompt size only; the
 /// selected card applies to every token kind of the call.
+/// (test: src/cost.rs::tests::haiku_switches_card_above_100k_prompt)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RateCard {
     Flat(Prices),
@@ -33,6 +33,7 @@ enum RateCard {
 
 /// Price multiplier for a call. Invariant: `Batch` is exactly half of `Standard` for every
 /// token kind, applied to the whole cost before the single final rounding.
+/// (test: src/cost.rs::tests::batch_halves_cost)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PricingMode {
     Standard,
@@ -40,6 +41,7 @@ pub enum PricingMode {
 }
 
 /// Haiku prompts up to and including this many tokens use the low card.
+/// (test: src/cost.rs::tests::haiku_exactly_100k_uses_low_card)
 const HAIKU_PROMPT_THRESHOLD: u64 = 100_000;
 
 /// Rate table keyed by API model id, in micro-USD per million tokens, valid as of
@@ -94,23 +96,23 @@ static PRICE_TABLE: &[(&str, RateCard)] = &[
     ),
 ];
 
-/// Cost of one call in integer micro-USD, rounded up once at the end.
+/// Cost of one call in integer micro-USD, rounded up once after summing every token kind.
+/// (test: src/cost.rs::tests::ceil_rounding_applied_once)
 ///
+/// Computed in quarter-units (4 x 1_000_000 per uUSD) so the 5/4 cache-write rate stays integral.
 /// Errors: `UnknownPrice` when `model` has no entry in the price table.
-/// The result saturates at `u64::MAX` rather than wrapping.
+/// (test: src/cost.rs::tests::unknown_model_is_unknown_price)
+/// The result saturates at `u64::MAX` rather than wrapping. (unchecked)
 pub fn cost(model: &Model, usage: &Usage, mode: PricingMode) -> Result<MicroUsd> {
     let prices = select_prices(model, usage.prompt_tokens())?;
     let (cache_write_1h, cache_write_5m) = split_cache_writes(usage);
     let product = |tokens: u64, rate: u64| u128::from(tokens) * u128::from(rate);
-    // Quarter-units: the 5m write rate is input x 5/4 and the 1h rate is input x 2, so every
-    // term is scaled by 4 to stay integral. The divisor carries the same factor of 4.
     let quarter_units = 4
         * (product(usage.input_tokens, prices.input)
             + product(usage.cache_read_input_tokens, prices.cache_read)
             + product(usage.output_tokens, prices.output))
         + 5 * product(cache_write_5m, prices.input)
         + 8 * product(cache_write_1h, prices.input);
-    // 4 x 1_000_000 quarter-units per uUSD, doubled for batch.
     let divisor = 4 * 1_000_000 * mode.divisor();
     let micro_usd = quarter_units.div_ceil(divisor);
     Ok(MicroUsd(u64::try_from(micro_usd).unwrap_or(u64::MAX)))
@@ -128,6 +130,7 @@ impl PricingMode {
 
 /// Rates for `model`. Invariant: a `PromptTiered` card is chosen by `prompt_tokens` alone, and
 /// an id missing from [`PRICE_TABLE`] is `UnknownPrice`.
+/// (test: src/cost.rs::tests::haiku_switches_card_above_100k_prompt, src/cost.rs::tests::unknown_model_is_unknown_price)
 fn select_prices(model: &Model, prompt_tokens: u64) -> Result<Prices> {
     let entry = PRICE_TABLE
         .iter()
@@ -152,6 +155,7 @@ fn select_prices(model: &Model, prompt_tokens: u64) -> Result<Prices> {
 /// Splits `cache_creation_input_tokens` into (1h, 5m). Invariant: the parts sum to the total.
 /// The breakdown's `ephemeral_5m` figure is not read; everything not billed at 1h is 5m, which
 /// is also the rule when the breakdown is absent.
+/// (test: src/cost.rs::tests::cache_creation_without_breakdown_is_5m)
 fn split_cache_writes(usage: &Usage) -> (u64, u64) {
     let total = usage.cache_creation_input_tokens;
     let one_hour = usage
@@ -163,6 +167,7 @@ fn split_cache_writes(usage: &Usage) -> (u64, u64) {
 
 /// Cost plus the four token counters of one call. Invariant: `cache_write_tokens` is
 /// `usage.cache_creation_input_tokens`; `cost` equals [`cost`] for the same arguments.
+/// (test: src/cost.rs::tests::spend_fills_token_counters)
 pub fn spend(model: &Model, usage: &Usage, mode: PricingMode) -> Result<Spend> {
     Ok(Spend {
         cost: cost(model, usage, mode)?,
@@ -178,6 +183,7 @@ pub fn spend(model: &Model, usage: &Usage, mode: PricingMode) -> Result<Spend> {
 /// Invariant: the margin (10% plus 1_024 tokens) covers that `count_tokens` is documented as an
 /// estimate that can differ slightly from billed input. The ceiling is for reservations only,
 /// which are settled on real usage, so the margin costs headroom, never money.
+/// (test: src/cost.rs::tests::input_ceiling_margin_and_saturation)
 pub fn input_ceiling(counted: u64) -> u64 {
     counted.saturating_add(counted / 10).saturating_add(1_024)
 }
@@ -192,13 +198,16 @@ pub fn input_ceiling(counted: u64) -> u64 {
 /// by each of the `U` advisor calls, which are priced at the advisor model's rates. All
 /// arithmetic saturates. Everything is priced through [`cost`], so the rate table, the Haiku
 /// prompt tier and the single rounding are shared.
+/// (test: src/cost.rs::tests::worst_case_bounds_every_usage_split, src/cost.rs::tests::worst_case_advisor_adds_bounded_iterations)
 ///
 /// Invariant: `req` carries at most one advisor tool. Two advisors would each overwrite the
 /// executor input, so only the last one would count; such a request is refused before pricing.
+/// (test: src/cost.rs::tests::worst_case_refuses_two_advisors)
 ///
 /// Errors: `UnknownPrice` for an unpriced executor or advisor model; `InvalidRequest` for an
 /// advisor without `max_uses` and `max_tokens`, for more than one advisor, and for any raw tool
 /// (it may carry per-use fees).
+/// (test: src/cost.rs::tests::worst_case_advisor_requires_limits, src/cost.rs::tests::worst_case_raw_tool_refused)
 pub fn worst_case(
     req: &MessagesRequest,
     input_ceiling: u64,
@@ -291,7 +300,6 @@ mod tests {
 
     #[test]
     fn opus_input_output_exact() {
-        // 1234 * 4 + 5678 * 20 uUSD, exact at 1 uUSD granularity.
         let c = cost(&opus(), &usage(1234, 5678, 0, 0), PricingMode::Standard).unwrap();
         assert_eq!(c, MicroUsd(4936 + 113_560));
         let full = cost(
@@ -305,7 +313,6 @@ mod tests {
 
     #[test]
     fn cache_write_5m_and_1h_multipliers() {
-        // 600k at 5m = 600k * 5_000_000 / 1M = 3_000_000; 400k at 1h = 400k * 8_000_000 / 1M.
         let u = with_ttl(usage(0, 0, 1_000_000, 0), 600_000, 400_000);
         let c = cost(&opus(), &u, PricingMode::Standard).unwrap();
         assert_eq!(c, MicroUsd(3_000_000 + 3_200_000));
@@ -333,11 +340,9 @@ mod tests {
 
     #[test]
     fn haiku_switches_card_above_100k_prompt() {
-        // Prompt 200_000 uses the high card: 200_000 * 500_000 + 1_000 * 2_500_000 (per M).
         let u = usage(200_000, 1_000, 0, 0);
         let c = cost(&Model::Haiku55, &u, PricingMode::Standard).unwrap();
         assert_eq!(c, MicroUsd(100_000 + 2_500));
-        // Prompt 150_001 via cache reads: the high card prices the cache read at 50_000/M.
         let r = cost(
             &Model::Haiku55,
             &usage(1, 0, 0, 150_000),
@@ -356,7 +361,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(c, MicroUsd(10_000));
-        // Prompt = 50_000 input + 50_000 cache read = 100_000: low card, cache read at 10_000/M.
         let split = cost(
             &Model::Haiku55,
             &usage(50_000, 0, 0, 50_000),
@@ -375,13 +379,11 @@ mod tests {
         assert_eq!(one, MicroUsd(2));
     }
 
+    /// Haiku low card: 1 input token = 0.1 uUSD, 1 cache-read token = 0.01 uUSD; summed 0.11 -> 1, per-kind rounding would give 2.
     #[test]
     fn ceil_rounding_applied_once() {
-        // Haiku low card: 1 input token = 0.1 uUSD, 1 cache-read token = 0.01 uUSD.
-        // Summed before rounding: 0.11 -> 1. Rounding each kind would give 2.
         let c = cost(&Model::Haiku55, &usage(1, 0, 0, 1), PricingMode::Standard).unwrap();
         assert_eq!(c, MicroUsd(1));
-        // A single 0.1 uUSD token still costs 1 uUSD.
         let one = cost(&Model::Haiku55, &usage(1, 0, 0, 0), PricingMode::Standard).unwrap();
         assert_eq!(one, MicroUsd(1));
     }
@@ -398,7 +400,6 @@ mod tests {
     fn spend_fills_token_counters() {
         let u = usage(10, 20, 30, 40);
         let s = spend(&Model::Sonnet55, &u, PricingMode::Standard).unwrap();
-        // Sonnet: 10 * 2_000_000 + 20 * 10_000_000 + 30 * 2_500_000 + 40 * 100_000 (per M).
         assert_eq!(s.cost, MicroUsd(299));
         assert_eq!(
             s.cost,
@@ -507,6 +508,7 @@ mod tests {
         }
     }
 
+    /// Hand bound: ctx = 12_000; executor 3 x ctx at the 1h-write rate plus output; two Opus advisor calls.
     #[test]
     fn worst_case_advisor_adds_bounded_iterations() {
         let base = req(Model::Sonnet55, 1_000);
@@ -514,9 +516,6 @@ mod tests {
         let r = with_advisor(base, Some(2), Some(500));
         let got = worst_case(&r, 10_000, PricingMode::Standard).unwrap();
         assert!(got > plain);
-        // ctx = 10_000 + 1_000 + 2 * 500 = 12_000. Executor: 3 * ctx = 36_000 1h-write tokens
-        // at 4 uUSD = 144_000, plus 1_000 output at 10 = 10_000. Each advisor call (Opus):
-        // 12_000 at 8 + 500 output at 20 = 106_000; two calls = 212_000.
         let hand = 144_000 + 10_000 + 212_000;
         assert!(got >= MicroUsd(hand), "{got:?} < {hand}");
     }

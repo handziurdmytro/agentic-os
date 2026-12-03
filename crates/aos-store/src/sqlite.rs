@@ -7,20 +7,18 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqliteSy
 
 use crate::{Error, EventLog, Result, check_batch};
 
-/// The schema version this build writes and understands.
 const SCHEMA_VERSION: i64 = 1;
 
-/// SQLite-backed [`EventLog`] (WAL, synchronous FULL). Invariant: rows are only ever inserted;
-/// `(session, seq)` is the primary key, so a concurrent writer at the same seq is rejected by the
-/// database itself (reported as [`Error::SeqConflict`]). The `event` column holds the whole
-/// event as JSON and is the only column decoded on read.
+/// SQLite-backed [`EventLog`] (WAL, synchronous FULL). Rows are only inserted, never updated or
+/// deleted (unchecked). A second writer at the same seq gets [`Error::SeqConflict`]
+/// (test: tests/sqlite.rs::concurrent_writers_one_wins).
 #[derive(Debug, Clone)]
 pub struct SqliteEventLog {
     pool: SqlitePool,
 }
 
+/// Hazard: sqlx database errors carry SQLite's message only, never bound values (unchecked).
 fn backend(err: &sqlx::Error) -> Error {
-    // sqlx database errors carry SQLite's message only, never bound values.
     Error::Backend(err.to_string())
 }
 
@@ -33,8 +31,9 @@ fn to_u64(value: i64) -> Result<u64> {
 }
 
 impl SqliteEventLog {
-    /// Opens (creating if missing) the log at `path` and applies schema v1 when the file is new.
-    /// A file with a newer schema is refused with [`Error::UnsupportedSchema`].
+    /// Creates schema v1 on a version-0 file (test: tests/sqlite.rs::round_trip_survives_reopen).
+    /// Refuses a newer schema with [`Error::UnsupportedSchema`]
+    /// (test: tests/sqlite.rs::newer_schema_refused).
     pub async fn open(path: &Path) -> Result<Self> {
         let options = SqliteConnectOptions::new()
             .filename(path)

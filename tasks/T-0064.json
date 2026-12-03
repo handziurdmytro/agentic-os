@@ -1,7 +1,7 @@
 {
   "id": "T-0064",
   "title": "aos-llm comments for agents: clients, provider, examples, tests",
-  "status": "todo",
+  "status": "done",
   "milestone": "M2",
   "kind": "doc-comments",
   "goal": "Apply the comment policy to crates/aos-llm/src/messages.rs, crates/aos-llm/src/batch.rs, crates/aos-llm/src/provider.rs, crates/aos-llm/src/convert.rs, crates/aos-llm/src/lib.rs, crates/aos-llm/examples, crates/aos-llm/tests (aos-llm). Last aos-llm card (T-0062 and T-0063 are done): after it the whole crate is clean, so `scripts/comment-lint.sh crates/aos-llm` and the full rustdoc gate must pass. Plain comments to resolve: src/batch.rs:386 and :433, tests/batch.rs:104, :246, :351, tests/messages.rs:333. The `//!` usage block of examples/record_fixtures.rs goes; the procedure is in kb/patterns/gated-live-recording.md (note anything missing). Keep, cited: the `Settle` invariant in src/messages.rs (settled at most once, only on a clean `message_stop`; kb/patterns/settle-on-clean-completion.md names this doc as canonical), reserve-before-send, BatchClient validates every request before sending. The three `compile_fail,E0616` doctests (messages.rs, batch.rs, provider.rs) stay and still run. Fix the rustdoc warning in src/batch.rs (public `BatchClient` doc links to private `validate_requests`): name it in backticks without a link (kb gotcha rustdoc-private-links-ungated). Rustdoc: T-0065 adds `RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps` to scripts/check.sh, so this card leaves its files with zero rustdoc warnings; in a rewritten `///` put bracketed text such as `argv[0]` in backticks and never link a public doc to a private item (name it in backticks). Comment policy (owner decision 2026-12-01), apply it exactly: (1) Plain `//` comments: none anywhere in crates/ (tests included). Content worth keeping moves into a `///` on the item, into kb/, or is deleted. (2) `//!` module/crate docs: deleted. Orientation lives in kb/modules/<crate>.md. Exception: none. (3) `///` doc comments survive only when they carry something an agent cannot get from the name, signature, types or tests: an invariant, a contract (pre/postcondition, ordering, idempotence), a unit, or a hazard (e.g. \"dropping a Reservation keeps it charged in full\"). One or two terse lines, no prose, no restating the name/type, no history. Each invariant states its enforcement: append `(test: <path>::<name>)` or `(unchecked)`. Doc comments that are only restatements are deleted. Doc comments that contradict the code are fixed to match the code. (4) compile_fail doctests that pin privacy (aos-llm) stay; they are tests. Reference format: `<path>` is the test's file relative to the crate root (`src/spend.rs`, `tests/seam.rs`), or relative to the repo root when it starts with `crates/` (a test in another crate); `<name>` is the module path inside that file ending in the test fn (`tests::cap_is_never_exceeded`); several references are comma-separated inside one `(test: ...)`; a reference stays on one line. Cite only a test that exists and really exercises the claim (read it); otherwise write `(unchecked)`. kb/modules/<crate>.md already lists tests per invariant; reuse them after checking. Behaviour must not change: edit comment lines only (blank lines and rustfmt reflow are fine); no code, test body, attribute, name, signature or visibility change, no new test; `scripts/comment-lint.sh --same-code` enforces it. Never edit kb/: in the report's `## KB notes`, list every fact from a removed `//!` or `//` that is worth keeping and is not already in kb/modules/<crate>.md (or write `none`), and every doc you fixed because it contradicted the code. Citation rule (owner decision 2026-12-01): `(unchecked)` means no test cited; do not search other crates to prove a test is absent. Cite a test only after reading it, by its own file path (a `#[path]`-included file such as crates/aos-llm/src/transport_tests.rs is cited by that path). A test of a stand-in defined in the same test file (e.g. a counting fake provider in tests/seam.rs) does not pin a contract on real implementations. When in doubt, keep a terse contract instead of deleting it.",
@@ -68,5 +68,26 @@
     "rg -B6 '^struct Settle' crates/aos-llm/src/messages.rs | rg -qi 'at most once'",
     "rg -q '^## KB notes' tasks/reports/T-0064.md"
   ],
-  "attempts": []
+  "attempts": [
+    {
+      "n": 1,
+      "tier": "sonnet",
+      "effort": "low",
+      "advisor": false,
+      "result": "fail",
+      "reason": "4 over-reaching citations: send caps, redact_key delegate, BatchResult missing type, RECORDER_LIMIT env",
+      "date": "2026-12-03",
+      "report": "tasks/reports/T-0064.md"
+    },
+    {
+      "n": 2,
+      "tier": "opus",
+      "effort": "low",
+      "advisor": false,
+      "result": "pass",
+      "reason": "4 citations split; struct/stream/reserve/Settle/batch citations tightened; all 11 verify green",
+      "date": "2026-12-03",
+      "report": "tasks/reports/T-0064.md"
+    }
+  ]
 }

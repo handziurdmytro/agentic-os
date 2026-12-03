@@ -2,13 +2,13 @@
 id: aos-llm-transport
 type: module
 title: aos-llm HTTP transport
-summary: HttpClient and ApiKey in aos-llm: the only holder of ANTHROPIC_API_KEY, URL-free transport errors, retry loop on RetryPolicy; no retry once a stream has its status or a body read fails.
+summary: HttpClient and ApiKey: sole holder of ANTHROPIC_API_KEY, URL-free transport errors, retry loop on RetryPolicy; no retry once a stream has its status; error-body reads retry on timeout or connect only.
 tags: [module, llm, transport, security, retry]
 related: [aos-llm, adr-0003-own-anthropic-client, adr-0008-own-sse-parser, invariants, serde-error-text-quotes-values, api-sampling-and-prefill-removed, wiremock-dropped-server-keeps-port, wiremock-header-matcher-splits-commas, raw-socket-truncation-server]
 sources: [crates/aos-llm/src/transport.rs::ApiKey, crates/aos-llm/src/transport.rs::ApiKey::from_lookup, crates/aos-llm/src/transport.rs::ClientConfig, crates/aos-llm/src/transport.rs::HttpClient, crates/aos-llm/src/transport.rs::HttpClient::send, crates/aos-llm/src/transport.rs::transport_err, crates/aos-llm/src/transport.rs::beta_header, crates/aos-llm/src/transport.rs::tests::api_key_debug_is_redacted, crates/aos-llm/src/transport.rs::tests::api_key_only_from_anthropic_api_key, crates/aos-llm/src/transport.rs::tests::client_debug_has_no_key, crates/aos-llm/src/transport.rs::tests::client_config_serde_round_trip, crates/aos-llm/src/transport.rs::HttpClient::redact_key, crates/aos-llm/src/transport.rs::tests::redact_key_replaces_exact_value, tasks/T-0028.json, tasks/reports/T-0028.md, crates/aos-llm/src/error.rs::Error::is_retryable, crates/aos-llm/src/transport_tests.rs::error_display_never_contains_key, crates/aos-llm/src/transport_tests.rs::retries_429_then_succeeds, crates/aos-llm/src/transport_tests.rs::does_not_retry_400, crates/aos-llm/src/transport_tests.rs::body_read_failure_has_no_url, crates/aos-llm/src/transport_tests.rs::stream_retries_status_error_before_body, crates/aos-llm/src/transport_tests.rs::stream_not_retried_after_body_started, crates/aos-llm/src/transport_tests.rs::get_stream_sends_betas, crates/aos-llm/src/transport_tests.rs::error_body_read_failure_not_retried, crates/aos-llm/src/retry.rs::RetryPolicy::next_delay, tasks/T-0011.json, tasks/reports/T-0011.md, tasks/T-0020.json, tasks/reports/T-0020.md, tasks/T-0030.json, tasks/reports/T-0030.md]
 status: active
 confidence: verified
-last_verified: 2026-11-30@5c007bd
+last_verified: 2026-12-04@4ab355f
 ---
 # aos-llm HTTP transport
 
@@ -53,11 +53,12 @@ T-0030 commit.
   (ADR-0008: never silently re-POST a billed request). The server sees exactly one connection.
   Test: `stream_not_retried_after_body_started`. Stream methods return `impl Stream + use<..>`, so
   the stream borrows neither the client nor the body.
-- A body-read failure on a non-2xx response is also NOT retried. The error body is read to build
-  the API error; if that read fails the result is `Error::Transport`, and `Error::is_retryable`
-  is true for `Transport` only on `is_timeout() || is_connect()` (`crates/aos-llm/src/error.rs::Error::is_retryable`).
-  Test: `error_body_read_failure_not_retried` (503 with a truncated body, `max_retries` 2, one connection).
-  This pins current behaviour; making it retryable is a decision with its own card.
+- A failed read of a non-2xx error body becomes `Error::Transport`. It is retried only when
+  `Error::is_retryable` holds, that is `is_timeout() || is_connect()` (`crates/aos-llm/src/error.rs::Error::is_retryable`).
+  Other read failures, such as a truncated body, are not retried. Test: `error_body_read_failure_not_retried`
+  (503 with a truncated body, `max_retries` 2, one connection; pins the truncated case only).
+  The timeout and connect branch has no test (unchecked). reqwest reports a body-read timeout as a body
+  error whose source is a timeout, which `is_timeout()` finds (inferred from reading reqwest 0.13 source).
 - `get_stream` sends betas with the same normalization. Test: `get_stream_sends_betas`, which
   checks the raw wire value `a-1,b-2` (see gotcha `wiremock-header-matcher-splits-commas`).
 - A body that fails to serialize gives `InvalidRequest` with a fixed message, no serde text (see
@@ -82,5 +83,6 @@ T-0030 commit.
 
 ## Open items
 - None from the T-0011 review. T-0020 closed the three `without_url` sites, the untested status
-  retry before the body, and the untested `get_stream` betas. The T-0011 note that a body-read
-  failure on a non-2xx response is retryable was wrong; the code and this entry now say not retried.
+  retry before the body, and the untested `get_stream` betas. The T-0011 note said a body-read
+  failure on a non-2xx response is retryable; that was wrong for truncated bodies. The T-0063
+  review (2026-12-04) corrected the rule: only a timeout or connect failure during that read is retried.

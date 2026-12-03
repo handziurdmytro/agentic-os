@@ -1,5 +1,3 @@
-//! `aos_model::ModelProvider` implementation backed by the Anthropic Messages API.
-
 use std::sync::Arc;
 
 use aos_core::{BoxFuture, MicroUsd, ModelRef, ProviderId};
@@ -33,11 +31,13 @@ const SERVED_MODELS: &[&str] = &[
     "claude-haiku-5-5",
 ];
 
-/// The Anthropic adapter of the model seam. Invariant: `provider()` is `anthropic`; it serves only
-/// the models in the static capability table; `send` streams unless `streaming` is false, so long
-/// outputs do not hit HTTP timeouts. The Messages client is private so every call goes through the
-/// validating, capability-checked trait methods. There is no constructor without a spend ledger,
-/// so every billed send is guarded by it (an over-cap send is `aos_model::Error::Spend`).
+/// `send` rejects another provider's request or a foreign opaque part before any I/O (test: tests/provider.rs::wrong_provider_rejected_without_request, tests/provider.rs::foreign_opaque_rejected_without_request).
+/// `send` also validates and checks the model's capabilities before any I/O (unchecked).
+/// `count_tokens` validates but does not check capabilities (unchecked).
+/// `send` streams unless `streaming` is false (test: tests/provider.rs::send_streams_and_accumulates, tests/provider.rs::send_non_streaming_mode).
+/// Non-streaming long outputs risk HTTP timeouts (unchecked).
+/// An over-cap send is `aos_model::Error::Spend` with no request sent (test: tests/provider.rs::provider_over_cap_is_spend_error).
+/// `messages` is private so no call skips validation or the spend guard; the doctest below pins it.
 ///
 /// ```compile_fail,E0616
 /// fn f(p: &aos_llm::AnthropicProvider) {
@@ -52,13 +52,11 @@ pub struct AnthropicProvider {
 }
 
 impl AnthropicProvider {
-    /// Reads the key from `ANTHROPIC_API_KEY`; the only place the key is read. `ledger` is the
-    /// run's shared spend ledger (one per run, the same `Arc` for every adapter).
+    /// Reads the key from `ANTHROPIC_API_KEY`; the only place the key is read (unchecked).
     pub fn from_env(config: ClientConfig, ledger: Arc<SpendLedger>) -> Result<Self> {
         Self::new(config, ApiKey::from_env()?, ledger)
     }
 
-    /// Every billed send reserves its worst-case cost on `ledger` before any billed I/O.
     pub fn new(config: ClientConfig, key: ApiKey, ledger: Arc<SpendLedger>) -> Result<Self> {
         let id = ProviderId::new(PROVIDER_ID).map_err(|e| Error::InvalidRequest(e.to_string()))?;
         Ok(Self {

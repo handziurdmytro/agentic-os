@@ -1,9 +1,3 @@
-//! Search tools: `search` (regex over file contents) and `list_files`.
-//!
-//! Invariants: both are read-only; `path` goes through [`crate::path::resolve`]; the walk never
-//! follows symlinks (so it cannot leave the root), honours `.gitignore`/`.ignore` without a git
-//! repo, skips `.git`, and output is sorted by root-relative path so it is stable across runs.
-
 use std::path::{Path, PathBuf};
 
 use aos_core::BoxFuture;
@@ -106,14 +100,11 @@ fn spec(name: &str, description: &str, schema: Value) -> ToolSpec {
     }
 }
 
-// ---------------------------------------------------------------- search
-
-/// `search`: regex search over file contents, ignore-aware, sorted output.
+/// Risk: `ReadOnly` (test: tests/search.rs::schemas_are_strict). Output is sorted by root-relative path (test: tests/search.rs::search_finds_matches_sorted); `.gitignore` is honoured without a git repo (test: tests/search.rs::search_respects_gitignore).
 #[derive(Debug, Clone, Default)]
 pub struct Search;
 
 impl Search {
-    /// Build the tool.
     pub fn new() -> Self {
         Self
     }
@@ -204,14 +195,11 @@ impl Tool for Search {
     }
 }
 
-// ---------------------------------------------------------------- list_files
-
-/// `list_files`: sorted root-relative file paths, ignore-aware.
+/// Risk: `ReadOnly` (test: tests/search.rs::schemas_are_strict). Output is sorted by root-relative path (test: tests/search.rs::list_files_sorted_and_globbed).
 #[derive(Debug, Clone, Default)]
 pub struct ListFiles;
 
 impl ListFiles {
-    /// Build the tool.
     pub fn new() -> Self {
         Self
     }

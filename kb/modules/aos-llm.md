@@ -4,11 +4,11 @@ type: module
 title: aos-llm
 summary: Typed Anthropic Messages client: SSE, tools, cache control, effort, advisor, batch, count_tokens, retries, typed errors, cost accounting. Seam: ModelProvider.
 tags: [module, llm]
-related: [adr-0003-own-anthropic-client, aos-llm-transport, adr-0006-structured-output-over-forced-tools, api-forced-tool-choice-rejected, api-thinking-config-per-model, aos-llm-wire, api-advisor-pairing, aos-llm-request, aos-llm-stream, aos-llm-batch, aos-llm-messages, aos-llm-provider, aos-model, adr-0009-provider-neutral-model-seam]
+related: [adr-0003-own-anthropic-client, adr-0004-routing-ladder, aos-llm-transport, adr-0006-structured-output-over-forced-tools, api-forced-tool-choice-rejected, api-thinking-config-per-model, aos-llm-wire, api-advisor-pairing, aos-llm-request, aos-llm-stream, aos-llm-batch, aos-llm-messages, aos-llm-provider, aos-model, adr-0009-provider-neutral-model-seam]
 sources: [crates/aos-llm/src/lib.rs, crates/aos-llm/tests/ladder.rs, tasks/T-0025.json, crates/aos-llm/src/advisor.rs, crates/aos-llm/src/advisor.rs::validate_pair, crates/aos-llm/src/advisor.rs::AdvisorTool, crates/aos-llm/src/advisor.rs::advice_is_encrypted, tasks/T-0007.json, claude-code-bundle-tool-use-concepts, crates/aos-llm/src/error.rs, crates/aos-llm/src/error.rs::DecodeCategory, crates/aos-llm/src/error.rs::Error::decode, crates/aos-llm/Cargo.toml, crates/aos-llm/src/types/content.rs::ContentBlock, crates/aos-llm/src/types/response.rs::Usage, crates/aos-llm/src/types/cache.rs::CacheControl, crates/aos-llm/src/types/cache.rs::CacheTtl, crates/aos-llm/src/sse.rs::SseParser, crates/aos-llm/src/sse.rs::events, crates/aos-llm/src/model.rs::Model, crates/aos-llm/src/config.rs::GenerationConfig, crates/aos-llm/src/schema.rs::json_schema_for, crates/aos-llm/src/tools.rs::ToolChoice, crates/aos-llm/src/api_error.rs::ResponseMeta, crates/aos-llm/src/api_error.rs::api_error, crates/aos-llm/src/retry.rs::RetryPolicy, tasks/T-0001.json, tasks/T-0002.json, tasks/T-0003.json, tasks/T-0004.json, tasks/T-0005.json, tasks/T-0006.json, tasks/T-0017.json, tasks/T-0018.json, crates/aos-llm/src/cost.rs::cost, crates/aos-llm/src/cost.rs::spend, crates/aos-llm/src/cost.rs::worst_case, crates/aos-llm/src/cost.rs::input_ceiling, tasks/T-0031.json, docs/ARCHITECTURE.md, tasks/T-0008.json, crates/aos-llm/src/types/request.rs::MessagesRequest, tasks/T-0009.json, crates/aos-llm/src/provider.rs::AnthropicProvider, tasks/T-0014.json, crates/aos-llm/examples/record_fixtures.rs, tasks/T-0015.json, tasks/T-0019.json]
 status: active
 confidence: verified
-last_verified: 2026-11-30@6e02f2a
+last_verified: 2026-12-04@4ab355f
 ---
 # aos-llm
 
@@ -39,8 +39,7 @@ Seam: `aos_model::ModelProvider` (ADR-0009, crates/aos-model/src/provider.rs). a
   test uses `{x}` for Syntax). Write Syntax fixtures with a bad token, not a truncated input.
 
 ## Wire types and tools (T-0002, T-0006, T-0017)
-- Moved to [aos-llm-wire](aos-llm-wire.md): content blocks, usage, cache control, tool definitions,
-  `tool_choice` (auto/none only), `parse_tool_input` and `tool_result`.
+- Moved to [aos-llm-wire](aos-llm-wire.md): content blocks, usage, cache control, tool definitions, `tool_choice` (auto/none only), `parse_tool_input` and `tool_result`.
 
 ## SSE parser (T-0003, verified by unit tests and source reading)
 - Independent of Messages types: `sse.rs::SseParser` returns `SseEvent { event, data }` as plain
@@ -60,16 +59,16 @@ Seam: `aos_model::ModelProvider` (ADR-0009, crates/aos-model/src/provider.rs). a
   Test: `sse::tests::unterminated_event_at_eof_dropped`.
 - `sse::events(stream)` adapts `Stream<Item = Result<Bytes>>`; it ends after the first error item
   (source: `sse.rs::events`, `done` flag). Test: `sse::tests::byte_stream_adapter_yields_events`.
-- No auto-reconnect anywhere in the parser (ADR-0008); a dropped stream is the caller's error to handle.
+- No auto-reconnect anywhere in the parser (ADR-0008); a dropped stream is the caller's error (unchecked: no test pins this; the passthrough tests above do not).
 
 ## Model, request config, schema (T-0004, verified by unit tests)
 - `model.rs::Model` is `#[non_exhaustive]`, serialized as the id string; ids outside the five known
   ones become `Other(String)` unchanged. `from(Tier)` maps the ladder (Haiku/Sonnet/Opus/Fable).
   `default_effort()`: Opus and Haiku medium, Sonnet, Fable and Mythos high, Other none. Tests: `model::tests::*`.
-- `config.rs::GenerationConfig` has private fields and is built only by `new(&Model, Effort, ThinkingMode)`.
-  Per-model rules are in the gotcha `api-thinking-config-per-model`. It is `#[serde(try_from)]`, so an
-  invalid combination cannot be read back either. The deserialize check is only the rule common to all
-  models (BetweenTools and Disabled need effort <= High). Test: `config::tests::deserialize_rejects_invalid_combo`.
+- `config.rs::GenerationConfig` has private fields and is built by `new(&Model, Effort, ThinkingMode)`, which
+  applies the per-model rules (gotcha `api-thinking-config-per-model`). Deserialization (`#[serde(try_from)]`)
+  has no model, so it checks only the rule common to all models (BetweenTools and Disabled need effort <= High);
+  per-model rules are not rechecked on read. Test: `config::tests::deserialize_rejects_invalid_combo`.
 - Effort is always sent explicitly (`effort_always_serialized`). `budget_tokens`, `temperature`, `top_p`
   and `top_k` do not exist in the types (see `api-sampling-and-prefill-removed`).
 - Request-side enums (`OutputFormat`, `ThinkingParam`, `ThinkingMode`, `ThinkingDisplay`) are
@@ -81,7 +80,7 @@ Seam: `aos_model::ModelProvider` (ADR-0009, crates/aos-model/src/provider.rs). a
 - `api_error.rs::api_error(status, body, meta)` builds `Error::Api`. A body shaped
   `{"error":{"type":str,"message":str}}` is used as is; the top-level `"type":"error"` is not checked.
   Any other body (including SSE `error` events, where status is None) falls back to a kind derived from
-  the status, with the body as message (lossy UTF-8, at most 512 bytes). Status None without a
+  the status, with the body as message: the first 512 bytes of the body, then lossy UTF-8 (verified: `api_error.rs::fallback_message`). Status None without a
   structured body gives `Other("unknown")`. Tests: `api_error::tests::parses_error_body_type_and_message`,
   `api_error::tests::non_json_body_falls_back_to_status`, `api_error::tests::unknown_error_type_passes_through`.
 - `ResponseMeta::from_headers` reads `request-id`, `retry-after-ms` (preferred), `retry-after` (seconds;
@@ -98,14 +97,14 @@ Seam: `aos_model::ModelProvider` (ADR-0009, crates/aos-model/src/provider.rs). a
 - SSE `error` events go through `api_error(None, ..)` in [aos-llm-stream](aos-llm-stream.md) (T-0010).
 
 ## Advisor tool (T-0007, verified by unit tests)
-- `advisor.rs::validate_pair` checks the pair against `PAIRINGS` before any request; an executor absent from the table is rejected. Rules: gotcha `api-advisor-pairing`. Test: `advisor::tests::unknown_executor_rejected`. Every LADDER rung with an advisor is checked by `tests/ladder.rs::every_ladder_advisor_pair_is_valid` (T-0025); the literal `advisor::tests::ladder_advisor_rung_is_valid` is now redundant (removal open: owned by the advisor.rs card).
+- `advisor.rs::validate_pair` checks the pair against `PAIRINGS` before any request; an executor absent from the table is rejected. Rules: gotcha `api-advisor-pairing`. Test: `advisor::tests::unknown_executor_rejected`. Every LADDER rung with an advisor is checked by `tests/ladder.rs::every_ladder_advisor_pair_is_valid` (T-0025). `advisor::tests::ladder_advisor_rung_is_valid` spells out the one rung with an advisor (ADR-0004: Sonnet 5.5 executor, Opus 5.5 advisor) because aos-llm cannot import `aos-router::LADDER` (dev-only edge, production code must not). It is redundant with the `tests/ladder.rs` check; removal is open and owned by the advisor.rs card.
 - `advisor.rs::AdvisorTool` serializes as `{"type":"advisor_20260301","name":"advisor","model":...}`; `max_uses`, `max_tokens`, `caching` are omitted when None. Wire key `caching` is verified against the Anthropic API reference bundled with Claude Code (`shared/tool-use-concepts.md`): `"caching": {"type": "ephemeral", "ttl": "5m"}`. Test: `advisor::tests::advisor_tool_serializes_wire_shape`.
 - Deserialization checks only `type` and `name`, not the pair; re-run `validate_pair` before sending a deserialized tool.
 - `advice_is_encrypted` covers opus-5-5/5, sonnet-5-5, haiku-5-5, fable-5*, mythos-5*. Advice is opaque: `advisor_redacted_result` round-trips as `ContentBlock::Unknown`; test: `advisor::tests::advisor_redacted_result_round_trips_opaque`.
 
 ## Cost accounting (T-0008, verified by unit tests)
 - `cost.rs::cost(model, usage, mode)` returns `MicroUsd`; `spend(...)` returns `aos_core::Spend` with the four token counters (`cache_write_tokens` = `cache_creation_input_tokens`). Rates are uUSD per 1M tokens in `cost.rs::PRICE_TABLE`, `PRICE_TABLE_VERSION = "2026-11-29"`; figures match docs/ARCHITECTURE.md L70-78 (reviewer-confirmed). claude-mythos-5-2 = fable-5-2 rates (inferred from the Anthropic models reference, no Mythos row in ARCHITECTURE.md yet).
-- Integer only (I10): tokens x rate summed in u128, batch = exactly half, one ceil-division by 1_000_000 at the end. Tests: `cost::tests::ceil_rounding_applied_once`, `batch_halves_cost`.
+- Integer only (I10): tokens x rate summed in u128 in quarter-units (4 x 1_000_000 per uUSD, keeps the 5/4 five-minute write rate integral), batch = exactly half, one ceil-division over all token kinds together. Haiku low card: 1 input (0.1 uUSD) + 1 cache-read (0.01 uUSD) = 1 uUSD, per-kind rounding would give 2. Tests: `cost::tests::ceil_rounding_applied_once`, `batch_halves_cost`.
 - Cache writes: 5m = input x 5/4, 1h = input x 2. `1h = min(ephemeral_1h, cache_creation_input_tokens)`; the rest bills at 5m, all of it when the breakdown is absent. `ephemeral_5m` is never read. Tests: `cache_write_5m_and_1h_multipliers`, `cache_creation_without_breakdown_is_5m`.
 - Haiku: `Usage::prompt_tokens()` <= 100_000 selects the low card, above it the high card; the card applies to all token kinds (I12, price side). Tests: `haiku_switches_card_above_100k_prompt`, `haiku_exactly_100k_uses_low_card`.
 - Unknown model id gives `Error::UnknownPrice(id)`. Results saturate at `u64::MAX` instead of wrapping (budget safety). Test: `unknown_model_is_unknown_price`.

@@ -73,12 +73,10 @@ fn request() -> MessagesRequest {
         .unwrap()
 }
 
-/// Output-only part of the worst case: no input tokens.
 fn output_only(req: &MessagesRequest) -> MicroUsd {
     cost::worst_case(req, 0, PricingMode::Standard).unwrap()
 }
 
-/// The full worst case for the count_tokens fixture.
 fn full_worst(req: &MessagesRequest) -> MicroUsd {
     cost::worst_case(
         req,
@@ -97,7 +95,6 @@ fn sent_body(req: &wiremock::Request) -> Value {
     serde_json::from_slice(&req.body).unwrap()
 }
 
-/// Mounts the count_tokens fixture; every billed call counts its input first.
 async fn mount_count_tokens(server: &MockServer) {
     Mock::given(method("POST"))
         .and(path(COUNT_TOKENS))
@@ -122,7 +119,6 @@ fn text_response() -> ResponseTemplate {
         .set_body_raw(fixture("messages/response_text.json"), "application/json")
 }
 
-/// Received requests to `p` only.
 async fn requests_to(server: &MockServer, p: &str) -> Vec<wiremock::Request> {
     server
         .received_requests()
@@ -330,7 +326,6 @@ async fn advisor_request_sends_beta_header() {
     let reqs = requests_to(&server, MESSAGES).await;
     let h = reqs[0].headers.get("anthropic-beta").unwrap();
     assert_eq!(h.to_str().unwrap(), ADVISOR_BETA);
-    // Advisor iterations are not priced from usage yet, so the reservation stays in full.
     assert_eq!(ledger.charged(), full_worst(&req));
 }
 
@@ -477,7 +472,6 @@ const SSE_DELTA: &str = "event: message_delta\ndata: {\"type\":\"message_delta\"
 const SSE_ERROR: &str = "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n";
 const SSE_STOP: &str = "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
 
-/// Drains an inline SSE body through `stream` (item errors ignored) and returns the charge.
 async fn charged_after_stream(body: String) -> (MicroUsd, MicroUsd) {
     use futures_util::StreamExt;
     let server = MockServer::start().await;

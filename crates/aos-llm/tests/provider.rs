@@ -86,7 +86,6 @@ async fn mock_json(server: &MockServer, p: &str, body: String) {
         .await;
 }
 
-/// Mounts the count_tokens fixture; every billed send counts its input first.
 async fn mount_count_tokens(server: &MockServer) {
     mock_json(
         server,
@@ -96,7 +95,6 @@ async fn mount_count_tokens(server: &MockServer) {
     .await;
 }
 
-/// Received requests to `/v1/messages` only, in order.
 async fn message_requests(server: &MockServer) -> Vec<wiremock::Request> {
     server
         .received_requests()

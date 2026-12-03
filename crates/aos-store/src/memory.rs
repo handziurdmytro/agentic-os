@@ -5,17 +5,18 @@ use aos_core::{BoxFuture, Event, SessionId};
 
 use crate::{EventLog, Result, check_batch};
 
-/// In-memory [`EventLog`] with no I/O and no runtime; its futures complete on the first poll.
-/// Invariant: each session's events are stored in seq order, gap-free from 0, and a batch is
-/// either fully stored or not at all. Not persistent: the log is lost with the value.
+/// In-memory [`EventLog`] with no I/O; its futures complete on the first poll, so no runtime is
+/// needed (test: src/memory.rs::tests::append_then_read_in_order).
+/// Invariant: a session's events are stored in seq order, gap-free from 0, and a batch is either
+/// fully stored or not at all (test: src/memory.rs::tests::non_contiguous_batch_rejected_atomically).
 #[derive(Debug, Default)]
 pub struct MemoryEventLog {
     sessions: Mutex<HashMap<SessionId, Vec<Event>>>,
 }
 
 impl MemoryEventLog {
-    /// Locks the map; a poisoned lock is recovered because every mutation is validated before
-    /// it touches the map, so a panic cannot leave a half-appended batch behind.
+    /// A poisoned lock is recovered: every mutation is validated before it touches the map, so a
+    /// panic leaves no half-appended batch (unchecked).
     fn lock(&self) -> MutexGuard<'_, HashMap<SessionId, Vec<Event>>> {
         self.sessions.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -70,7 +71,6 @@ mod tests {
     use super::MemoryEventLog;
     use crate::{Error, EventLog};
 
-    /// Drives a future that must complete on its first poll (no runtime).
     fn block_on<F: Future>(fut: F) -> F::Output {
         let mut cx = Context::from_waker(Waker::noop());
         let mut fut = std::pin::pin!(fut);

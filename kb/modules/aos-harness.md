@@ -8,7 +8,7 @@ related: [adr-0002-event-log-source-of-truth, adr-0009-provider-neutral-model-se
 sources: [crates/aos-harness/src/lib.rs, crates/aos-harness/src/state.rs, crates/aos-harness/src/agent.rs, crates/aos-harness/src/approval.rs, crates/aos-harness/tests/agent.rs, crates/aos-harness/tests/resume.rs, crates/aos-harness/Cargo.toml, tasks/T-0042.json, tasks/T-0046.json, tasks/T-0048.json]
 status: active
 confidence: verified
-last_verified: 2026-11-30@864f110
+last_verified: 2026-12-04@4ab355f
 ---
 # aos-harness
 
@@ -28,7 +28,7 @@ the shared `run_loop`. Projection: `state::project` — `src/state.rs`.
 - Prompt layout system → tools → context pack → conversation. The live loop sends one cache hint after the last message, `after_message = messages.len() - 1`, and no advisor (test: requests_keep_model_tools_effort_system_fixed)
 - `AgentLoop::start` refuses `max_turns == 0` or `max_output_tokens == 0` with `InvalidSpec`, and a session whose `next_seq != 0` with `SessionExists` (test: tests/agent.rs::start_refuses_existing_session; the InvalidSpec branch is untested)
 - Every event gets the next locally tracked seq and is appended before the observer sees it. A store error aborts the run with `Error::Store` (untested)
-- Per assistant tool call the order is `ToolStarted`, then `ToolApproval` (Irreversible only), then `ToolFinished` (test: tests/agent.rs::runs_tool_then_completes checks the exact kind order). The aos-core doc on `ToolApproval` states the same order since T-0055; see ADR-0013 Open items (resolved)
+- Per assistant tool call the order is `ToolStarted`, then `ToolApproval` (Irreversible only; reversible calls log no ToolApproval), then `ToolFinished` (test: tests/agent.rs::runs_tool_then_completes, tests/agent.rs::irreversible_approved_logs_started_approval_finished, tests/agent.rs::irreversible_denied_logs_started_approval_finished). The aos-core doc on `ToolApproval` states the same order since T-0055; see ADR-0013 Open items (resolved)
 - An Irreversible call runs only after `Approver::approve` returns true. A denial is `ToolFinished{is_error}` with text "denied: irreversible tool calls need the user's approval" and the tool is not executed (test: tests/agent.rs::irreversible_denied_by_default asserts 0 executions and `ToolApproval{approved: false}`)
 - Unknown tool, denial, bad input and tool `Err` all become `ToolFinished{is_error: true}`; none ends the run (test: tests/agent.rs::tool_error_becomes_error_result; unknown-tool branch untested)
 - Turn limit is checked before each model call: once this invocation has made `max_turns` calls it appends `RunEnded{TurnLimit}`. A rate-limited attempt makes no call and does not count (read: agent.rs::run_loop; untested). Test: tests/agent.rs::turn_limit_stops_run
@@ -43,6 +43,7 @@ the shared `run_loop`. Projection: `state::project` — `src/state.rs`.
 - Resumed context equals the live context: the first request after resume equals `build_request` from a projection of the live log (messages, tools, system, cache) (test: tests/resume.rs::resumed_request_equals_live_next_request). This is the ADR-0002 proof for the window being a projection
 - Message layout: messages[0] is `user_task_message(task, workdir)`; each `ModelResponded` appends its assistant message; once every pending tool call has a result, one user message `tool_results_message` is appended with results in call order (test: state::tests::tool_results_grouped_in_call_order)
 - Pending calls carry `started`: `ToolStarted` sets it, a fresh model response sets all to false. Unfinished calls stay pending (test: state::tests::unfinished_calls_stay_pending)
+- In `project`, the local `results` vec has one slot per `state.pending` entry, indexed by the call's position in `pending`, so `results[i]` is the finished result of `pending[i]`. The group is emitted only when every slot is `Some` (read: state.rs::project; grouping order test: state::tests::tool_results_grouped_in_call_order)
 - Spend is summed over all `ModelResponded` events with saturating add (test: state::tests::spend_sums_all_turns). `turns` in the projection = turn of the last response, not a count
 - Unknown kinds, `RunStarted` and `ToolApproval` change no state (test: state::tests::unknown_kinds_are_skipped). `last_end` is the last `RunEnded` (test: state::tests::last_run_end_wins)
 - `next_seq` = last seq + 1; this is what the next append must use

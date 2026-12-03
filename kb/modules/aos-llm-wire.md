@@ -8,7 +8,7 @@ related: [aos-llm, api-forced-tool-choice-rejected, forward-compatible-serde, se
 sources: [crates/aos-llm/src/types/content.rs::ContentBlock, crates/aos-llm/src/types/response.rs::Usage, crates/aos-llm/src/types/cache.rs::CacheControl, crates/aos-llm/src/tools.rs::ToolDefinition, crates/aos-llm/src/tools.rs::ToolDefinition::new, crates/aos-llm/src/tools.rs::ToolChoice, crates/aos-llm/src/tools.rs::parse_tool_input, crates/aos-llm/src/tools.rs::tool_result, crates/aos-llm/src/types/cache.rs::CacheTtl, crates/aos-llm/src/types/cache.rs::CacheKind, crates/aos-llm/src/types/cache.rs::tests::unknown_ttl_round_trips_verbatim, tasks/T-0002.json, tasks/T-0006.json, tasks/T-0017.json, tasks/T-0018.json, tasks/T-0024.json, tasks/T-0027.json]
 status: active
 confidence: verified
-last_verified: 2026-11-30@b59ef93
+last_verified: 2026-12-04@4ab355f
 ---
 # aos-llm wire types and tools
 

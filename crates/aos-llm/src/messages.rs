@@ -1,5 +1,3 @@
-//! The Messages endpoint and count_tokens.
-
 use std::pin::Pin;
 use std::sync::Arc;
 
@@ -21,11 +19,11 @@ use crate::{Error, Result};
 const MESSAGES_PATH: &str = "/v1/messages";
 const COUNT_TOKENS_PATH: &str = "/v1/messages/count_tokens";
 
-/// Client for the Messages endpoints. Invariant: every method validates the request before any
-/// network I/O and sends the betas the request requires. Every billed method (`create`, `stream`,
-/// `stream_to_message`, `create_raw`, `stream_raw`) reserves its worst-case cost on the shared
-/// spend ledger before the billed POST; `count_tokens` is free and not guarded. The transport and
-/// the ledger are private so no caller can skip validation or the spend guard.
+/// Every method validates the request before any network I/O (test: tests/messages.rs::invalid_request_never_sent, tests/messages.rs::raw_methods_validate_before_io).
+/// Every billed method refuses with no I/O when the output-only worst case exceeds the ledger's headroom (test: tests/messages.rs::over_cap_request_sends_nothing).
+/// `create` reserves the full worst case before the billed POST (test: tests/messages.rs::over_cap_after_count_sends_no_message); the other billed methods do the same (unchecked).
+/// `create` sends `required_betas()` (test: tests/messages.rs::advisor_request_sends_beta_header); the other methods do the same (unchecked).
+/// `http` is private so no caller can skip validation or the spend guard; the doctest below pins it.
 ///
 /// ```compile_fail,E0616
 /// fn f(c: &aos_llm::messages::MessagesClient) {
@@ -44,20 +42,19 @@ struct CountResponse {
 }
 
 impl MessagesClient {
-    /// `ledger` is the run's shared spend ledger; every billed call reserves on it.
     pub fn new(http: HttpClient, ledger: Arc<SpendLedger>) -> Self {
         Self { http, ledger }
     }
 
-    /// Replaces every occurrence of the exact API key value in `text` by `<api-key>`; never
-    /// returns or logs the key. See [`HttpClient::redact_key`].
+    /// Replaces the exact API key value by `<api-key>` (test: examples/record_fixtures.rs::tests::redact_removes_unprefixed_key).
+    /// `HttpClient::redact_key` replaces every occurrence and leaves partial matches (test: src/transport.rs::tests::redact_key_replaces_exact_value).
     pub fn redact_key(&self, text: &str) -> String {
         self.http.redact_key(text)
     }
 
-    /// `POST /v1/messages` with `stream` forced off. On success the reservation is settled to
-    /// the usage's cost, except for advisor requests (advisor iterations are not priced from
-    /// usage yet), which stay charged at the worst case. An error keeps the full reservation.
+    /// On success the reservation is settled to the usage's cost (test: tests/messages.rs::create_settles_to_actual_cost).
+    /// Advisor requests stay charged at the worst case (test: tests/messages.rs::advisor_request_sends_beta_header).
+    /// An error keeps the full reservation (test: tests/messages.rs::error_keeps_reservation).
     pub async fn create(&self, req: &MessagesRequest) -> Result<MessageResponse> {
         let reservation = self.reserve(req).await?;
         let body = with_stream(req, false);
@@ -73,11 +70,10 @@ impl MessagesClient {
         Ok(resp)
     }
 
-    /// `POST /v1/messages` with `stream` forced on; yields decoded events. The reservation moves
-    /// into the returned stream. On `message_stop` after at least one `message_delta` with usage
-    /// it is settled to the cost of the merged usage, except for advisor requests. An error item
-    /// or `error` event or a failed usage merge anywhere before `message_stop`, a stream that
-    /// ends without `message_stop`, or an early drop keeps it in full.
+    /// The reservation moves into the returned stream and is settled per `Settle` (test: tests/messages.rs::stream_settles_on_message_stop).
+    /// Advisor requests are never settled (unchecked).
+    /// An error item or `error` event keeps it in full (test: tests/messages.rs::stream_error_keeps_reservation, tests/messages.rs::err_item_then_stop_keeps_reservation).
+    /// An early drop keeps it in full (test: tests/messages.rs::stream_dropped_early_keeps_reservation).
     pub async fn stream(
         &self,
         req: &MessagesRequest,
@@ -107,8 +103,7 @@ impl MessagesClient {
         }))
     }
 
-    /// Streams and folds the events into the final message; a mid-stream `error` event is
-    /// returned as its `Error::Api`. Reserves once, through [`Self::stream`].
+    /// A mid-stream `error` event is returned as its `Error::Api` (test: tests/messages.rs::stream_error_event_is_api_error).
     pub async fn stream_to_message(&self, req: &MessagesRequest) -> Result<MessageResponse> {
         let events = self.stream(req).await?;
         let mut events = Box::pin(events);
@@ -119,14 +114,13 @@ impl MessagesClient {
         acc.finish()
     }
 
-    /// `POST /v1/messages/count_tokens`; the body omits `max_tokens`, `stream` and `metadata`.
-    /// Free, so not guarded by the ledger.
+    /// The body omits `max_tokens`, `stream` and `metadata` (test: tests/messages.rs::count_tokens_body_has_no_max_tokens_or_stream).
+    /// Free, so not guarded by the ledger (unchecked).
     pub async fn count_tokens(&self, req: &MessagesRequest) -> Result<u64> {
         count_input_tokens(&self.http, req).await
     }
 
-    /// Like [`Self::create`] but returns the response body as raw JSON; the reservation is kept
-    /// in full.
+    /// The reservation is kept in full (unchecked).
     pub async fn create_raw(&self, req: &MessagesRequest) -> Result<Value> {
         let _reservation = self.reserve(req).await?;
         let body = with_stream(req, false);
@@ -135,7 +129,7 @@ impl MessagesClient {
             .await
     }
 
-    /// Like [`Self::stream`] but yields the undecoded SSE bytes; the reservation is kept in full.
+    /// The reservation is kept in full (unchecked).
     pub async fn stream_raw(
         &self,
         req: &MessagesRequest,
@@ -147,16 +141,14 @@ impl MessagesClient {
             .await
     }
 
-    /// Like [`Self::count_tokens`] but returns the response body as raw JSON.
     pub async fn count_tokens_raw(&self, req: &MessagesRequest) -> Result<Value> {
         count_tokens_json(&self.http, req).await
     }
 
-    /// The spend guard shared by every billed method. Order: validate; refuse with no I/O when
-    /// the output-only part of the worst case exceeds the ledger's headroom; count the input
-    /// (free, not rate-counted); reserve the worst case for `input_ceiling(count)` input tokens.
-    /// An unpriced model or an unbudgetable tool refuses the send. Retries of the billed POST
-    /// reuse the returned reservation.
+    /// Validates and refuses with no I/O when the output-only worst case exceeds the ledger's headroom (test: tests/messages.rs::invalid_request_never_sent, tests/messages.rs::over_cap_request_sends_nothing).
+    /// Then counts the input, free, and reserves the worst case for `input_ceiling(count)` (test: tests/messages.rs::over_cap_after_count_sends_no_message, tests/messages.rs::error_keeps_reservation).
+    /// An unpriced model or an unbudgetable tool refuses the send (unchecked).
+    /// The count is not rate-counted and retries of the billed POST reuse the returned reservation (test: tests/messages.rs::retries_reuse_one_reservation).
     async fn reserve(&self, req: &MessagesRequest) -> Result<Reservation> {
         req.validate()?;
         let output_only = cost::worst_case(req, 0, PricingMode::Standard)?;
@@ -174,8 +166,7 @@ impl MessagesClient {
     }
 }
 
-/// `POST /v1/messages/count_tokens` for `req`, validated first; returns `input_tokens`. Free and
-/// never charged to a spend ledger.
+/// Validates before I/O (test: tests/messages.rs::invalid_request_never_sent); never charged to a spend ledger (unchecked).
 pub(crate) async fn count_input_tokens(http: &HttpClient, req: &MessagesRequest) -> Result<u64> {
     let resp: CountResponse = count_tokens_json(http, req).await?;
     Ok(resp.input_tokens)
@@ -191,10 +182,11 @@ async fn count_tokens_json<T: serde::de::DeserializeOwned>(
         .await
 }
 
-/// State of a streamed call. Invariant: `reservation` is settled at most once, only on
-/// `message_stop` after a usage-carrying `message_delta`, and only if no error item, `error`
-/// event, failed usage merge or out-of-order usage event came first. Any of those drops it
-/// unsettled at once (a `Reservation` has no refunding `Drop`, so it stays charged in full).
+/// `reservation` is settled to the usage's cost on `message_stop` (test: tests/messages.rs::stream_settles_on_message_stop, tests/messages.rs::inline_complete_stream_settles).
+/// It is settled at most once and never without a prior usage-carrying `message_delta` (unchecked).
+/// A stream dropped before `message_stop` leaves it unsettled (test: tests/messages.rs::stream_dropped_early_keeps_reservation).
+/// An error item, `error` event or failed usage merge drops it unsettled, so it stays charged in full (test: tests/messages.rs::err_item_then_stop_keeps_reservation, tests/messages.rs::error_event_then_stop_keeps_reservation, tests/messages.rs::bad_usage_merge_then_stop_keeps_reservation).
+/// An out-of-order usage event does the same (unchecked).
 struct Settle {
     events: Pin<Box<dyn Stream<Item = Result<StreamEvent>> + Send>>,
     reservation: Option<Reservation>,
@@ -205,7 +197,6 @@ struct Settle {
 }
 
 impl Settle {
-    /// Gives up settling: the reservation is dropped and stays charged at the worst case.
     fn poison(&mut self) {
         self.reservation = None;
     }

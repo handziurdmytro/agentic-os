@@ -1,48 +1,34 @@
-//! # aos-kb
-//!
-//! Single responsibility: read, search and update the knowledge base — markdown files with strict
-//! YAML frontmatter under `kb/` (format: kb/README.md), indexed with tantivy (kb/decisions/ADR-0005).
-//!
-//! Invariants: the on-disk format is the one the dev harness uses (`scripts/kb-lint.sh` accepts
-//! every file aos-kb writes); writes go through propose → commit so a librarian can review them.
 #![forbid(unsafe_code)]
 
 use aos_core::BoxFuture;
 use serde::{Deserialize, Serialize};
 
-/// Errors of aos-kb.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
-    /// The operation is not implemented yet (M0 stub).
     #[error("not implemented yet: {0}")]
     Unimplemented(&'static str),
 }
 
-/// Result alias for aos-kb.
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// Entry type (frontmatter `type`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum EntryType {
     Adr,
     Module,
-    /// How we do X.
     Pattern,
-    /// Symptom → cause → fix.
+    /// Body format: symptom → cause → fix.
     Gotcha,
-    /// Architecture overview or invariants.
     Architecture,
     Glossary,
 }
 
-/// Frontmatter of one entry. Invariant: every field is present (kb-lint enforces it); `id` is
-/// stable kebab-case and equals the lowercased file stem.
+/// Invariant: every field is present (scripts/kb-lint.sh enforces it); `id` is stable kebab-case
+/// and equals the lowercased file stem (unchecked).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Frontmatter {
     pub id: String,
-    /// Entry type.
     #[serde(rename = "type")]
     pub entry_type: EntryType,
     pub title: String,
@@ -60,7 +46,7 @@ pub struct Frontmatter {
     pub last_verified: String,
 }
 
-/// A search hit. Invariant: `score` is comparable only within one result list.
+/// Invariant: `score` is comparable only within one result list (unchecked).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct KbHit {
     pub id: String,
@@ -68,7 +54,8 @@ pub struct KbHit {
     pub score: f32,
 }
 
-/// A proposed new or updated entry. Invariant: `markdown` is a complete file (frontmatter + body).
+/// Invariant: `markdown` is a complete file (frontmatter + body) that scripts/kb-lint.sh accepts
+/// (unchecked).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KbProposal {
     /// Repo-relative path under kb/.
@@ -76,10 +63,10 @@ pub struct KbProposal {
     pub markdown: String,
 }
 
-/// The knowledge base seam.
+/// Writes go through `propose`, then `commit`, so a librarian can review them (unchecked).
 pub trait KnowledgeBase: Send + Sync {
     fn search<'a>(&'a self, query: &'a str, limit: usize) -> BoxFuture<'a, Result<Vec<KbHit>>>;
-    /// Validates and stages a proposal; returns a proposal id.
+    /// Validates and stages a proposal; returns a proposal id (unchecked).
     fn propose(&self, proposal: KbProposal) -> BoxFuture<'_, Result<String>>;
     fn commit<'a>(&'a self, proposal_id: &'a str) -> BoxFuture<'a, Result<()>>;
 }

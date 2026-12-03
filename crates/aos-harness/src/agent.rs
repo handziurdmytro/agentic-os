@@ -1,5 +1,3 @@
-//! The agent loop: model call, tool dispatch, events (ADR-0002, ADR-0013, ADR-0014).
-
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -17,7 +15,7 @@ use crate::state::{SessionConfig, tool_results_message, user_task_message};
 use crate::{Error, Result};
 
 /// System prompt sent with every call of every session. Invariant: static; changing it per
-/// session or per turn would invalidate the prompt cache.
+/// session or per turn would invalidate the prompt cache (unchecked).
 const SYSTEM_PROMPT: &str = "You are a coding agent working on a software task. \
 Use the provided tools to inspect and change files and to run commands. \
 Work only inside the working directory given in the first message. \
@@ -32,7 +30,7 @@ const INTERRUPTED: &str = "interrupted before completion; it may or may not have
 const DENIED: &str = "denied: irreversible tool calls need the user's approval";
 
 /// Parameters of a new session. Invariant: `max_turns` and `max_output_tokens` are > 0 (checked
-/// by `start`); `workdir` is the absolute path the tools operate in.
+/// by `start`); `workdir` is the absolute path the tools operate in (unchecked).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunSpec {
     pub session: SessionId,
@@ -46,7 +44,7 @@ pub struct RunSpec {
 }
 
 /// How an invocation ended. Invariant: `reason` equals the `RunEnded` event it appended; `spend`
-/// and `turns` cover the whole session so far.
+/// and `turns` cover the whole session so far (unchecked).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunOutcome {
     pub session: SessionId,
@@ -58,7 +56,7 @@ pub struct RunOutcome {
 }
 
 /// Runs one session on one model. Invariant: every state change is appended to the log before it
-/// takes effect; model, tools, effort and system prompt never change within a session.
+/// takes effect; model, tools, effort and system prompt never change within a session (test: tests/agent.rs::requests_keep_model_tools_effort_system_fixed).
 pub struct AgentLoop {
     pub(crate) provider: Arc<dyn ModelProvider>,
     pub(crate) log: Arc<dyn EventLog>,
@@ -68,7 +66,7 @@ pub struct AgentLoop {
 }
 
 /// Appends events one at a time with a locally tracked seq. Invariant: `seq` is the seq of the
-/// next event; it advances only after a successful append.
+/// next event; it advances only after a successful append (unchecked).
 pub(crate) struct Emitter<'a> {
     log: &'a dyn EventLog,
     session: SessionId,
@@ -112,7 +110,7 @@ impl<'a> Emitter<'a> {
 }
 
 /// Builds the request of one call. Invariant: model, effort, output ceiling, system prompt and
-/// tools come only from `config` and `tools`; the cache breakpoint sits on the last message.
+/// tools come only from `config` and `tools`; the cache breakpoint sits on the last message (test: tests/agent.rs::requests_keep_model_tools_effort_system_fixed).
 pub(crate) fn build_request(
     config: &SessionConfig,
     messages: &[ChatMessage],
@@ -178,7 +176,7 @@ fn stop_name(stop: StopReason) -> String {
         .unwrap_or_else(|| "other".to_owned())
 }
 
-/// Mutable progress of one invocation. Invariant: `messages` is the conversation to send next.
+/// Mutable progress of one invocation. Invariant: `messages` is the conversation to send next (unchecked).
 pub(crate) struct Progress {
     pub(crate) messages: Vec<ChatMessage>,
     pub(crate) turns: u32,
@@ -203,7 +201,7 @@ async fn end(
 }
 
 impl AgentLoop {
-    /// Wires the loop. Invariant: nothing runs until `start`.
+    /// Wires the loop. Invariant: nothing runs until `start` (unchecked).
     pub fn new(
         provider: Arc<dyn ModelProvider>,
         log: Arc<dyn EventLog>,
@@ -269,7 +267,10 @@ impl AgentLoop {
     }
 
     /// Resumes a session from its log. Model, effort, output ceiling and task come from the log.
-    /// A call with `ToolStarted` and no `ToolFinished` is never re-run: it gets an error result.
+    /// A call with `ToolStarted` and no `ToolFinished` is never re-run: it gets an error result
+    /// (test: tests/resume.rs::resume_never_reexecutes_started_call).
+    /// Results already logged after the last `ModelResponded` are reused, because the projection
+    /// keeps finished calls pending until the whole group is done (unchecked).
     /// `turns` and `spend` of the outcome cover all invocations.
     pub async fn resume(
         &self,
@@ -291,8 +292,6 @@ impl AgentLoop {
         if self.tools.names() != state.config.tools {
             return Err(Error::ConfigMismatch("tool set"));
         }
-        // Results already logged for the latest assistant message (the projection keeps
-        // finished calls in `pending` until the whole group is done).
         let mut done: std::collections::HashMap<String, (String, bool)> =
             std::collections::HashMap::new();
         if !state.pending.is_empty() {
@@ -350,7 +349,7 @@ impl AgentLoop {
     }
 
     /// The loop shared by `start` and resume. Invariant: makes at most `max_turns` model calls and
-    /// appends exactly one `RunEnded` unless it returns `Err`.
+    /// appends exactly one `RunEnded` unless it returns `Err` (test: tests/agent.rs::turn_limit_stops_run).
     pub(crate) async fn run_loop(
         &self,
         em: &mut Emitter<'_>,
@@ -461,7 +460,8 @@ impl AgentLoop {
     }
 
     /// Runs one call after logging `ToolStarted`; returns `(content, is_error)` after logging
-    /// `ToolFinished`. Invariant: an irreversible call without approval is never executed.
+    /// `ToolFinished`. Invariant: an irreversible call without approval is never executed (test: tests/agent.rs::irreversible_denied_by_default).
+    /// Event order is `ToolStarted`, `ToolApproval`, `ToolFinished` (test: crates/aos-harness/tests/agent.rs::irreversible_approved_logs_started_approval_finished, crates/aos-harness/tests/agent.rs::irreversible_denied_logs_started_approval_finished).
     async fn dispatch(
         &self,
         em: &mut Emitter<'_>,

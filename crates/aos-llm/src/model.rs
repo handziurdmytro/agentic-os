@@ -1,12 +1,9 @@
-//! Model ids and per-model capabilities.
-
 use std::fmt;
 
 use aos_core::{Effort, Tier};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-/// A model id. Invariant: serializes as the API id string; any id not known here round-trips
-/// unchanged through `Other`.
+/// Any id not known here round-trips unchanged through `Other` (test: src/model.rs::tests::unknown_id_is_other).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Model {
@@ -19,7 +16,6 @@ pub enum Model {
 }
 
 impl Model {
-    /// The API id string.
     pub fn as_str(&self) -> &str {
         match self {
             Self::Fable52 => "claude-fable-5-2",
@@ -31,7 +27,6 @@ impl Model {
         }
     }
 
-    /// Parses an id; unknown ids become `Other`, unchanged.
     pub fn from_id(id: &str) -> Self {
         match id {
             "claude-fable-5-2" => Self::Fable52,
@@ -43,7 +38,7 @@ impl Model {
         }
     }
 
-    /// The effort the API applies when none is sent; `None` for unknown models.
+    /// The effort the API applies when none is sent; `None` for `Other` (test: src/model.rs::tests::default_efforts, src/model.rs::tests::unknown_id_is_other).
     pub fn default_effort(&self) -> Option<Effort> {
         match self {
             Self::Opus55 | Self::Haiku55 => Some(Effort::Medium),

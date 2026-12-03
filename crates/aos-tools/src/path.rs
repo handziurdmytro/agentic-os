@@ -1,14 +1,9 @@
-//! Path confinement: resolve a model-supplied path to a location inside the worktree root.
-
 use std::path::{Component, Path, PathBuf};
 
-/// Why a path was rejected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum PathError {
-    /// The requested path was empty.
     #[error("path is empty")]
     Empty,
-    /// The path resolves outside the root.
     #[error("path is outside the workspace root")]
     OutsideRoot,
 }
@@ -31,7 +26,8 @@ fn normalize(p: &Path) -> Option<PathBuf> {
 }
 
 /// Resolve `requested` against `root` (absolute, canonical). Invariant: the result starts with
-/// `root` and no symlink on its existing part leads outside `root`.
+/// `root` and no symlink on its existing part leads outside `root`, dangling links and link chains included (test: src/path.rs::tests::symlink_escape_rejected, src/path.rs::tests::dotdot_escape_rejected).
+/// A looping link is rejected as `OutsideRoot` (unchecked).
 ///
 /// `.` and `..` are normalised lexically first. Then each existing component is inspected with
 /// `symlink_metadata`: a symlink must canonicalize (whole chain resolved) to a path inside
@@ -40,7 +36,7 @@ fn normalize(p: &Path) -> Option<PathBuf> {
 /// in-root directory is allowed. Any other stat error is also `OutsideRoot`.
 ///
 /// Limit (TOCTOU): the check is a snapshot. A symlink created between `resolve` and the tool's
-/// open/write is followed by the OS; the sandbox, not this function, bounds that race.
+/// open/write is followed by the OS; the sandbox, not this function, bounds that race (unchecked).
 pub fn resolve(root: &Path, requested: &str) -> Result<PathBuf, PathError> {
     if requested.is_empty() {
         return Err(PathError::Empty);
@@ -58,7 +54,6 @@ pub fn resolve(root: &Path, requested: &str) -> Result<PathBuf, PathError> {
     let rel = norm
         .strip_prefix(root)
         .map_err(|_| PathError::OutsideRoot)?;
-    // Walk from root; `cur` is always a real (symlink-free) path inside root.
     let mut cur = root.to_path_buf();
     for c in rel.components() {
         cur.push(c.as_os_str());
@@ -118,16 +113,12 @@ mod tests {
         std::os::unix::fs::symlink(&outside, r.join("link")).unwrap();
         assert_eq!(resolve(&r, "link/new.txt"), Err(PathError::OutsideRoot));
         assert_eq!(resolve(&r, "link"), Err(PathError::OutsideRoot));
-        // Dangling symlink to a missing file outside root.
         std::os::unix::fs::symlink(outside.join("missing.txt"), r.join("evil")).unwrap();
         assert_eq!(resolve(&r, "evil"), Err(PathError::OutsideRoot));
-        // Dangling symlink directory outside root.
         std::os::unix::fs::symlink(outside.join("nodir"), r.join("d")).unwrap();
         assert_eq!(resolve(&r, "d/x"), Err(PathError::OutsideRoot));
-        // Chain: dangling in-root link -> link -> missing outside target.
         std::os::unix::fs::symlink(r.join("evil"), r.join("chain")).unwrap();
         assert_eq!(resolve(&r, "chain"), Err(PathError::OutsideRoot));
-        // Symlink to an in-root dir is fine; an escaping link behind it is still caught.
         std::fs::create_dir(r.join("sub")).unwrap();
         std::os::unix::fs::symlink(r.join("sub"), r.join("inlink")).unwrap();
         assert_eq!(resolve(&r, "inlink/f.txt").unwrap(), r.join("inlink/f.txt"));

@@ -1,8 +1,5 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-//! Checks every rung of `aos_router::LADDER` against the aos-llm validity rules, so an edit to
-//! the ladder that the API would reject fails here instead of as a billed 400. Nothing is sent.
-
 use std::sync::Arc;
 
 use aos_core::{MicroUsd, ModelChoice, Rung};
@@ -12,7 +9,6 @@ use aos_llm::{
 use aos_model::{ModelProvider, SpendLedger, SpendLimit};
 use aos_router::LADDER;
 
-/// Every model rung of the ladder, in ladder order.
 fn model_rungs() -> Vec<ModelChoice> {
     LADDER
         .iter()

@@ -1,11 +1,8 @@
-//! Command-line arguments (clap derive).
-
 use std::path::PathBuf;
 
 use aos_core::Effort;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
-/// The `aos` command line. Invariant: exactly one subcommand.
 #[derive(Debug, Parser)]
 #[command(
     name = "aos",
@@ -16,7 +13,6 @@ pub struct Cli {
     pub command: Command,
 }
 
-/// Subcommands of `aos`.
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Start a new session.
@@ -27,7 +23,6 @@ pub enum Command {
     Events(EventsArgs),
 }
 
-/// Thinking effort accepted on the command line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum EffortArg {
     Low,
@@ -49,7 +44,6 @@ impl From<EffortArg> for Effort {
     }
 }
 
-/// Where `bash` runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum SandboxChoice {
     /// In place, unconfined (bash is irreversible and needs approval).
@@ -58,7 +52,6 @@ pub enum SandboxChoice {
     Bwrap,
 }
 
-/// Arguments of `run`.
 #[derive(Debug, Args)]
 pub struct RunArgs {
     /// The task for the agent.
@@ -92,7 +85,6 @@ pub struct RunArgs {
     pub network: bool,
 }
 
-/// Arguments of `resume`.
 #[derive(Debug, Args)]
 pub struct ResumeArgs {
     pub session: String,
@@ -109,7 +101,6 @@ pub struct ResumeArgs {
     pub network: bool,
 }
 
-/// Arguments of `events`.
 #[derive(Debug, Args)]
 pub struct EventsArgs {
     pub session: String,

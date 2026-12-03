@@ -8,7 +8,7 @@ related: [invariants, trait-seam, adr-0005-markdown-kb-tantivy, comment-lint-bli
 sources: [tasks/T-0054.json, tasks/reports/T-0054.md, tasks/T-0053.json, tasks/T-0055.json, tasks/T-0056.json, tasks/T-0065.json, .claude/rules/rust.md, CLAUDE.md, .claude/agents/aos-reviewer.md, scripts/comment-lint.sh, scripts/test-comment-lint.sh, scripts/check.sh]
 status: draft
 confidence: verified
-last_verified: 2026-12-01@0b6743a
+last_verified: 2026-12-04@4ab355f
 decision: proposed
 ---
 # ADR-0016: Comments are for agents: no plain comments, gated doc comments
@@ -51,9 +51,9 @@ agents. T-0053 added `scripts/comment-lint.sh`, which checks the mechanical part
 - A `(test: ...)` reference is a claim that the test exercises the invariant. The lint checks only that
   it resolves; the reviewer checks that it fits. The lint misses trailing and mid-line comments and
   string-literal cases: see gotcha `comment-lint-blind-spots`.
-- Gap at the time of writing: `.claude/rules/rust.md` says `scripts/check.sh` runs the lint, but
-  `scripts/check.sh` does not run it yet. Card T-0065 wires it in (status todo). Until then the
-  aos-reviewer item 5 is the only gate.
+- Gate (T-0065, 2026-12-04, verified in scripts/check.sh): the full gate runs `scripts/comment-lint.sh
+  crates` first, before the fmt step. The `--all` block runs `scripts/test-comment-lint.sh`. Until
+  T-0065 the aos-reviewer item 5 was the only gate.
 
 ## Alternatives considered
 - Keep an invariant doc on every public cross-crate type (old I5): restatements and drift. Rejected.

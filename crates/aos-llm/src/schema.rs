@@ -1,10 +1,9 @@
-//! JSON Schema generation for structured output and tool input types.
-
 use serde_json::Value;
 
-/// Schema for `T` in the shape the API accepts: no top-level `$schema`, and
-/// `additionalProperties: false` on every object schema that lacks it (including `$defs`).
-/// Literal JSON values under `default`, `const`, `enum` and `examples` are left untouched.
+/// No top-level `$schema`; `additionalProperties: false` on every object schema that lacks it, including `$defs`
+/// (test: src/schema.rs::tests::strips_schema_key_and_closes_objects, src/schema.rs::tests::map_additional_properties_kept).
+/// Literal values under `default`, `const`, `enum`, `examples` are untouched, while a property named `default` is still closed
+/// (test: src/schema.rs::tests::literal_values_untouched_but_named_properties_closed).
 pub fn json_schema_for<T: schemars::JsonSchema>() -> Value {
     let mut v = serde_json::to_value(schemars::schema_for!(T)).unwrap_or(Value::Null);
     if let Some(o) = v.as_object_mut() {
@@ -27,9 +26,7 @@ fn close_objects(v: &mut Value) {
             }
             for (key, child) in map.iter_mut() {
                 match key.as_str() {
-                    // Literal instance values, not schemas.
                     "default" | "const" | "enum" | "examples" => {}
-                    // Maps from names to schemas: a name like `default` is still a schema.
                     "properties" | "patternProperties" | "$defs" | "definitions"
                     | "dependentSchemas" => {
                         if let Value::Object(schemas) = child {

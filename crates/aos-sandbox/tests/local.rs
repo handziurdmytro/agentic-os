@@ -51,6 +51,7 @@ async fn exec_env_is_allowlisted() {
     assert_eq!(names, vec!["HOME", "LANG", "PATH", "TERM"]);
 }
 
+/// A killed-but-unreaped zombie still has /proc; the check treats state Z as gone.
 #[tokio::test]
 async fn exec_timeout_kills_process_group() {
     let (dir, sb, id) = setup().await;
@@ -71,7 +72,6 @@ async fn exec_timeout_kills_process_group() {
         .to_owned();
     let proc = PathBuf::from(format!("/proc/{pid}"));
     let deadline = Instant::now() + Duration::from_secs(2);
-    // A killed-but-unreaped zombie still has /proc; treat state Z as gone.
     loop {
         let gone = match std::fs::read_to_string(proc.join("stat")) {
             Err(_) => true,
