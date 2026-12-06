@@ -1,8 +1,10 @@
 #![forbid(unsafe_code)]
 
 mod bwrap;
+pub mod checkpoint;
 mod local;
 
+pub use checkpoint::{ChangeKind, FileChange, GitCheckpoints, RestoreOutcome};
 pub use local::LocalSandbox;
 
 use aos_core::BoxFuture;
@@ -31,6 +33,13 @@ pub enum Error {
     /// The sandbox backend is not available on this host.
     #[error("sandbox unavailable: {0}")]
     Unavailable(String),
+    /// `code` is `None` when a signal ended git; `stderr` is lossy UTF-8 capped at 4 KiB (unchecked).
+    #[error("git {op} failed (exit {code:?}): {stderr}")]
+    Git {
+        op: &'static str,
+        code: Option<i32>,
+        stderr: String,
+    },
 }
 
 /// Result alias for aos-sandbox.
