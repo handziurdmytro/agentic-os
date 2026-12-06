@@ -5,7 +5,7 @@ use aos_core::{BoxFuture, Event, SessionId};
 use sqlx::Row;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqliteSynchronous};
 
-use crate::{Error, EventLog, Result, check_batch};
+use crate::{Error, EventLog, Result, SessionInfo, check_batch};
 
 const SCHEMA_VERSION: i64 = 1;
 
@@ -73,6 +73,33 @@ impl SqliteEventLog {
         }
         tx.commit().await.map_err(|e| backend(&e))?;
         Ok(Self { pool })
+    }
+
+    /// Every session with at least one event, ordered by session id
+    /// (test: tests/sqlite.rs::sessions_lists_each_session_once).
+    pub async fn sessions(&self) -> Result<Vec<SessionInfo>> {
+        let rows = sqlx::query(
+            "SELECT session, MAX(seq) AS last_seq, \
+             COALESCE(MIN(CASE WHEN seq = 0 THEN at_unix_ms END), 0) AS started \
+             FROM events GROUP BY session ORDER BY session",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| backend(&e))?;
+        rows.iter()
+            .map(|row| {
+                let id: String = row.try_get("session").map_err(|e| backend(&e))?;
+                let last: i64 = row.try_get("last_seq").map_err(|e| backend(&e))?;
+                let started: i64 = row.try_get("started").map_err(|e| backend(&e))?;
+                let session = SessionId::new(id)
+                    .map_err(|_| Error::Backend("invalid session id in store".to_owned()))?;
+                Ok(SessionInfo {
+                    session,
+                    last_seq: to_u64(last)?,
+                    started_at_unix_ms: started,
+                })
+            })
+            .collect()
     }
 
     async fn append_impl(&self, events: Vec<Event>) -> Result<()> {

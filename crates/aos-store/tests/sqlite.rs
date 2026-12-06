@@ -139,3 +139,24 @@ async fn corrupt_row_is_typed_error() {
     assert!(matches!(err, Error::Corrupt { seq: 1, .. }), "{err:?}");
     assert!(!err.to_string().contains("json"));
 }
+
+#[tokio::test]
+async fn sessions_lists_each_session_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = SqliteEventLog::open(&dir.path().join("log.db"))
+        .await
+        .unwrap();
+    log.append(vec![event(0), event(1), event(2)])
+        .await
+        .unwrap();
+    let mut other = event(0);
+    other.session = SessionId::new("s0").unwrap();
+    other.at_unix_ms = 9;
+    log.append(vec![other]).await.unwrap();
+    let list = log.sessions().await.unwrap();
+    assert_eq!(list.len(), 2);
+    assert_eq!(list[0].session.as_str(), "s0");
+    assert_eq!((list[0].last_seq, list[0].started_at_unix_ms), (0, 9));
+    assert_eq!(list[1].session, session());
+    assert_eq!((list[1].last_seq, list[1].started_at_unix_ms), (2, 7));
+}

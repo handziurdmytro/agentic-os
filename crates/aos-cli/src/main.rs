@@ -4,6 +4,7 @@ use std::sync::Arc;
 use aos_cli::app::{self, AppError, Deps, RunOpts, SandboxConfig};
 use aos_cli::approve::TerminalApprover;
 use aos_cli::args::{Cli, Command};
+use aos_cli::ui::{self, ProviderDeps, ProviderFactory, UiState};
 use aos_llm::{AnthropicProvider, ClientConfig};
 use aos_model::ModelProvider;
 use aos_model::spend::{SpendLedger, SpendLimit};
@@ -35,15 +36,20 @@ fn db_path(db: Option<PathBuf>) -> Result<PathBuf, Failure> {
     }
 }
 
-fn deps() -> Result<Deps, Failure> {
-    let limit = SpendLimit::from_env().map_err(|e| config(e.to_string()))?;
+fn provider_deps() -> Result<ProviderDeps, AppError> {
+    let limit = SpendLimit::from_env()?;
     let ledger = Arc::new(SpendLedger::new(limit));
     let provider = AnthropicProvider::from_env(ClientConfig::default(), ledger.clone())
-        .map_err(|e| config(e.to_string()))?;
+        .map_err(|e| AppError::InvalidArgument(e.to_string()))?;
     let provider: Arc<dyn ModelProvider> = Arc::new(provider);
+    Ok(ProviderDeps { provider, ledger })
+}
+
+fn deps() -> Result<Deps, Failure> {
+    let p = provider_deps().map_err(|e| config(e.to_string()))?;
     Ok(Deps {
-        provider,
-        ledger,
+        provider: p.provider,
+        ledger: p.ledger,
         approver: Arc::new(TerminalApprover::stdio()),
     })
 }
@@ -80,6 +86,32 @@ async fn dispatch(cli: Cli) -> Result<i32, Failure> {
                 network: a.network,
             };
             app::resume_task_with(&a.session, a.max_turns, &cfg, deps, &db, &mut out).await?
+        }
+        Command::Ui(a) => {
+            let db = db_path(a.db)?;
+            let cfg = SandboxConfig {
+                choice: a.sandbox,
+                ro_paths: a.ro_paths,
+                network: a.network,
+            };
+            let listener = tokio::net::TcpListener::bind(("127.0.0.1", a.port))
+                .await
+                .map_err(|e| config(format!("cannot listen on 127.0.0.1:{}: {e}", a.port)))?;
+            let port = listener
+                .local_addr()
+                .map_err(|e| config(e.to_string()))?
+                .port();
+            let factory: ProviderFactory = Arc::new(provider_deps);
+            let state = UiState::new(db, cfg, factory, port)
+                .await
+                .map_err(|e| config(e.to_string()))?;
+            println!("aos ui: http://127.0.0.1:{port}/#token={}", state.token());
+            let _ = std::io::Write::flush(&mut std::io::stdout());
+            ui::http::serve(listener, state, async {
+                let _ = tokio::signal::ctrl_c().await;
+            })
+            .await?;
+            0
         }
         Command::Events(a) => {
             let db = db_path(a.db)?;

@@ -1,0 +1,615 @@
+pub mod approvals;
+pub mod http;
+
+use std::collections::{HashMap, HashSet};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use aos_core::{BoxFuture, Effort, Event, EventKind, RunEndReason, SessionId};
+use aos_harness::{CancelToken, Checkpointer, RunOutcome};
+use aos_model::ModelProvider;
+use aos_model::spend::SpendLedger;
+use aos_sandbox::{FileChange, GitCheckpoints};
+use aos_store::{EventLog, SqliteEventLog};
+use serde::{Deserialize, Serialize};
+
+use crate::app::{self, AppError, Deps, RunHooks, RunOpts, SandboxConfig};
+use crate::args::SandboxChoice;
+use approvals::{Approvals, PendingApproval};
+
+pub const MODELS: [&str; 3] = ["claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5"];
+const DEFAULT_MAX_TURNS: u32 = 30;
+const MAX_OUTPUT_TOKENS: u32 = 16000;
+
+pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// `ledger` is the one `provider` charges; a fresh pair per run (unchecked).
+pub struct ProviderDeps {
+    pub provider: Arc<dyn ModelProvider>,
+    pub ledger: Arc<SpendLedger>,
+}
+
+pub type ProviderFactory = Arc<dyn Fn() -> Result<ProviderDeps, AppError> + Send + Sync>;
+
+#[derive(Debug, thiserror::Error)]
+pub enum UiError {
+    #[error("{0}")]
+    BadRequest(String),
+    #[error("{0}")]
+    NotFound(String),
+    #[error("{0}")]
+    Conflict(String),
+    #[error("{0}")]
+    Internal(String),
+}
+
+impl UiError {
+    pub fn status(&self) -> u16 {
+        match self {
+            UiError::BadRequest(_) => 400,
+            UiError::NotFound(_) => 404,
+            UiError::Conflict(_) => 409,
+            UiError::Internal(_) => 500,
+        }
+    }
+}
+
+impl From<AppError> for UiError {
+    fn from(e: AppError) -> Self {
+        match &e {
+            AppError::BudgetExhausted { .. } => UiError::Conflict(e.to_string()),
+            AppError::Harness(aos_harness::Error::SessionNotFound(_)) => {
+                UiError::NotFound(e.to_string())
+            }
+            _ if e.exit_code() == 2 => UiError::BadRequest(e.to_string()),
+            _ => UiError::Internal(e.to_string()),
+        }
+    }
+}
+
+fn internal(e: impl std::fmt::Display) -> UiError {
+    UiError::Internal(e.to_string())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RunRequest {
+    pub task: String,
+    pub workdir: String,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<Effort>,
+    #[serde(default)]
+    pub max_turns: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ResumeRequest {
+    #[serde(default)]
+    pub max_turns: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RollbackRequest {
+    pub at_seq: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RollbackResult {
+    pub session: String,
+    pub changes: Vec<FileChange>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UiConfig {
+    pub models: Vec<String>,
+    pub sandbox: String,
+    pub network: bool,
+    pub db: String,
+}
+
+/// `state` is one of running, awaiting_approval, completed, turn_limit, budget_exceeded,
+/// rate_limited, model_stopped, error, cancelled, interrupted (test: tests/ui.rs::run_completes_with_checkpoints).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionSummary {
+    pub session: String,
+    pub task: String,
+    pub model: String,
+    pub workdir: String,
+    pub started_at_unix_ms: i64,
+    pub last_seq: u64,
+    pub cost_micro_usd: u64,
+    pub state: String,
+    pub parent: Option<String>,
+}
+
+struct Cached {
+    last_seq: u64,
+    summary: SessionSummary,
+    sort_key: i64,
+}
+
+struct Live {
+    cancel: CancelToken,
+    workdir: PathBuf,
+}
+
+type LiveMap = Arc<Mutex<HashMap<String, Live>>>;
+
+/// Removes the session from the live map when the run task ends, however it ends (unchecked).
+struct LiveGuard {
+    live: LiveMap,
+    session: String,
+}
+
+impl Drop for LiveGuard {
+    fn drop(&mut self) {
+        lock(&self.live).remove(&self.session);
+    }
+}
+
+struct GitCheckpointer(Arc<GitCheckpoints>);
+
+impl Checkpointer for GitCheckpointer {
+    fn snapshot(&self) -> BoxFuture<'_, aos_harness::Result<String>> {
+        Box::pin(async move {
+            self.0
+                .snapshot()
+                .await
+                .map_err(|e| aos_harness::Error::Checkpoint(e.to_string()))
+        })
+    }
+}
+
+/// One `GitCheckpoints` per canonical workdir, shared by all runs on it (unchecked).
+pub struct UiState {
+    token: String,
+    port: u16,
+    db: PathBuf,
+    sandbox: SandboxConfig,
+    factory: ProviderFactory,
+    models: Vec<String>,
+    log: Arc<SqliteEventLog>,
+    live: LiveMap,
+    approvals: Approvals,
+    checkpoints: Mutex<HashMap<PathBuf, Arc<GitCheckpoints>>>,
+    summaries: Mutex<HashMap<String, Cached>>,
+}
+
+fn random_token() -> Result<String, AppError> {
+    let path = Path::new("/dev/urandom");
+    let mut buf = [0u8; 16];
+    std::fs::File::open(path)
+        .and_then(|mut f| f.read_exact(&mut buf))
+        .map_err(|e| AppError::Io {
+            path: path.to_path_buf(),
+            kind: e.kind(),
+        })?;
+    Ok(buf.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_millis()).ok())
+        .unwrap_or(0)
+}
+
+fn session_id(raw: &str) -> Result<SessionId, UiError> {
+    SessionId::new(raw).map_err(|e| UiError::BadRequest(e.to_string()))
+}
+
+fn end_state(reason: RunEndReason) -> &'static str {
+    match reason {
+        RunEndReason::Completed => "completed",
+        RunEndReason::TurnLimit => "turn_limit",
+        RunEndReason::BudgetExceeded => "budget_exceeded",
+        RunEndReason::RateLimited => "rate_limited",
+        RunEndReason::ModelStopped => "model_stopped",
+        RunEndReason::Cancelled => "cancelled",
+        _ => "error",
+    }
+}
+
+fn summarize(events: &[Event], last_seq: u64) -> Cached {
+    let mut summary = SessionSummary {
+        session: events
+            .first()
+            .map(|e| e.session.to_string())
+            .unwrap_or_default(),
+        task: String::new(),
+        model: String::new(),
+        workdir: String::new(),
+        started_at_unix_ms: events.first().map(|e| e.at_unix_ms).unwrap_or(0),
+        last_seq,
+        cost_micro_usd: 0,
+        state: "interrupted".to_owned(),
+        parent: None,
+    };
+    let mut sort_key = summary.started_at_unix_ms;
+    for e in events {
+        match &e.kind {
+            EventKind::SessionStarted {
+                task,
+                model,
+                workdir,
+                ..
+            } => {
+                summary.task = task.clone();
+                summary.model = model.model.clone();
+                summary.workdir = workdir.clone();
+            }
+            EventKind::ModelResponded { spend, .. } => {
+                summary.cost_micro_usd = summary.cost_micro_usd.saturating_add(spend.cost.0);
+            }
+            EventKind::Forked { parent, .. } => {
+                summary.parent = Some(parent.to_string());
+                sort_key = e.at_unix_ms;
+            }
+            _ => {}
+        }
+    }
+    if let Some(EventKind::RunEnded { reason, .. }) = events.last().map(|e| &e.kind) {
+        summary.state = end_state(*reason).to_owned();
+    }
+    Cached {
+        last_seq,
+        summary,
+        sort_key,
+    }
+}
+
+/// The commit of the `Checkpoint` at `at_seq`, if no call before it lacks its `ToolFinished`
+/// (test: tests/ui.rs::rollback_restores_file_and_fork_resumes).
+fn fork_point(events: &[Event], at_seq: u64) -> Result<String, UiError> {
+    let Some(ev) = events.iter().find(|e| e.seq == at_seq) else {
+        return Err(UiError::BadRequest(format!("no event at seq {at_seq}")));
+    };
+    let EventKind::Checkpoint { commit, .. } = &ev.kind else {
+        return Err(UiError::BadRequest(format!(
+            "seq {at_seq} is not a checkpoint"
+        )));
+    };
+    let mut open: HashSet<&str> = HashSet::new();
+    for e in events.iter().take_while(|e| e.seq <= at_seq) {
+        match &e.kind {
+            EventKind::ToolStarted { call_id, .. } => {
+                open.insert(call_id);
+            }
+            EventKind::ToolFinished { call_id, .. } => {
+                open.remove(call_id.as_str());
+            }
+            _ => {}
+        }
+    }
+    if !open.is_empty() {
+        return Err(UiError::BadRequest(format!(
+            "a tool call is still pending at seq {at_seq}"
+        )));
+    }
+    Ok(commit.clone())
+}
+
+impl UiState {
+    /// Calls `factory` once, so a missing API key fails at launch (unchecked).
+    pub async fn new(
+        db: PathBuf,
+        sandbox: SandboxConfig,
+        factory: ProviderFactory,
+        port: u16,
+    ) -> Result<Arc<Self>, AppError> {
+        let db = if db.is_absolute() {
+            db
+        } else {
+            std::env::current_dir()
+                .map_err(|e| AppError::Io {
+                    path: db.clone(),
+                    kind: e.kind(),
+                })?
+                .join(db)
+        };
+        let probe = factory()?;
+        let models: Vec<String> = MODELS
+            .iter()
+            .filter(|m| probe.provider.capabilities(m).is_some())
+            .map(|m| (*m).to_owned())
+            .collect();
+        if models.is_empty() {
+            return Err(AppError::InvalidArgument(
+                "the provider serves none of the UI models".to_owned(),
+            ));
+        }
+        let log = app::open_log(&db).await?;
+        Ok(Arc::new(Self {
+            token: random_token()?,
+            port,
+            db,
+            sandbox,
+            factory,
+            models,
+            log,
+            live: Arc::default(),
+            approvals: Approvals::default(),
+            checkpoints: Mutex::default(),
+            summaries: Mutex::default(),
+        }))
+    }
+
+    pub fn token(&self) -> &str {
+        &self.token
+    }
+
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    pub fn config(&self) -> UiConfig {
+        UiConfig {
+            models: self.models.clone(),
+            sandbox: match self.sandbox.choice {
+                SandboxChoice::Bwrap => "bwrap",
+                SandboxChoice::None => "none",
+            }
+            .to_owned(),
+            network: self.sandbox.network,
+            db: self.db.display().to_string(),
+        }
+    }
+
+    pub fn approvals(&self) -> Vec<PendingApproval> {
+        self.approvals.list()
+    }
+
+    pub fn decide(&self, session: &str, call_id: &str, approved: bool) -> Result<(), UiError> {
+        if self.approvals.decide(session, call_id, approved) {
+            Ok(())
+        } else {
+            Err(UiError::NotFound("no pending approval".to_owned()))
+        }
+    }
+
+    pub async fn events(&self, session: &str, from: u64) -> Result<Vec<Event>, UiError> {
+        let id = session_id(session)?;
+        self.log.read(&id, from).await.map_err(internal)
+    }
+
+    /// Newest first: by seq-0 time, or by the `Forked` time for a fork (unchecked).
+    pub async fn sessions(&self) -> Result<Vec<SessionSummary>, UiError> {
+        let infos = self.log.sessions().await.map_err(internal)?;
+        let mut stale = Vec::new();
+        {
+            let cache = lock(&self.summaries);
+            for info in &infos {
+                let key = info.session.to_string();
+                if cache.get(&key).is_none_or(|c| c.last_seq != info.last_seq) {
+                    stale.push(info.clone());
+                }
+            }
+        }
+        for info in stale {
+            let events = self.log.read(&info.session, 0).await.map_err(internal)?;
+            let last = events.last().map(|e| e.seq).unwrap_or(info.last_seq);
+            let cached = summarize(&events, last);
+            lock(&self.summaries).insert(info.session.to_string(), cached);
+        }
+        let live: HashSet<String> = lock(&self.live).keys().cloned().collect();
+        let cache = lock(&self.summaries);
+        let mut out: Vec<(i64, SessionSummary)> = infos
+            .iter()
+            .filter_map(|i| cache.get(i.session.as_str()))
+            .map(|c| {
+                let mut s = c.summary.clone();
+                if live.contains(&s.session) {
+                    s.state = if self.approvals.has_session(&s.session) {
+                        "awaiting_approval"
+                    } else {
+                        "running"
+                    }
+                    .to_owned();
+                }
+                (c.sort_key, s)
+            })
+            .collect();
+        out.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.session.cmp(&b.1.session)));
+        Ok(out.into_iter().map(|(_, s)| s).collect())
+    }
+
+    fn checkpoints_for(&self, workdir: &Path) -> Result<Arc<GitCheckpoints>, UiError> {
+        let mut map = lock(&self.checkpoints);
+        if let Some(c) = map.get(workdir) {
+            return Ok(c.clone());
+        }
+        let state_dir = self.db.parent().unwrap_or(Path::new("/"));
+        let cp = GitCheckpoints::open(state_dir, workdir)
+            .map_err(|e| UiError::BadRequest(format!("checkpoints unavailable: {e}")))?;
+        let cp = Arc::new(cp);
+        map.insert(workdir.to_path_buf(), cp.clone());
+        Ok(cp)
+    }
+
+    fn deps(&self, session: &str) -> Result<Deps, UiError> {
+        let p = (self.factory)()?;
+        Ok(Deps {
+            provider: p.provider,
+            ledger: p.ledger,
+            approver: Arc::new(self.approvals.approver(session)),
+        })
+    }
+
+    fn hooks(&self, workdir: &Path, cancel: &CancelToken) -> Result<RunHooks, UiError> {
+        let cp = self.checkpoints_for(workdir)?;
+        Ok(RunHooks {
+            cancel: Some(cancel.clone()),
+            checkpointer: Some(Arc::new(GitCheckpointer(cp))),
+        })
+    }
+
+    fn register(
+        &self,
+        session: &str,
+        workdir: PathBuf,
+        cancel: CancelToken,
+    ) -> Result<LiveGuard, UiError> {
+        let mut live = lock(&self.live);
+        if live.contains_key(session) {
+            return Err(UiError::Conflict(format!("session {session} is running")));
+        }
+        live.insert(session.to_owned(), Live { cancel, workdir });
+        Ok(LiveGuard {
+            live: self.live.clone(),
+            session: session.to_owned(),
+        })
+    }
+
+    fn spawn<F>(guard: LiveGuard, run: F)
+    where
+        F: std::future::Future<Output = aos_harness::Result<RunOutcome>> + Send + 'static,
+    {
+        tokio::spawn(async move {
+            if let Err(e) = run.await {
+                eprintln!("aos ui: session {}: {e}", guard.session);
+            }
+            drop(guard);
+        });
+    }
+
+    /// Validates like `aos run` before spawning; returns the new session id (test: tests/ui.rs::run_completes_with_checkpoints).
+    pub async fn start_run(&self, req: RunRequest) -> Result<String, UiError> {
+        if req.task.trim().is_empty() {
+            return Err(UiError::BadRequest("task is empty".to_owned()));
+        }
+        let max_turns = req.max_turns.unwrap_or(DEFAULT_MAX_TURNS);
+        if max_turns == 0 {
+            return Err(UiError::BadRequest("max_turns must be > 0".to_owned()));
+        }
+        let model = match req.model.filter(|m| !m.is_empty()) {
+            Some(m) => m,
+            None => self.models.first().cloned().unwrap_or_default(),
+        };
+        let workdir = app::canonical_workdir(Path::new(&req.workdir))?;
+        app::check_db_outside(&self.db, &workdir)?;
+        let session = app::new_session_id();
+        let cancel = CancelToken::default();
+        let hooks = self.hooks(&workdir, &cancel)?;
+        let deps = self.deps(&session)?;
+        let opts = RunOpts {
+            task: req.task,
+            workdir: workdir.clone(),
+            model,
+            effort: req.effort,
+            max_turns,
+            max_output_tokens: MAX_OUTPUT_TOKENS,
+            session: Some(session.clone()),
+            sandbox: self.sandbox.choice,
+        };
+        let (agent, spec) = app::prepare_run(opts, &self.sandbox, &deps, &self.db, hooks).await?;
+        let guard = self.register(&session, workdir, cancel)?;
+        Self::spawn(
+            guard,
+            async move { agent.start(spec, &|_: &Event| {}).await },
+        );
+        Ok(session)
+    }
+
+    pub fn stop(&self, session: &str) -> Result<(), UiError> {
+        match lock(&self.live).get(session) {
+            Some(l) => {
+                l.cancel.cancel();
+                Ok(())
+            }
+            None => Err(UiError::Conflict(format!(
+                "session {session} is not running"
+            ))),
+        }
+    }
+
+    /// 409 while the session runs or when it already completed (unchecked).
+    pub async fn resume(&self, session: &str, req: ResumeRequest) -> Result<(), UiError> {
+        let max_turns = req.max_turns.unwrap_or(DEFAULT_MAX_TURNS);
+        if max_turns == 0 {
+            return Err(UiError::BadRequest("max_turns must be > 0".to_owned()));
+        }
+        session_id(session)?;
+        if lock(&self.live).contains_key(session) {
+            return Err(UiError::Conflict(format!("session {session} is running")));
+        }
+        let deps = self.deps(session)?;
+        let check = app::resume_check(session, &deps, &self.db).await?;
+        if check.state.last_end == Some(RunEndReason::Completed) {
+            return Err(UiError::Conflict(format!(
+                "session {session} already completed"
+            )));
+        }
+        let cancel = CancelToken::default();
+        let hooks = self.hooks(&check.workdir, &cancel)?;
+        let agent = app::build_loop(&deps, check.log, &check.workdir, &self.sandbox, hooks).await?;
+        let guard = self.register(session, check.workdir, cancel)?;
+        let id = check.session;
+        Self::spawn(guard, async move {
+            agent.resume(&id, max_turns, &|_: &Event| {}).await
+        });
+        Ok(())
+    }
+
+    /// Restores the files of the checkpoint at `at_seq` and copies events `0..=at_seq` into a new
+    /// session that ends with `Forked` (test: tests/ui.rs::rollback_restores_file_and_fork_resumes).
+    pub async fn rollback(&self, session: &str, at_seq: u64) -> Result<RollbackResult, UiError> {
+        let parent = session_id(session)?;
+        let events = self.log.read(&parent, 0).await.map_err(internal)?;
+        let Some(EventKind::SessionStarted { workdir, .. }) = events.first().map(|e| &e.kind)
+        else {
+            return Err(UiError::NotFound(format!("session {session} not found")));
+        };
+        let workdir = app::canonical_workdir(Path::new(workdir))?;
+        if lock(&self.live).values().any(|l| l.workdir == workdir) {
+            return Err(UiError::Conflict(
+                "a run on this workdir is live; stop it first".to_owned(),
+            ));
+        }
+        let commit = fork_point(&events, at_seq)?;
+        let cp = self.checkpoints_for(&workdir)?;
+        let outcome = cp.restore(&commit).await.map_err(internal)?;
+        let child = session_id(&app::new_session_id())?;
+        let mut batch: Vec<Event> = events
+            .into_iter()
+            .take_while(|e| e.seq <= at_seq)
+            .map(|mut e| {
+                e.session = child.clone();
+                e
+            })
+            .collect();
+        batch.push(Event {
+            session: child.clone(),
+            seq: at_seq + 1,
+            at_unix_ms: now_ms(),
+            node: None,
+            kind: EventKind::Forked {
+                parent,
+                at_seq,
+                checkpoint: Some(commit),
+                undo: Some(outcome.undo),
+            },
+        });
+        self.log.append(batch).await.map_err(internal)?;
+        Ok(RollbackResult {
+            session: child.to_string(),
+            changes: outcome.changes,
+        })
+    }
+
+    /// Cancels every live run and waits up to `wait` for them to end (unchecked).
+    pub async fn shutdown(&self, wait: Duration) {
+        for l in lock(&self.live).values() {
+            l.cancel.cancel();
+        }
+        let deadline = tokio::time::Instant::now() + wait;
+        while !lock(&self.live).is_empty() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+}

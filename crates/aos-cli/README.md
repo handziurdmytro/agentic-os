@@ -55,6 +55,7 @@ inside the workdir is refused so the agent's `bash` cannot tamper with the log.
 | 4 | Turn limit reached |
 | 5 | Rate limited |
 | 6 | Model stopped (for example a refusal) |
+| 130 | Cancelled by the user (the session can be resumed) |
 
 ## Resume
 
@@ -68,3 +69,48 @@ cap. If that spend alone exceeds the cap, `resume` prints that the budget is exh
 Irreversible tool calls (for example `bash` without confinement) ask on the terminal and need `y`
 or `yes`. When stdin or stderr is not a terminal, every such call is denied. There is no
 auto-approve flag.
+
+## aos ui
+
+```
+aos ui [--port 7700] [--db PATH] [--sandbox bwrap|none] [--ro-path PATH]... [--network]
+```
+
+Serves a local control page (`ui/viewer.html`, embedded in the binary) and prints one line:
+`aos ui: http://127.0.0.1:<port>/#token=<token>`. Open that address. From the page you start runs,
+watch the state graph live, approve or deny irreversible tool calls, stop, resume, and roll back
+files plus conversation to a checkpoint. `--port 0` picks a free port. The sandbox flags apply to
+every run and resume started from the page. Ctrl-C cancels running sessions and exits.
+
+Approvals only appear with `--sandbox none` or `--network`: sandboxed bash without network is
+reversible and runs without asking.
+
+Security model: binds 127.0.0.1 only. The token is 16 random bytes from `/dev/urandom` (hex),
+printed once; the page moves it from the URL into `sessionStorage`. Every request needs a `Host` of
+`127.0.0.1:<port>` or `localhost:<port>` (403 otherwise, against DNS rebinding); a present `Origin`
+must be `http://127.0.0.1:<port>` or `http://localhost:<port>` (403); every `/api/*` request needs
+header `x-aos-token` (401). No CORS headers are sent. Errors are JSON `{"error": "..."}`.
+
+Every run gets its own spend ledger (`AOS_MAX_SPEND_USD`) and git checkpoints of its workdir, kept
+in a shadow repo under `<db dir>/checkpoints/`; the workdir's own `.git` is never touched.
+
+| Method | Path | Effect |
+|---|---|---|
+| GET | `/` | The page (no token needed). |
+| GET | `/api/config` | `{models, sandbox, network, db}` |
+| GET | `/api/sessions` | Newest first: `{session, task, model, workdir, started_at_unix_ms, last_seq, cost_micro_usd, state, parent}` |
+| GET | `/api/sessions/{id}/events?from=N` | Events with `seq >= N` |
+| POST | `/api/runs` | `{task, workdir, model?, effort?, max_turns?}` → 201 `{session}` |
+| POST | `/api/sessions/{id}/stop` | 202; 409 when not running |
+| POST | `/api/sessions/{id}/resume` | `{max_turns?}` → 202; 409 when running or completed |
+| GET | `/api/approvals` | `[{session, call_id, tool, input, risk}]` |
+| POST | `/api/approvals/{session}/{call_id}` | `{approved}` → 204; 404 when nothing waits |
+| POST | `/api/sessions/{id}/rollback` | `{at_seq}` → 201 `{session, changes}` |
+
+`state` is one of `running`, `awaiting_approval`, `completed`, `turn_limit`, `budget_exceeded`,
+`rate_limited`, `model_stopped`, `error`, `cancelled`, `interrupted`.
+
+Rollback: `at_seq` must be a checkpoint event with no tool call pending at that point, and no run
+may be live on the same workdir (409). The workdir is restored to that snapshot (an undo commit is
+recorded), and a new session is created from the parent's events `0..=at_seq` plus a `forked`
+event. Resume the new session to continue from there.

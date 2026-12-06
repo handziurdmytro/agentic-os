@@ -6,6 +6,7 @@ pub mod app;
 pub mod approve;
 pub mod args;
 pub mod render;
+pub mod ui;
 
 /// Invariant: `Remote` holds the base URL of an aos-api server (unchecked).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

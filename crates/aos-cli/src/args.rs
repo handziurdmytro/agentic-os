@@ -21,6 +21,8 @@ pub enum Command {
     Resume(ResumeArgs),
     /// Print the events of a session as JSON lines.
     Events(EventsArgs),
+    /// Serve the local web UI on 127.0.0.1: start, watch, approve, stop, resume and roll back runs.
+    Ui(UiArgs),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -108,6 +110,25 @@ pub struct EventsArgs {
     pub db: Option<PathBuf>,
 }
 
+#[derive(Debug, Args)]
+pub struct UiArgs {
+    /// Port on 127.0.0.1; 0 picks a free one.
+    #[arg(long, default_value_t = 7700)]
+    pub port: u16,
+    /// Event database; must be outside every workdir.
+    #[arg(long)]
+    pub db: Option<PathBuf>,
+    /// Where bash runs for every run and resume; `none` is unconfined and every bash call then needs approval.
+    #[arg(long, value_enum, default_value = "bwrap")]
+    pub sandbox: SandboxChoice,
+    /// Extra read-only path inside the sandbox (repeatable), e.g. a toolchain directory.
+    #[arg(long = "ro-path")]
+    pub ro_paths: Vec<PathBuf>,
+    /// Allow network inside the sandbox (bash then needs approval for every call).
+    #[arg(long)]
+    pub network: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -129,6 +150,17 @@ mod tests {
         assert_eq!(a.max_output_tokens, 16000);
         assert_eq!(a.sandbox, SandboxChoice::Bwrap);
         assert!(a.effort.is_none() && a.db.is_none() && a.session.is_none());
+    }
+
+    #[test]
+    fn ui_defaults() {
+        let cli = Cli::try_parse_from(["aos", "ui"]).unwrap();
+        let Command::Ui(a) = cli.command else {
+            panic!("expected ui");
+        };
+        assert_eq!(a.port, 7700);
+        assert_eq!(a.sandbox, SandboxChoice::Bwrap);
+        assert!(a.db.is_none() && a.ro_paths.is_empty() && !a.network);
     }
 
     #[test]

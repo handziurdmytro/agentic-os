@@ -5,7 +5,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use aos_core::{Effort, Event, MicroUsd, ModelRef, RunEndReason, SessionId};
 use aos_harness::approval::Approver;
-use aos_harness::{AgentLoop, RunOutcome, RunSpec};
+use aos_harness::state::SessionState;
+use aos_harness::{AgentLoop, CancelToken, Checkpointer, RunOutcome, RunSpec};
 use aos_model::ModelProvider;
 use aos_model::spend::{SpendError, SpendLedger};
 use aos_sandbox::{Confinement, LocalSandbox, Sandbox, SandboxSpec};
@@ -51,6 +52,8 @@ pub enum AppError {
     Tools(#[from] aos_tools::Error),
     #[error(transparent)]
     Spend(#[from] SpendError),
+    #[error("budget exhausted: session already spent {spent} of {cap}")]
+    BudgetExhausted { spent: String, cap: String },
 }
 
 impl AppError {
@@ -63,6 +66,7 @@ impl AppError {
             | AppError::NoStateDir
             | AppError::InvalidArgument(_)
             | AppError::Spend(_) => 2,
+            AppError::BudgetExhausted { .. } => 3,
             _ => 1,
         }
     }
@@ -73,6 +77,12 @@ pub struct Deps {
     pub provider: Arc<dyn ModelProvider>,
     pub ledger: Arc<SpendLedger>,
     pub approver: Arc<dyn Approver>,
+}
+
+#[derive(Clone, Default)]
+pub struct RunHooks {
+    pub cancel: Option<CancelToken>,
+    pub checkpointer: Option<Arc<dyn Checkpointer>>,
 }
 
 /// `workdir` is stored as given; `run_task_with` canonicalizes it (unchecked).
@@ -112,7 +122,7 @@ pub fn bash_is_confined(choice: SandboxChoice, network: bool) -> bool {
     choice == SandboxChoice::Bwrap && !network
 }
 
-/// Exit codes: 0 completed, 3 budget, 4 turn limit, 5 rate limited, 6 model stopped, 1 otherwise (test: src/app.rs::tests::exit_codes_map_reasons).
+/// Exit codes: 0 completed, 3 budget, 4 turn limit, 5 rate limited, 6 model stopped, 130 cancelled, 1 otherwise (test: src/app.rs::tests::exit_codes_map_reasons).
 pub fn exit_code(reason: RunEndReason) -> i32 {
     match reason {
         RunEndReason::Completed => 0,
@@ -120,6 +130,7 @@ pub fn exit_code(reason: RunEndReason) -> i32 {
         RunEndReason::TurnLimit => 4,
         RunEndReason::RateLimited => 5,
         RunEndReason::ModelStopped => 6,
+        RunEndReason::Cancelled => 130,
         _ => 1,
     }
 }
@@ -186,7 +197,7 @@ pub fn check_db_outside(db: &Path, workdir: &Path) -> Result<(), AppError> {
     Ok(())
 }
 
-fn canonical_workdir(workdir: &Path) -> Result<PathBuf, AppError> {
+pub fn canonical_workdir(workdir: &Path) -> Result<PathBuf, AppError> {
     let canon = workdir
         .canonicalize()
         .map_err(|_| AppError::BadWorkdir(workdir.to_path_buf()))?;
@@ -210,18 +221,27 @@ fn say(out: &mut (dyn Write + Send), line: &str) -> Result<(), AppError> {
     })
 }
 
-async fn open_log(db: &Path) -> Result<Arc<SqliteEventLog>, AppError> {
+pub(crate) async fn open_log(db: &Path) -> Result<Arc<SqliteEventLog>, AppError> {
     if let Some(parent) = db.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent).map_err(|e| io_err(parent, e))?;
     }
     Ok(Arc::new(SqliteEventLog::open(db).await?))
 }
 
-async fn build_loop(
+pub fn new_session_id() -> String {
+    let ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    format!("run-{ms}-{:08x}", fastrand::u32(..))
+}
+
+pub(crate) async fn build_loop(
     deps: &Deps,
     log: Arc<dyn EventLog>,
     workdir: &Path,
     cfg: &SandboxConfig,
+    hooks: RunHooks,
 ) -> Result<AgentLoop, AppError> {
     let choice = cfg.choice;
     let network = cfg.network;
@@ -263,13 +283,20 @@ async fn build_loop(
         sandbox: id,
         root: workdir.to_path_buf(),
     };
-    Ok(AgentLoop::new(
+    let mut agent = AgentLoop::new(
         deps.provider.clone(),
         log,
         tools,
         deps.approver.clone(),
         ctx,
-    ))
+    );
+    if let Some(cancel) = hooks.cancel {
+        agent = agent.with_cancel(cancel);
+    }
+    if let Some(checkpointer) = hooks.checkpointer {
+        agent = agent.with_checkpointer(checkpointer);
+    }
+    Ok(agent)
 }
 
 fn finish(
@@ -299,41 +326,17 @@ pub async fn run_task_with(
     db: &Path,
     out: &mut (dyn Write + Send),
 ) -> Result<i32, AppError> {
-    let workdir = canonical_workdir(&opts.workdir)?;
-    check_db_outside(db, &workdir)?;
-    if deps.provider.capabilities(&opts.model).is_none() {
-        return Err(AppError::UnknownModel(opts.model));
-    }
-    let model = ModelRef::new(deps.provider.provider().clone(), opts.model.clone())
-        .map_err(|e| AppError::InvalidArgument(e.to_string()))?;
-    let log = open_log(db).await?;
-    let agent = build_loop(&deps, log, &workdir, cfg).await?;
-    let raw_id = opts.session.unwrap_or_else(|| {
-        let ms = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0);
-        format!("run-{ms}-{:08x}", fastrand::u32(..))
-    });
-    let session = SessionId::new(raw_id).map_err(|e| AppError::InvalidArgument(e.to_string()))?;
+    let (agent, spec) = prepare_run(opts, cfg, &deps, db, RunHooks::default()).await?;
     say(
         out,
         &format!(
-            "session {session}, model {}, budget {}, db {}",
-            opts.model,
+            "session {}, model {}, budget {}, db {}",
+            spec.session,
+            spec.model.model,
             format_usd(deps.ledger.limit().cap),
             db.display()
         ),
     )?;
-    let spec = RunSpec {
-        session,
-        task: opts.task,
-        model,
-        effort: opts.effort,
-        workdir: workdir.to_string_lossy().into_owned(),
-        max_turns: opts.max_turns,
-        max_output_tokens: opts.max_output_tokens,
-    };
     let outcome = {
         let shared = Mutex::new(&mut *out);
         let ledger = deps.ledger.clone();
@@ -347,6 +350,78 @@ pub async fn run_task_with(
         agent.start(spec, &observer).await?
     };
     finish(out, &outcome, &deps.ledger)
+}
+
+/// Every check of `aos run`, in its order; the log is opened only after the path and model checks (unchecked).
+pub(crate) async fn prepare_run(
+    opts: RunOpts,
+    cfg: &SandboxConfig,
+    deps: &Deps,
+    db: &Path,
+    hooks: RunHooks,
+) -> Result<(AgentLoop, RunSpec), AppError> {
+    let workdir = canonical_workdir(&opts.workdir)?;
+    check_db_outside(db, &workdir)?;
+    if deps.provider.capabilities(&opts.model).is_none() {
+        return Err(AppError::UnknownModel(opts.model));
+    }
+    let model = ModelRef::new(deps.provider.provider().clone(), opts.model.clone())
+        .map_err(|e| AppError::InvalidArgument(e.to_string()))?;
+    let log = open_log(db).await?;
+    let agent = build_loop(deps, log, &workdir, cfg, hooks).await?;
+    let raw_id = opts.session.unwrap_or_else(new_session_id);
+    let session = SessionId::new(raw_id).map_err(|e| AppError::InvalidArgument(e.to_string()))?;
+    let spec = RunSpec {
+        session,
+        task: opts.task,
+        model,
+        effort: opts.effort,
+        workdir: workdir.to_string_lossy().into_owned(),
+        max_turns: opts.max_turns,
+        max_output_tokens: opts.max_output_tokens,
+    };
+    Ok((agent, spec))
+}
+
+pub(crate) struct ResumeCheck {
+    pub log: Arc<SqliteEventLog>,
+    pub session: SessionId,
+    pub state: SessionState,
+    pub workdir: PathBuf,
+}
+
+/// Charges the session's earlier spend to `deps.ledger`; `BudgetExhausted` when it alone passes the cap (test: tests/e2e.rs::e2e_resume_after_turn_limit).
+pub(crate) async fn resume_check(
+    session: &str,
+    deps: &Deps,
+    db: &Path,
+) -> Result<ResumeCheck, AppError> {
+    let session = SessionId::new(session).map_err(|e| AppError::InvalidArgument(e.to_string()))?;
+    let log = open_log(db).await?;
+    let events = log.read(&session, 0).await?;
+    if events.is_empty() {
+        return Err(aos_harness::Error::SessionNotFound(session).into());
+    }
+    let state = aos_harness::state::project(&events)?;
+    let workdir = canonical_workdir(Path::new(&state.config.workdir))?;
+    check_db_outside(db, &workdir)?;
+    let prior: MicroUsd = state.spend.cost;
+    match deps.ledger.reserve(prior) {
+        Ok(r) => r.settle(prior),
+        Err(SpendError::BudgetExceeded { .. }) => {
+            return Err(AppError::BudgetExhausted {
+                spent: format_usd(prior),
+                cap: format_usd(deps.ledger.limit().cap),
+            });
+        }
+        Err(e) => return Err(e.into()),
+    }
+    Ok(ResumeCheck {
+        log,
+        session,
+        state,
+        workdir,
+    })
 }
 
 /// Charges the session's earlier spend to the ledger before any model call (ADR-0015) (test: tests/e2e.rs::e2e_resume_after_turn_limit).
@@ -370,31 +445,19 @@ pub async fn resume_task_with(
     db: &Path,
     out: &mut (dyn Write + Send),
 ) -> Result<i32, AppError> {
-    let session = SessionId::new(session).map_err(|e| AppError::InvalidArgument(e.to_string()))?;
-    let log = open_log(db).await?;
-    let events = log.read(&session, 0).await?;
-    if events.is_empty() {
-        return Err(aos_harness::Error::SessionNotFound(session).into());
-    }
-    let state = aos_harness::state::project(&events)?;
-    let workdir = canonical_workdir(Path::new(&state.config.workdir))?;
-    check_db_outside(db, &workdir)?;
-    let prior: MicroUsd = state.spend.cost;
-    match deps.ledger.reserve(prior) {
-        Ok(r) => r.settle(prior),
-        Err(SpendError::BudgetExceeded { .. }) => {
-            say(
-                out,
-                &format!(
-                    "budget exhausted: session already spent {} of {}",
-                    format_usd(prior),
-                    format_usd(deps.ledger.limit().cap)
-                ),
-            )?;
+    let ResumeCheck {
+        log,
+        session,
+        state,
+        workdir,
+    } = match resume_check(session, &deps, db).await {
+        Ok(c) => c,
+        Err(e @ AppError::BudgetExhausted { .. }) => {
+            say(out, &e.to_string())?;
             return Ok(3);
         }
-        Err(e) => return Err(e.into()),
-    }
+        Err(e) => return Err(e),
+    };
     say(
         out,
         &format!(
@@ -404,7 +467,7 @@ pub async fn resume_task_with(
             db.display()
         ),
     )?;
-    let agent = build_loop(&deps, log, &workdir, cfg).await?;
+    let agent = build_loop(&deps, log, &workdir, cfg, RunHooks::default()).await?;
     let outcome = {
         let shared = Mutex::new(&mut *out);
         let ledger = deps.ledger.clone();
@@ -485,6 +548,7 @@ mod tests {
         assert_eq!(exit_code(RunEndReason::TurnLimit), 4);
         assert_eq!(exit_code(RunEndReason::RateLimited), 5);
         assert_eq!(exit_code(RunEndReason::ModelStopped), 6);
+        assert_eq!(exit_code(RunEndReason::Cancelled), 130);
         assert_eq!(exit_code(RunEndReason::Error), 1);
         assert_eq!(exit_code(RunEndReason::Unknown), 1);
     }

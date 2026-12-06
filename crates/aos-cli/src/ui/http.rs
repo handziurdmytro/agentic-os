@@ -1,0 +1,232 @@
+use std::future::Future;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::rejection::{PathRejection, QueryRejection};
+use axum::extract::{Path, Query, Request, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::json;
+use tokio::net::TcpListener;
+
+use super::{ResumeRequest, RollbackRequest, RunRequest, UiError, UiState};
+use crate::app::AppError;
+
+const PAGE: &str = include_str!("../../../../ui/viewer.html");
+const TOKEN_HEADER: &str = "x-aos-token";
+
+fn error(status: StatusCode, text: &str) -> Response {
+    (status, axum::Json(json!({ "error": text }))).into_response()
+}
+
+impl IntoResponse for UiError {
+    fn into_response(self) -> Response {
+        let status =
+            StatusCode::from_u16(self.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+        error(status, &self.to_string())
+    }
+}
+
+type ApiResult = Result<Response, UiError>;
+
+fn body<T: DeserializeOwned>(bytes: &Bytes) -> Result<T, UiError> {
+    serde_json::from_slice(bytes).map_err(|e| UiError::BadRequest(format!("bad json body: {e}")))
+}
+
+fn body_or_default<T: DeserializeOwned + Default>(bytes: &Bytes) -> Result<T, UiError> {
+    if bytes.iter().all(u8::is_ascii_whitespace) {
+        Ok(T::default())
+    } else {
+        body(bytes)
+    }
+}
+
+fn path<T>(p: Result<Path<T>, PathRejection>) -> Result<T, UiError> {
+    p.map(|Path(v)| v)
+        .map_err(|e| UiError::BadRequest(e.body_text()))
+}
+
+fn json_with(status: StatusCode, v: impl serde::Serialize) -> Response {
+    (status, axum::Json(v)).into_response()
+}
+
+fn same_bytes(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// Host must name 127.0.0.1 or localhost at our port, a present Origin must be that origin, and
+/// every /api/ path needs the token (test: tests/ui.rs::api_requires_token_and_local_host).
+async fn guard(State(st): State<Arc<UiState>>, req: Request, next: Next) -> Response {
+    let port = st.port();
+    let headers = req.headers();
+    let text = |h: &HeaderMap, name: header::HeaderName| {
+        h.get(name).and_then(|v| v.to_str().ok()).map(str::to_owned)
+    };
+    let hosts = [format!("127.0.0.1:{port}"), format!("localhost:{port}")];
+    if !text(headers, header::HOST).is_some_and(|h| hosts.contains(&h)) {
+        return error(StatusCode::FORBIDDEN, "forbidden host");
+    }
+    if let Some(origin) = headers.get(header::ORIGIN) {
+        let ok = origin
+            .to_str()
+            .is_ok_and(|o| hosts.iter().any(|h| o == format!("http://{h}")));
+        if !ok {
+            return error(StatusCode::FORBIDDEN, "forbidden origin");
+        }
+    }
+    let p = req.uri().path();
+    if p == "/api" || p.starts_with("/api/") {
+        let given = headers
+            .get(TOKEN_HEADER)
+            .map(|v| v.as_bytes())
+            .unwrap_or_default();
+        if !same_bytes(given, st.token().as_bytes()) {
+            return error(StatusCode::UNAUTHORIZED, "missing or wrong token");
+        }
+    }
+    next.run(req).await
+}
+
+async fn index() -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        PAGE,
+    )
+        .into_response()
+}
+
+async fn config(State(st): State<Arc<UiState>>) -> Response {
+    json_with(StatusCode::OK, st.config())
+}
+
+async fn sessions(State(st): State<Arc<UiState>>) -> ApiResult {
+    Ok(json_with(StatusCode::OK, st.sessions().await?))
+}
+
+#[derive(Deserialize)]
+struct From {
+    #[serde(default)]
+    from: u64,
+}
+
+async fn events(
+    State(st): State<Arc<UiState>>,
+    id: Result<Path<String>, PathRejection>,
+    q: Result<Query<From>, QueryRejection>,
+) -> ApiResult {
+    let id = path(id)?;
+    let Query(q) = q.map_err(|e| UiError::BadRequest(e.body_text()))?;
+    Ok(json_with(StatusCode::OK, st.events(&id, q.from).await?))
+}
+
+async fn start_run(State(st): State<Arc<UiState>>, bytes: Bytes) -> ApiResult {
+    let req: RunRequest = body(&bytes)?;
+    let session = st.start_run(req).await?;
+    Ok(json_with(
+        StatusCode::CREATED,
+        json!({ "session": session }),
+    ))
+}
+
+async fn stop(
+    State(st): State<Arc<UiState>>,
+    id: Result<Path<String>, PathRejection>,
+) -> ApiResult {
+    st.stop(&path(id)?)?;
+    Ok(json_with(StatusCode::ACCEPTED, json!({})))
+}
+
+async fn resume(
+    State(st): State<Arc<UiState>>,
+    id: Result<Path<String>, PathRejection>,
+    bytes: Bytes,
+) -> ApiResult {
+    let id = path(id)?;
+    let req: ResumeRequest = body_or_default(&bytes)?;
+    st.resume(&id, req).await?;
+    Ok(json_with(StatusCode::ACCEPTED, json!({ "session": id })))
+}
+
+async fn approvals(State(st): State<Arc<UiState>>) -> Response {
+    json_with(StatusCode::OK, st.approvals())
+}
+
+#[derive(Deserialize)]
+struct Decision {
+    approved: bool,
+}
+
+async fn decide(
+    State(st): State<Arc<UiState>>,
+    ids: Result<Path<(String, String)>, PathRejection>,
+    bytes: Bytes,
+) -> ApiResult {
+    let (session, call_id) = path(ids)?;
+    let d: Decision = body(&bytes)?;
+    st.decide(&session, &call_id, d.approved)?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+async fn rollback(
+    State(st): State<Arc<UiState>>,
+    id: Result<Path<String>, PathRejection>,
+    bytes: Bytes,
+) -> ApiResult {
+    let id = path(id)?;
+    let req: RollbackRequest = body(&bytes)?;
+    let out = st.rollback(&id, req.at_seq).await?;
+    Ok(json_with(StatusCode::CREATED, out))
+}
+
+async fn not_found() -> Response {
+    error(StatusCode::NOT_FOUND, "not found")
+}
+
+pub fn router(state: Arc<UiState>) -> Router {
+    Router::new()
+        .route("/", get(index))
+        .route("/api/config", get(config))
+        .route("/api/sessions", get(sessions))
+        .route("/api/sessions/{id}/events", get(events))
+        .route("/api/sessions/{id}/stop", post(stop))
+        .route("/api/sessions/{id}/resume", post(resume))
+        .route("/api/sessions/{id}/rollback", post(rollback))
+        .route("/api/runs", post(start_run))
+        .route("/api/approvals", get(approvals))
+        .route("/api/approvals/{session}/{call_id}", post(decide))
+        .fallback(not_found)
+        .method_not_allowed_fallback(not_found)
+        .layer(middleware::from_fn_with_state(state.clone(), guard))
+        .with_state(state)
+}
+
+/// When `shutdown` resolves: cancels live runs, waits up to 5 s for them, then stops serving (unchecked).
+pub async fn serve(
+    listener: TcpListener,
+    state: Arc<UiState>,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> Result<(), AppError> {
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    let app = router(state.clone());
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app)
+            .with_graceful_shutdown(async {
+                let _ = rx.await;
+            })
+            .await
+    });
+    shutdown.await;
+    state.shutdown(Duration::from_secs(5)).await;
+    let _ = tx.send(());
+    let _ = tokio::time::timeout(Duration::from_secs(2), server).await;
+    Ok(())
+}

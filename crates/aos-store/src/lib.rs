@@ -7,6 +7,15 @@ pub use memory::MemoryEventLog;
 pub use sqlite::SqliteEventLog;
 
 use aos_core::{BoxFuture, Event, EventKind, SessionId};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionInfo {
+    pub session: SessionId,
+    pub last_seq: u64,
+    /// `at_unix_ms` of seq 0; 0 when seq 0 is missing.
+    pub started_at_unix_ms: i64,
+}
 
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
