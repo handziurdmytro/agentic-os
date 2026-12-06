@@ -1,7 +1,7 @@
 {
   "id": "T-0068",
   "title": "Run cancellation, checkpoint hook and new event kinds (core + harness)",
-  "status": "todo",
+  "status": "done",
   "milestone": "M2",
   "kind": "harness",
   "goal": "(1) crates/aos-core/src/event.rs: add `RunEndReason::Cancelled` (before `Unknown`); add `EventKind::Checkpoint { after_seq: u64, commit: String }` (a workdir snapshot taken right after the event with seq `after_seq`; `commit` is a hex git object id) and `EventKind::Forked { parent: SessionId, at_seq: u64, #[serde(default)] checkpoint: Option<String>, #[serde(default)] undo: Option<String> }` (appended after a fork's copied prefix; written by T-0070). Existing variants and fields stay unchanged. Extend `m2_kinds` and the tag test with `checkpoint` and `forked`; add `event::tests::cancelled_reason_round_trips` and `event::tests::forked_without_optional_fields_deserializes`. (2) New crates/aos-harness/src/cancel.rs: `#[derive(Clone, Debug, Default)] pub struct CancelToken` over `tokio::sync::watch` (add the `sync` feature to the harness tokio dependency): `cancel(&self)` (idempotent), `is_cancelled(&self) -> bool`, `async fn cancelled(&self)` that returns at once when already cancelled (no lost wake-up). (3) New crates/aos-harness/src/checkpoint.rs: `pub trait Checkpointer: Send + Sync { fn snapshot(&self) -> BoxFuture<'_, Result<String>>; }` (crate Result) and a new `Error::Checkpoint(String)` variant. lib.rs: `pub mod cancel; pub mod checkpoint;`, re-export `CancelToken` and `Checkpointer`. (4) agent.rs: builder methods `AgentLoop::with_cancel(self, CancelToken) -> Self` and `AgentLoop::with_checkpointer(self, Arc<dyn Checkpointer>) -> Self`; the signatures of `new`, `start` and `resume` do not change. Cancel is checked before every model call (also after a rate-limit wait) and before every tool dispatch (in `run_loop` and in the pending loop of `resume`). When it is set, append `RunEnded { reason: Cancelled, detail: None }` and return `Ok(RunOutcome)`. `provider.send` and the rate-limit sleep race the token in `tokio::select!`. If cancel wins, the future is dropped and no `ModelResponded` is logged. `tool.execute` is never raced: it finishes and its `ToolFinished` is logged, then the next check ends the run. An approval wait races the token. On cancel, log `ToolApproval { approved: false }` and `ToolFinished { is_error: true, content: \"cancelled by the user before approval\" }` without running the tool, then end Cancelled. Unstarted calls of the group stay unstarted, so `resume` dispatches them (existing behaviour). With a checkpointer: after each `RunStarted` (start and resume), and after each `ToolFinished` of a tool whose risk is not ReadOnly and that really ran (not unknown, denied, cancelled or interrupted), call `snapshot()` and append `Checkpoint { after_seq: <seq of that event>, commit }`. A snapshot error appends `RunEnded { reason: Error, detail: Some(\"checkpoint failed: ...\") }` and returns `Err(Error::Checkpoint)`. Without a checkpointer, no Checkpoint events are written and every existing test passes unchanged. (5) aos-cli: in app.rs `exit_code(Cancelled) = 130`, and extend `app::tests::exit_codes_map_reasons`. In render.rs, `reason_name` gives \"cancelled\". Add the row to the exit-code table in crates/aos-cli/README.md. (6) New test files with local fakes and a file-level clippy allow. crates/aos-harness/tests/cancel.rs: `cancel_before_start_makes_no_model_call`; `cancel_aborts_inflight_model_call` (a local provider whose send never resolves, cancelled from a spawned task, the run ends inside a 5 s tokio timeout); `cancel_between_tool_calls_leaves_rest_unstarted` (a local tool cancels the token inside execute and still finishes; the second call has no ToolStarted); `cancelled_session_resumes` (resume with a fresh token runs the unstarted call and completes); `cancel_during_approval_denies_without_running` (an approver that never answers; the tool runs 0 times). crates/aos-harness/tests/checkpoints.rs, with a recording fake Checkpointer: `checkpoint_after_run_started_and_mutating_tools`, `no_checkpoint_after_read_only_or_denied_tool`, `checkpoint_failure_ends_run_with_error`.",
@@ -71,5 +71,26 @@
     "cargo clippy -p aos-core -p aos-harness -p aos-cli --all-targets -- -D warnings",
     "scripts/check.sh"
   ],
-  "attempts": []
+  "attempts": [
+    {
+      "n": 1,
+      "tier": "opus",
+      "effort": "medium",
+      "advisor": false,
+      "result": "fail",
+      "reason": "cancelled() doc cites a test that never awaits an already-set token",
+      "date": "2026-12-06",
+      "report": "tasks/reports/T-0068.md"
+    },
+    {
+      "n": 2,
+      "tier": "opus",
+      "effort": "medium",
+      "advisor": false,
+      "result": "pass",
+      "reason": "cancel and checkpoint hooks; citations fixed, cancel beats turn limit",
+      "date": "2026-12-06",
+      "report": "tasks/reports/T-0068.md"
+    }
+  ]
 }

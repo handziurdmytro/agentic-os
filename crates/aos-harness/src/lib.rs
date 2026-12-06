@@ -31,13 +31,19 @@ pub enum Error {
     /// An event or message could not be encoded as JSON.
     #[error("cannot encode {0}")]
     Encode(&'static str),
+    #[error("checkpoint failed: {0}")]
+    Checkpoint(String),
 }
 
 pub mod agent;
 pub mod approval;
+pub mod cancel;
+pub mod checkpoint;
 pub mod state;
 
 pub use agent::{AgentLoop, RunOutcome, RunSpec};
+pub use cancel::CancelToken;
+pub use checkpoint::Checkpointer;
 
 /// Result alias for aos-harness.
 pub type Result<T> = std::result::Result<T, Error>;

@@ -80,3 +80,5 @@
 {"id":"T-0064","kind":"doc-comments","complexity":2,"tier":"opus","effort":"low","advisor":false,"result":"pass","attempts":2,"cost_usd":null,"date":"2026-12-03"}
 {"id":"T-0066","kind":"test","complexity":2,"tier":"sonnet","effort":"low","advisor":false,"result":"pass","attempts":1,"cost_usd":null,"date":"2026-12-03"}
 {"id":"T-0065","kind":"gate","complexity":2,"tier":"haiku","effort":"high","advisor":false,"result":"pass","attempts":1,"cost_usd":null,"date":"2026-12-03"}
+{"id":"T-0068","kind":"harness","complexity":4,"tier":"opus","effort":"medium","advisor":false,"result":"fail","attempts":1,"cost_usd":null,"date":"2026-12-06"}
+{"id":"T-0068","kind":"harness","complexity":4,"tier":"opus","effort":"medium","advisor":false,"result":"pass","attempts":2,"cost_usd":null,"date":"2026-12-06"}

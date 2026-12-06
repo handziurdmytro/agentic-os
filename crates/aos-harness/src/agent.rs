@@ -11,6 +11,8 @@ use aos_tools::{Risk, ToolContext, ToolSet};
 use serde::{Deserialize, Serialize};
 
 use crate::approval::{ApprovalRequest, Approver};
+use crate::cancel::CancelToken;
+use crate::checkpoint::Checkpointer;
 use crate::state::{SessionConfig, tool_results_message, user_task_message};
 use crate::{Error, Result};
 
@@ -28,6 +30,8 @@ const MAX_RATE_WAIT_MS: u64 = 60_000;
 const INTERRUPTED: &str = "interrupted before completion; it may or may not have taken effect. Check the state before retrying.";
 
 const DENIED: &str = "denied: irreversible tool calls need the user's approval";
+
+const CANCELLED_BEFORE_APPROVAL: &str = "cancelled by the user before approval";
 
 /// Parameters of a new session. Invariant: `max_turns` and `max_output_tokens` are > 0 (checked
 /// by `start`); `workdir` is the absolute path the tools operate in (unchecked).
@@ -63,6 +67,8 @@ pub struct AgentLoop {
     pub(crate) tools: ToolSet,
     pub(crate) approver: Arc<dyn Approver>,
     pub(crate) ctx: ToolContext,
+    pub(crate) cancel: CancelToken,
+    pub(crate) checkpointer: Option<Arc<dyn Checkpointer>>,
 }
 
 /// Appends events one at a time with a locally tracked seq. Invariant: `seq` is the seq of the
@@ -89,7 +95,9 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    pub(crate) async fn emit(&mut self, kind: EventKind) -> Result<()> {
+    /// Returns the seq of the appended event, not the next one
+    /// (test: crates/aos-harness/tests/checkpoints.rs::checkpoint_after_run_started_and_mutating_tools).
+    pub(crate) async fn emit(&mut self, kind: EventKind) -> Result<u64> {
         let at_unix_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .ok()
@@ -105,7 +113,7 @@ impl<'a> Emitter<'a> {
         self.log.append(vec![event.clone()]).await?;
         self.seq += 1;
         (self.observer)(&event);
-        Ok(())
+        Ok(event.seq)
     }
 }
 
@@ -215,6 +223,48 @@ impl AgentLoop {
             tools,
             approver,
             ctx,
+            cancel: CancelToken::default(),
+            checkpointer: None,
+        }
+    }
+
+    /// Checked before every model call and tool dispatch; an in-flight model call or approval wait
+    /// is dropped, a running tool is never interrupted; a cancelled run ends `Cancelled`, never
+    /// `TurnLimit`
+    /// (test: crates/aos-harness/tests/cancel.rs::cancel_aborts_inflight_model_call, crates/aos-harness/tests/cancel.rs::cancel_during_approval_denies_without_running, crates/aos-harness/tests/cancel.rs::cancel_between_tool_calls_leaves_rest_unstarted, crates/aos-harness/tests/cancel.rs::cancel_after_last_turn_ends_cancelled_not_turn_limit).
+    pub fn with_cancel(mut self, cancel: CancelToken) -> Self {
+        self.cancel = cancel;
+        self
+    }
+
+    /// Snapshots after each `RunStarted` and after each `ToolFinished` of a non-read-only tool
+    /// that ran (test: crates/aos-harness/tests/checkpoints.rs::checkpoint_after_run_started_and_mutating_tools, crates/aos-harness/tests/checkpoints.rs::no_checkpoint_after_read_only_or_denied_tool).
+    pub fn with_checkpointer(mut self, checkpointer: Arc<dyn Checkpointer>) -> Self {
+        self.checkpointer = Some(checkpointer);
+        self
+    }
+
+    async fn checkpoint(&self, em: &mut Emitter<'_>, after_seq: u64) -> Result<()> {
+        let Some(checkpointer) = &self.checkpointer else {
+            return Ok(());
+        };
+        match checkpointer.snapshot().await {
+            Ok(commit) => {
+                em.emit(EventKind::Checkpoint { after_seq, commit }).await?;
+                Ok(())
+            }
+            Err(e) => {
+                let reason = match e {
+                    Error::Checkpoint(reason) => reason,
+                    other => other.to_string(),
+                };
+                em.emit(EventKind::RunEnded {
+                    reason: RunEndReason::Error,
+                    detail: Some(format!("checkpoint failed: {reason}")),
+                })
+                .await?;
+                Err(Error::Checkpoint(reason))
+            }
         }
     }
 
@@ -252,11 +302,13 @@ impl AgentLoop {
             max_output_tokens: spec.max_output_tokens,
         })
         .await?;
-        em.emit(EventKind::RunStarted {
-            max_turns: spec.max_turns,
-            resumed: false,
-        })
-        .await?;
+        let run_started = em
+            .emit(EventKind::RunStarted {
+                max_turns: spec.max_turns,
+                resumed: false,
+            })
+            .await?;
+        self.checkpoint(&mut em, run_started).await?;
         let progress = Progress {
             messages: vec![user_task_message(&spec.task, &spec.workdir)],
             turns: 0,
@@ -311,12 +363,18 @@ impl AgentLoop {
             }
         }
         let mut em = Emitter::new(self.log.as_ref(), session.clone(), state.next_seq, observer);
-        em.emit(EventKind::RunStarted {
-            max_turns,
-            resumed: true,
-        })
-        .await?;
-        let mut messages = state.messages;
+        let run_started = em
+            .emit(EventKind::RunStarted {
+                max_turns,
+                resumed: true,
+            })
+            .await?;
+        self.checkpoint(&mut em, run_started).await?;
+        let mut progress = Progress {
+            messages: state.messages,
+            turns: state.turns,
+            spend: state.spend,
+        };
         if !state.pending.is_empty() {
             let mut results = Vec::with_capacity(state.pending.len());
             for call in state.pending {
@@ -332,18 +390,16 @@ impl AgentLoop {
                     .await?;
                     (content, true)
                 } else {
+                    if self.cancel.is_cancelled() {
+                        return end(&mut em, &progress, RunEndReason::Cancelled, None, None).await;
+                    }
                     self.dispatch(&mut em, &call.call_id, &call.name, call.input)
                         .await?
                 };
                 results.push((call.call_id, content, is_error));
             }
-            messages.push(tool_results_message(&results));
+            progress.messages.push(tool_results_message(&results));
         }
-        let progress = Progress {
-            messages,
-            turns: state.turns,
-            spend: state.spend,
-        };
         self.run_loop(&mut em, &state.config, progress, max_turns)
             .await
     }
@@ -359,13 +415,27 @@ impl AgentLoop {
     ) -> Result<RunOutcome> {
         let mut calls = 0u32;
         loop {
+            if self.cancel.is_cancelled() {
+                return end(em, &p, RunEndReason::Cancelled, None, None).await;
+            }
             if calls >= max_turns {
                 return end(em, &p, RunEndReason::TurnLimit, None, None).await;
             }
             let request = build_request(config, &p.messages, &self.tools);
             let mut rate_retried = false;
             let resp = loop {
-                match self.provider.send(request.clone()).await {
+                if self.cancel.is_cancelled() {
+                    return end(em, &p, RunEndReason::Cancelled, None, None).await;
+                }
+                let sent = tokio::select! {
+                    biased;
+                    () = self.cancel.cancelled() => None,
+                    r = self.provider.send(request.clone()) => Some(r),
+                };
+                let Some(sent) = sent else {
+                    return end(em, &p, RunEndReason::Cancelled, None, None).await;
+                };
+                match sent {
                     Ok(r) => break r,
                     Err(aos_model::Error::Spend(e @ SpendError::BudgetExceeded { .. })) => {
                         return end(
@@ -385,10 +455,14 @@ impl AgentLoop {
                             return end(em, &p, RunEndReason::RateLimited, None, None).await;
                         }
                         rate_retried = true;
-                        tokio::time::sleep(Duration::from_millis(
-                            retry_after_ms.min(MAX_RATE_WAIT_MS),
-                        ))
-                        .await;
+                        let wait = Duration::from_millis(retry_after_ms.min(MAX_RATE_WAIT_MS));
+                        tokio::select! {
+                            biased;
+                            () = self.cancel.cancelled() => {
+                                return end(em, &p, RunEndReason::Cancelled, None, None).await;
+                            }
+                            () = tokio::time::sleep(wait) => {}
+                        }
                     }
                     Err(e) => {
                         end(em, &p, RunEndReason::Error, Some(e.to_string()), None).await?;
@@ -452,6 +526,9 @@ impl AgentLoop {
 
             let mut results = Vec::with_capacity(tool_calls.len());
             for (id, name, input) in tool_calls {
+                if self.cancel.is_cancelled() {
+                    return end(em, &p, RunEndReason::Cancelled, None, None).await;
+                }
                 let (content, is_error) = self.dispatch(em, &id, &name, input).await?;
                 results.push((id, content, is_error));
             }
@@ -486,43 +563,55 @@ impl AgentLoop {
         name: &str,
         input: serde_json::Value,
     ) -> Result<(String, bool)> {
+        let mut mutated = false;
         let (content, is_error) = match self.tools.get(name) {
             None => (format!("unknown tool: {name}"), true),
             Some(tool) => {
                 let risk = tool.spec().risk;
-                let approved = if risk == Risk::Irreversible {
+                let decision = if risk == Risk::Irreversible {
                     let req = ApprovalRequest {
                         call_id: id.to_owned(),
                         tool: name.to_owned(),
                         input: input.clone(),
                         risk,
                     };
-                    let ok = self.approver.approve(&req).await;
+                    let decision = tokio::select! {
+                        biased;
+                        () = self.cancel.cancelled() => None,
+                        ok = self.approver.approve(&req) => Some(ok),
+                    };
                     em.emit(EventKind::ToolApproval {
                         call_id: id.to_owned(),
-                        approved: ok,
+                        approved: decision == Some(true),
                     })
                     .await?;
-                    ok
+                    decision
                 } else {
-                    true
+                    Some(true)
                 };
-                if approved {
-                    match tool.execute(&self.ctx, input).await {
-                        Ok(out) => (out.content, out.is_error),
-                        Err(e) => (e.to_string(), true),
+                match decision {
+                    Some(true) => {
+                        mutated = risk != Risk::ReadOnly;
+                        match tool.execute(&self.ctx, input).await {
+                            Ok(out) => (out.content, out.is_error),
+                            Err(e) => (e.to_string(), true),
+                        }
                     }
-                } else {
-                    (DENIED.to_owned(), true)
+                    Some(false) => (DENIED.to_owned(), true),
+                    None => (CANCELLED_BEFORE_APPROVAL.to_owned(), true),
                 }
             }
         };
-        em.emit(EventKind::ToolFinished {
-            call_id: id.to_owned(),
-            content: content.clone(),
-            is_error,
-        })
-        .await?;
+        let finished = em
+            .emit(EventKind::ToolFinished {
+                call_id: id.to_owned(),
+                content: content.clone(),
+                is_error,
+            })
+            .await?;
+        if mutated {
+            self.checkpoint(em, finished).await?;
+        }
         Ok((content, is_error))
     }
 }

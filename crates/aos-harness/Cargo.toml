@@ -16,7 +16,7 @@ aos-context = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true, features = ["time"] }
+tokio = { workspace = true, features = ["time", "sync", "macros"] }
 
 [dev-dependencies]
 aos-model = { workspace = true, features = ["fake"] }

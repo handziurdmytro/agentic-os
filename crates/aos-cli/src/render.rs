@@ -86,6 +86,7 @@ fn reason_name(reason: RunEndReason) -> &'static str {
         RunEndReason::RateLimited => "rate_limited",
         RunEndReason::ModelStopped => "model_stopped",
         RunEndReason::Error => "error",
+        RunEndReason::Cancelled => "cancelled",
         RunEndReason::Unknown => "unknown",
     }
 }

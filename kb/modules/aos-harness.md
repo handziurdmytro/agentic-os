@@ -3,12 +3,12 @@ id: aos-harness
 type: module
 title: aos-harness
 summary: Stateless agent loop for one attempt: model call → tool dispatch → events, resumable from the log. start (T-0046) runs fresh sessions; resume (T-0048) continues them and never re-runs started tools.
-tags: [module, harness, resume, projection, approval]
-related: [adr-0002-event-log-source-of-truth, adr-0009-provider-neutral-model-seam, adr-0011-per-run-spend-ledger, adr-0013-event-vocabulary-tool-call-protocol, adr-0014-irreversible-tool-approval-and-sandbox-policy, aos-model, aos-tools, aos-store, api-cache-invalidators, api-thinking-blocks-model-bound, trait-seam]
-sources: [crates/aos-harness/src/lib.rs, crates/aos-harness/src/state.rs, crates/aos-harness/src/agent.rs, crates/aos-harness/src/approval.rs, crates/aos-harness/tests/agent.rs, crates/aos-harness/tests/resume.rs, crates/aos-harness/Cargo.toml, tasks/T-0042.json, tasks/T-0046.json, tasks/T-0048.json]
+tags: [module, harness, resume, projection, approval, cancel, checkpoint]
+related: [adr-0002-event-log-source-of-truth, adr-0009-provider-neutral-model-seam, adr-0011-per-run-spend-ledger, adr-0013-event-vocabulary-tool-call-protocol, adr-0014-irreversible-tool-approval-and-sandbox-policy, aos-model, aos-tools, aos-store, api-cache-invalidators, api-thinking-blocks-model-bound, trait-seam, aos-core, cancel-at-boundaries, tokio-select-macros-feature]
+sources: [crates/aos-harness/src/lib.rs, crates/aos-harness/src/state.rs, crates/aos-harness/src/agent.rs, crates/aos-harness/src/approval.rs, crates/aos-harness/src/cancel.rs, crates/aos-harness/src/checkpoint.rs, crates/aos-harness/tests/agent.rs, crates/aos-harness/tests/resume.rs, crates/aos-harness/tests/cancel.rs, crates/aos-harness/tests/checkpoints.rs, crates/aos-harness/Cargo.toml, tasks/T-0042.json, tasks/T-0046.json, tasks/T-0048.json, tasks/T-0068.json]
 status: active
 confidence: verified
-last_verified: 2026-12-04@4ab355f
+last_verified: 2026-12-06@721bf18
 ---
 # aos-harness
 
@@ -34,6 +34,12 @@ the shared `run_loop`. Projection: `state::project` — `src/state.rs`.
 - Turn limit is checked before each model call: once this invocation has made `max_turns` calls it appends `RunEnded{TurnLimit}`. A rate-limited attempt makes no call and does not count (read: agent.rs::run_loop; untested). Test: tests/agent.rs::turn_limit_stops_run
 - `BudgetExceeded` and a second consecutive `RateLimited` end as `Ok(RunOutcome)` with `RunEnded` (`BudgetExceeded`, or `RateLimited`). Any other model error appends `RunEnded{Error}` and returns `Err(Error::Model)` (test: tests/agent.rs::budget_exceeded_ends_cleanly; RateLimited branch untested)
 - `RunOutcome.turns` and `RunOutcome.spend` are session totals, seeded from the projection (`Progress`), so a resumed run keeps counting from the log. Test: tests/resume.rs::resume_after_turn_limit_completes (turns across invocations; spend total not asserted)
+- Cancel (T-0068; `AgentLoop::with_cancel(CancelToken)`, default: never set). Checked before each model call (also after a rate-limit wait), before each tool dispatch, and at the top of `run_loop` before the turn-limit check, so a cancelled run ends `Cancelled`, not `TurnLimit` (test: tests/cancel.rs::cancel_after_last_turn_ends_cancelled_not_turn_limit)
+- Cancel races `provider.send`, the rate-limit sleep and the approval wait; a `tool.execute` is never raced (it finishes, its `ToolFinished` is logged, the next check ends the run). A dropped send logs no `ModelResponded` (test: tests/cancel.rs::cancel_aborts_inflight_model_call). Cancel before start makes no model call (test: tests/cancel.rs::cancel_before_start_makes_no_model_call)
+- A cancel during an approval wait logs `ToolApproval{approved: false}` and `ToolFinished{is_error: true, "cancelled by the user before approval"}` and never runs the tool (test: tests/cancel.rs::cancel_during_approval_denies_without_running). Unstarted calls of the group stay unstarted, so resume dispatches them (test: tests/cancel.rs::cancelled_session_resumes)
+- Checkpoint (T-0068; `with_checkpointer(Arc<dyn Checkpointer>)`, default: none, so no Checkpoint events). Taken after each `RunStarted` and after each `ToolFinished` of a non-ReadOnly tool whose `execute` was called, Ok or Err. Not taken for read-only, unknown, denied, cancelled or interrupted calls (tests: tests/checkpoints.rs::checkpoint_after_run_started_and_mutating_tools, tests/checkpoints.rs::no_checkpoint_after_read_only_or_denied_tool)
+- A snapshot error appends `RunEnded{Error, "checkpoint failed: ..."}` and returns `Err(Error::Checkpoint)`: fail closed, because a silent gap would make a later rollback restore an older state (test: tests/checkpoints.rs::checkpoint_failure_ends_run_with_error)
+- `Emitter::emit` returns the seq it appended; `Checkpoint.after_seq` is that seq (test: tests/checkpoints.rs::assert_checkpoints_follow_their_event)
 - `final_text` is the Text parts of the final assistant message joined with "\n" (read: agent.rs; untested)
 - No state outside the event log (ADR-0002). `state::project` is pure, no I/O, and is the only place a conversation is rebuilt. `start` keeps messages locally and does not call it; `resume` does call it (read: agent.rs::resume)
 - Resume refuses, in this order (read: agent.rs::resume): `max_turns == 0` → `InvalidSpec`; empty log → `SessionNotFound` with the real session id; last run end `Completed` → `AlreadyCompleted`; `ToolSet::names()` differs from `config.tools` (ordered Vec compare) → `ConfigMismatch("tool set")`. Tests: tests/resume.rs::resume_refuses_completed_session, resume_refuses_changed_tool_set. The InvalidSpec and empty-log branches are untested
@@ -64,6 +70,8 @@ the shared `run_loop`. Projection: `state::project` — `src/state.rs`.
 - 2026-11-30 (T-0048): `max_turns == 0` on resume is `InvalidSpec`, same as `start`.
 
 ## Open
+- A model call aborted by cancel is not in the log, so the ADR-0015 resume preload cannot charge its reservation. The SpendLedger keeps the full reservation on drop (I10), so the in-process ledger is safe; the cross-resume gap is unfixed (T-0068 report, owner informed).
+- No CLI caller sets a `CancelToken` yet; exit 130 is reachable only from tests (T-0068 follow-up).
 - Event order conflict: resolved 2026-12-01 (T-0055, ADR-0013 option (a)). The harness appends ToolStarted, then ToolApproval, then ToolFinished; the aos-core `ToolApproval` doc was fixed to match. No code changed.
 - Ordering and replay facts, each with its test (verified): `Event.seq` starts at 0 and continues across invocations (tests/resume.rs::resume_after_turn_limit_completes); `ModelResponded` is logged before its tool calls (tests/agent.rs::runs_tool_then_completes); a failed tool sets `ToolFinished.is_error` and never ends the run (tests/agent.rs::tool_error_becomes_error_result); `RunEnded` is the last event of its invocation (tests/agent.rs::turn_limit_stops_run). `RunStarted.max_turns` as a per-invocation ceiling is unchecked.
 - Denied or unapproved irreversible calls are logged as started, so resume sees them as interrupted and never re-runs them. This follows from the current order and is safe, but the log is noisier than necessary.

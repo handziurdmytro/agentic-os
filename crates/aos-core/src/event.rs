@@ -111,6 +111,22 @@ pub enum EventKind {
         /// Never contains secrets.
         detail: Option<String>,
     },
+    /// A workdir snapshot taken right after the event with seq `after_seq`
+    /// (test: crates/aos-harness/tests/checkpoints.rs::checkpoint_after_run_started_and_mutating_tools).
+    Checkpoint {
+        after_seq: u64,
+        /// Hex git object id.
+        commit: String,
+    },
+    /// Appended after the prefix copied from `parent` up to `at_seq`. (unchecked)
+    Forked {
+        parent: SessionId,
+        at_seq: u64,
+        #[serde(default)]
+        checkpoint: Option<String>,
+        #[serde(default)]
+        undo: Option<String>,
+    },
     #[serde(other)]
     Unknown,
 }
@@ -132,6 +148,9 @@ pub enum RunEndReason {
     ModelStopped,
     /// `detail` describes the failure.
     Error,
+    /// The user cancelled; the session can be resumed
+    /// (test: crates/aos-harness/tests/cancel.rs::cancelled_session_resumes).
+    Cancelled,
     #[serde(other)]
     Unknown,
 }
@@ -201,6 +220,16 @@ mod tests {
                 reason: RunEndReason::BudgetExceeded,
                 detail: Some("cap reached".into()),
             },
+            EventKind::Checkpoint {
+                after_seq: 5,
+                commit: "0123abcd".into(),
+            },
+            EventKind::Forked {
+                parent: SessionId::new("parent").unwrap(),
+                at_seq: 4,
+                checkpoint: Some("0123abcd".into()),
+                undo: Some("4567ef01".into()),
+            },
         ]
     }
 
@@ -232,7 +261,32 @@ mod tests {
                 "tool_approval",
                 "tool_finished",
                 "run_ended",
+                "checkpoint",
+                "forked",
             ]
+        );
+    }
+
+    #[test]
+    fn cancelled_reason_round_trips() {
+        let value = serde_json::to_value(RunEndReason::Cancelled).unwrap();
+        assert_eq!(value, serde_json::json!("cancelled"));
+        let back: RunEndReason = serde_json::from_value(value).unwrap();
+        assert_eq!(back, RunEndReason::Cancelled);
+    }
+
+    #[test]
+    fn forked_without_optional_fields_deserializes() {
+        let raw = r#"{"type":"forked","parent":"p","at_seq":7}"#;
+        let kind: EventKind = serde_json::from_str(raw).unwrap();
+        assert_eq!(
+            kind,
+            EventKind::Forked {
+                parent: SessionId::new("p").unwrap(),
+                at_seq: 7,
+                checkpoint: None,
+                undo: None,
+            }
         );
     }
 
