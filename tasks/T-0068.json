@@ -1,0 +1,75 @@
+{
+  "id": "T-0068",
+  "title": "Run cancellation, checkpoint hook and new event kinds (core + harness)",
+  "status": "todo",
+  "milestone": "M2",
+  "kind": "harness",
+  "goal": "(1) crates/aos-core/src/event.rs: add `RunEndReason::Cancelled` (before `Unknown`); add `EventKind::Checkpoint { after_seq: u64, commit: String }` (a workdir snapshot taken right after the event with seq `after_seq`; `commit` is a hex git object id) and `EventKind::Forked { parent: SessionId, at_seq: u64, #[serde(default)] checkpoint: Option<String>, #[serde(default)] undo: Option<String> }` (appended after a fork's copied prefix; written by T-0070). Existing variants and fields stay unchanged. Extend `m2_kinds` and the tag test with `checkpoint` and `forked`; add `event::tests::cancelled_reason_round_trips` and `event::tests::forked_without_optional_fields_deserializes`. (2) New crates/aos-harness/src/cancel.rs: `#[derive(Clone, Debug, Default)] pub struct CancelToken` over `tokio::sync::watch` (add the `sync` feature to the harness tokio dependency): `cancel(&self)` (idempotent), `is_cancelled(&self) -> bool`, `async fn cancelled(&self)` that returns at once when already cancelled (no lost wake-up). (3) New crates/aos-harness/src/checkpoint.rs: `pub trait Checkpointer: Send + Sync { fn snapshot(&self) -> BoxFuture<'_, Result<String>>; }` (crate Result) and a new `Error::Checkpoint(String)` variant. lib.rs: `pub mod cancel; pub mod checkpoint;`, re-export `CancelToken` and `Checkpointer`. (4) agent.rs: builder methods `AgentLoop::with_cancel(self, CancelToken) -> Self` and `AgentLoop::with_checkpointer(self, Arc<dyn Checkpointer>) -> Self`; the signatures of `new`, `start` and `resume` do not change. Cancel is checked before every model call (also after a rate-limit wait) and before every tool dispatch (in `run_loop` and in the pending loop of `resume`). When it is set, append `RunEnded { reason: Cancelled, detail: None }` and return `Ok(RunOutcome)`. `provider.send` and the rate-limit sleep race the token in `tokio::select!`. If cancel wins, the future is dropped and no `ModelResponded` is logged. `tool.execute` is never raced: it finishes and its `ToolFinished` is logged, then the next check ends the run. An approval wait races the token. On cancel, log `ToolApproval { approved: false }` and `ToolFinished { is_error: true, content: \"cancelled by the user before approval\" }` without running the tool, then end Cancelled. Unstarted calls of the group stay unstarted, so `resume` dispatches them (existing behaviour). With a checkpointer: after each `RunStarted` (start and resume), and after each `ToolFinished` of a tool whose risk is not ReadOnly and that really ran (not unknown, denied, cancelled or interrupted), call `snapshot()` and append `Checkpoint { after_seq: <seq of that event>, commit }`. A snapshot error appends `RunEnded { reason: Error, detail: Some(\"checkpoint failed: ...\") }` and returns `Err(Error::Checkpoint)`. Without a checkpointer, no Checkpoint events are written and every existing test passes unchanged. (5) aos-cli: in app.rs `exit_code(Cancelled) = 130`, and extend `app::tests::exit_codes_map_reasons`. In render.rs, `reason_name` gives \"cancelled\". Add the row to the exit-code table in crates/aos-cli/README.md. (6) New test files with local fakes and a file-level clippy allow. crates/aos-harness/tests/cancel.rs: `cancel_before_start_makes_no_model_call`; `cancel_aborts_inflight_model_call` (a local provider whose send never resolves, cancelled from a spawned task, the run ends inside a 5 s tokio timeout); `cancel_between_tool_calls_leaves_rest_unstarted` (a local tool cancels the token inside execute and still finishes; the second call has no ToolStarted); `cancelled_session_resumes` (resume with a fresh token runs the unstarted call and completes); `cancel_during_approval_denies_without_running` (an approver that never answers; the tool runs 0 times). crates/aos-harness/tests/checkpoints.rs, with a recording fake Checkpointer: `checkpoint_after_run_started_and_mutating_tools`, `no_checkpoint_after_read_only_or_denied_tool`, `checkpoint_failure_ends_run_with_error`.",
+  "why": "Owner decision 2026-12-04: the local web UI starts runs and controls them, so a run must stop on request. Rollback needs a workdir snapshot at every point where a tool could have changed files. This card holds every aos-core event change of the milestone, so later cards never touch event.rs. Forward compatibility (I3): new kinds and the new reason are additive. Old binaries read them as Unknown, and the projection skips them. These kinds amend ADR-0013, which goes into ADR-0017 (proposed). Safety rules, all conservative: a running tool is never interrupted, because its side effect may be half-applied, and ADR-0013 already treats an interrupted call as never to be re-run. Cancelling an in-flight model call drops the future, and the SpendLedger keeps the full reservation on an early drop (I10, test stream_dropped_early_keeps_reservation), so no money is under-counted in the ledger. The aborted call is not in the log, so a later resume (ADR-0015 preload) cannot charge it. That gap is reported to the owner, not fixed here. A failed snapshot ends the run with Error (fail closed): a silent gap would make a later rollback restore an older state than the UI shows. Builder methods keep the existing callers (aos-cli, tests) unchanged. Exit 130 is the conventional interrupted code. Reviewer: yes (risky card per owner).",
+  "acceptance": [
+    "`cargo test -p aos-core --lib` passes and includes event::tests::{cancelled_reason_round_trips, forked_without_optional_fields_deserializes}; the tag test lists checkpoint and forked",
+    "`cargo test -p aos-harness --test cancel` passes with the 5 named tests; `cargo test -p aos-harness --test checkpoints` passes with the 3 named tests",
+    "`cargo test -p aos-harness` (existing agent and resume tests unchanged) and `cargo test -p aos-cli` pass; crates/aos-cli/src/app.rs maps Cancelled to 130",
+    "`cargo clippy -p aos-core -p aos-harness -p aos-cli --all-targets -- -D warnings` and `scripts/check.sh` pass"
+  ],
+  "scope": {
+    "read": [
+      ".claude/rules/rust.md",
+      "crates/aos-core/src/event.rs",
+      "crates/aos-harness/src/lib.rs",
+      "crates/aos-harness/src/agent.rs",
+      "crates/aos-harness/src/approval.rs",
+      "crates/aos-harness/src/state.rs",
+      "crates/aos-harness/Cargo.toml",
+      "crates/aos-harness/tests/agent.rs",
+      "crates/aos-harness/tests/resume.rs",
+      "crates/aos-model/src/fake.rs",
+      "crates/aos-model/src/provider.rs",
+      "crates/aos-cli/src/app.rs",
+      "crates/aos-cli/src/render.rs",
+      "crates/aos-cli/README.md"
+    ],
+    "write": [
+      "crates/aos-core/src/event.rs",
+      "crates/aos-harness/Cargo.toml",
+      "crates/aos-harness/src/lib.rs",
+      "crates/aos-harness/src/agent.rs",
+      "crates/aos-harness/src/cancel.rs",
+      "crates/aos-harness/src/checkpoint.rs",
+      "crates/aos-harness/tests/cancel.rs",
+      "crates/aos-harness/tests/checkpoints.rs",
+      "crates/aos-cli/src/app.rs",
+      "crates/aos-cli/src/render.rs",
+      "crates/aos-cli/README.md"
+    ]
+  },
+  "deps": [],
+  "complexity": 4,
+  "risk": "high",
+  "tier": "opus",
+  "effort": "medium",
+  "advisor": false,
+  "context_budget_tokens": 45000,
+  "kb_refs": [
+    "aos-harness",
+    "aos-core",
+    "adr-0013-event-vocabulary-tool-call-protocol",
+    "adr-0014-irreversible-tool-approval-and-sandbox-policy",
+    "forward-compatible-serde",
+    "invariants",
+    "clippy-unwrap-in-integration-tests"
+  ],
+  "verify": [
+    "cargo fmt --all --check",
+    "test \"$(cargo test -q -p aos-core --lib -- --list 2>/dev/null | grep -cE '^event::tests::(cancelled_reason_round_trips|forked_without_optional_fields_deserializes|m2_kinds_round_trip|m2_kind_tags_are_snake_case): test$')\" -eq 4",
+    "cargo test -p aos-core --lib",
+    "test \"$(cargo test -q -p aos-harness --test cancel -- --list 2>/dev/null | grep -cE '^(cancel_before_start_makes_no_model_call|cancel_aborts_inflight_model_call|cancel_between_tool_calls_leaves_rest_unstarted|cancelled_session_resumes|cancel_during_approval_denies_without_running): test$')\" -eq 5",
+    "test \"$(cargo test -q -p aos-harness --test checkpoints -- --list 2>/dev/null | grep -cE '^(checkpoint_after_run_started_and_mutating_tools|no_checkpoint_after_read_only_or_denied_tool|checkpoint_failure_ends_run_with_error): test$')\" -eq 3",
+    "cargo test -p aos-harness",
+    "rg -q 'Cancelled => 130' crates/aos-cli/src/app.rs",
+    "cargo test -p aos-cli",
+    "cargo clippy -p aos-core -p aos-harness -p aos-cli --all-targets -- -D warnings",
+    "scripts/check.sh"
+  ],
+  "attempts": []
+}

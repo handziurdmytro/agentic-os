@@ -1,0 +1,56 @@
+{
+  "id": "T-0069",
+  "title": "aos-sandbox: hidden git checkpoints of a workdir (snapshot, diff, restore)",
+  "status": "todo",
+  "milestone": "M2",
+  "kind": "checkpoint",
+  "goal": "New crates/aos-sandbox/src/checkpoint.rs. `pub struct GitCheckpoints`. `pub fn open(state_dir: &Path, work_tree: &Path) -> Result<Self>` canonicalizes both paths. It refuses with `InvalidRequest` a state_dir equal to or inside the work tree. The git dir is `<state_dir>/checkpoints/<first 16 hex of sha256(canonical work tree path)>.git`, a bare repo created if missing, plus an empty hooks dir `<git dir>/aos-empty-hooks/`. If git cannot be spawned, `open` returns `Unavailable`. There is one shadow repo per workdir, not per session, so forks of any session on that workdir share objects. Every git call is a `tokio::process::Command` with `env_clear()`, then only these variables: PATH (from the parent), GIT_DIR, GIT_WORK_TREE, `GIT_INDEX_FILE=<git dir>/index`, `HOME=<git dir>`, `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_TERMINAL_PROMPT=0`, `LC_ALL=C`, and author/committer name `aos` with email `aos@localhost`. Every call also passes `-c core.hooksPath=<empty hooks dir> -c core.fsmonitor=false -c core.autocrlf=false -c core.symlinks=true -c commit.gpgsign=false`. Prefer plumbing (`add -A`, `write-tree`, `commit-tree`, `update-ref`). Snapshots follow the workdir's .gitignore: an ignored file is never seen and never touched. A snapshot never holds anything under a `.git` directory. A nested repository (a directory that contains `.git`) is left out entirely, never stored as a gitlink. Methods, all async and serialized by an internal tokio Mutex: `snapshot(&self) -> Result<String>` returns the commit id and moves `refs/aos/head` to it (each commit's parent is the previous head). `diff_stat(&self, from: &str, to: &str) -> Result<Vec<FileChange>>` compares two commits. `plan_restore(&self, target: &str) -> Result<Vec<FileChange>>` lists exactly what `restore` would do to the current workdir. `restore(&self, target: &str) -> Result<RestoreOutcome>`, where `RestoreOutcome { undo: String, changes: Vec<FileChange> }`, works in this order: (a) commit the current workdir as an undo snapshot under `refs/aos/undo/<unix_ms>` without moving head; (b) make every path of the target tree match the target; (c) delete a path only if it is in the head snapshot's tree and not in the target, so a file that no snapshot ever saw survives; (d) set head to target. Hazards: never follow a symlink; use `symlink_metadata`. If a path, or one of its parent components inside the workdir, is a symlink that restore would write or delete through, leave the path alone and report it as `ChangeKind::Conflict`. Never touch the workdir's own `.git` or a nested repo. Every commit-id argument must be 40 or 64 lowercase hex, else `InvalidRequest` before any git call. Types: `#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] pub struct FileChange { pub path: String, pub kind: ChangeKind, pub added: Option<u64>, pub removed: Option<u64> }`, and `ChangeKind { Added, Modified, Deleted, Conflict, #[serde(other)] Unknown }` (snake_case). Add `Error::Git { op: &'static str, code: Option<i32>, stderr: String }` (stderr capped at 4 KiB) to the crate Error. lib.rs: `pub mod checkpoint;` and re-export `GitCheckpoints`, `FileChange`, `ChangeKind` and `RestoreOutcome`. Cargo.toml: `sha2 = { workspace = true }` and the tokio `fs` feature if needed. Tests go in the new crates/aos-sandbox/tests/checkpoint.rs: real git in separate tempdirs for state and workdir, no network, a file-level clippy allow, one test per hazard. They are `snapshot_restore_round_trip` (modify, add and delete after a snapshot; restore; the bytes match), `unseen_file_survives_restore`, `gitignored_files_untouched`, `nested_git_repo_untouched` (its files and `.git` are byte-identical after snapshot and restore, and no snapshot tree lists them), `workdir_git_dir_untouched`, `symlink_not_followed` (a symlink to a dir outside the workdir: no file outside is created, changed or deleted, and the path is reported as Conflict), `hooks_never_run` (executable pre-commit, post-commit and reference-transaction hooks planted in `<git dir>/hooks` that write a marker; the marker never appears), `plan_matches_restore`, `undo_returns_pre_restore_state`, `rejects_non_hex_commit` (for example `--upload-pack=x` and `HEAD`), `state_dir_inside_workdir_refused`, and `diff_stat_lists_changes`.",
+  "why": "Owner decision 2026-12-04: rollback covers the conversation and the workdir files through hidden git checkpoints. This is the most dangerous code of the milestone because restore deletes and overwrites user files. Every rule leans toward touching less: delete only what a snapshot saw; never follow symlinks; never enter `.git` or a nested repo; take an undo snapshot first, so even a rollback can be reversed. The shadow repo sits outside the workdir, so bash in the sandbox cannot tamper with it, and the env is cleared so the user's git config, hooks and credentials never apply (same allowlist idea as LocalSandbox, kb aos-sandbox). Commit ids are validated because they arrive from the HTTP API (T-0071) and must never become git options. One repo per workdir, instead of the sketched `<session>.git`, is a deliberate deviation. A fork works in the same workdir as its parent and must restore the parent's commits. One shared object store makes that a plain checkout rather than a cross-repo fetch. This choice is expensive to reverse, so it is listed for ADR-0017. This card has no dependency on T-0068, so the two can run in parallel. The harness adapter (`impl Checkpointer for GitCheckpoints`) is in T-0070. Reviewer: yes (risky card per owner).",
+  "acceptance": [
+    "`cargo test -p aos-sandbox --test checkpoint` passes and includes the 12 named tests",
+    "crates/aos-sandbox/src/checkpoint.rs clears the git environment (`env_clear`) and sets `core.hooksPath`",
+    "`cargo test -p aos-sandbox` passes (existing local and bwrap tests unchanged)",
+    "`cargo clippy -p aos-sandbox --all-targets -- -D warnings` and `scripts/check.sh` pass"
+  ],
+  "scope": {
+    "read": [
+      ".claude/rules/rust.md",
+      "crates/aos-sandbox/src/lib.rs",
+      "crates/aos-sandbox/src/local.rs",
+      "crates/aos-sandbox/Cargo.toml",
+      "crates/aos-sandbox/tests/local.rs"
+    ],
+    "write": [
+      "crates/aos-sandbox/src/checkpoint.rs",
+      "crates/aos-sandbox/src/lib.rs",
+      "crates/aos-sandbox/Cargo.toml",
+      "crates/aos-sandbox/tests/checkpoint.rs",
+      "Cargo.lock"
+    ]
+  },
+  "deps": [],
+  "complexity": 5,
+  "risk": "high",
+  "tier": "opus",
+  "effort": "high",
+  "advisor": false,
+  "context_budget_tokens": 30000,
+  "kb_refs": [
+    "aos-sandbox",
+    "invariants",
+    "path-canonicalize-dangling-symlink",
+    "forward-compatible-serde",
+    "clippy-unwrap-in-integration-tests",
+    "cargo-locked-after-dep-edit"
+  ],
+  "verify": [
+    "cargo fmt --all --check",
+    "test \"$(cargo test -q -p aos-sandbox --test checkpoint -- --list 2>/dev/null | grep -cE '^(snapshot_restore_round_trip|unseen_file_survives_restore|gitignored_files_untouched|nested_git_repo_untouched|workdir_git_dir_untouched|symlink_not_followed|hooks_never_run|plan_matches_restore|undo_returns_pre_restore_state|rejects_non_hex_commit|state_dir_inside_workdir_refused|diff_stat_lists_changes): test$')\" -eq 12",
+    "cargo test -p aos-sandbox --test checkpoint",
+    "rg -q 'env_clear' crates/aos-sandbox/src/checkpoint.rs && rg -q 'core.hooksPath' crates/aos-sandbox/src/checkpoint.rs",
+    "cargo test -p aos-sandbox",
+    "cargo clippy -p aos-sandbox --all-targets -- -D warnings",
+    "scripts/check.sh"
+  ],
+  "attempts": []
+}
