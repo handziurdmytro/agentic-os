@@ -1,0 +1,65 @@
+{
+  "id": "T-0072",
+  "title": "ui/viewer.html: control page for aos ui, file mode kept",
+  "status": "todo",
+  "milestone": "M2",
+  "kind": "ui",
+  "goal": "Turn the single-file viewer ui/viewer.html into the control page served by `aos ui` (T-0071), keeping file mode exactly as today (opened from disk, no server, Open / drag-drop / watch / embedded demo). Mode detection: server mode when `location.protocol` is `http:` and a token is found in `#token=` of `location.hash` or, after a reload, in `sessionStorage`. The token is saved to sessionStorage, removed from the address bar with `history.replaceState`, and sent as header `x-aos-token` on every fetch. Served over http with no token anywhere: show the empty-state card telling the user to open the address printed by `aos ui` (no literal URL in the page). In server mode Open, Demo and Watch are hidden and the brand reads Control. CSP: keep the meta tag and add `connect-src 'self'` (without it every fetch is blocked); nothing else is loosened. Server mode adds, using the T-0071 endpoints and the T-0074 JSON shapes: (a) a left session sidebar `id=\"sessions\"` from GET /api/sessions, refreshed every 2 s, newest first, each row with a state pill, the task, the cost and a fork marker when `parent` is set; clicking selects the session. (b) a New run button `id=\"newRun\"` opening a sheet `id=\"runSheet\"` (a `<dialog>`): task textarea, workdir (prefilled from the selected session), a model select filled from GET /api/config, effort select (model default, low, medium, high, xhigh, max), max turns (default 30); submit POSTs /api/runs and selects the returned session. (c) live tailing of the selected session through GET /api/sessions/{id}/events?from=<last seq + 1> every 700 ms while its state is running or awaiting_approval (events deduplicated by seq; a gap refetches from the last known seq + 1); the replay cursor follows the end unless the user scrubbed back, as `load(.., keep)` already does. (d) an approval banner `id=\"approval\"` for pending GET /api/approvals entries of the selected session (polled every 700 ms while it is live) showing tool, risk and the input as pretty JSON, with buttons `id=\"approve\"` and `id=\"deny\"` POSTing /api/approvals/{session}/{call_id} with `{\"approved\": true|false}` (ids passed through encodeURIComponent). (e) the existing `id=\"stop\"` button POSTs /api/sessions/{id}/stop with `{}` and is enabled only while running or awaiting_approval; a new `id=\"resume\"` button POSTs /resume with `{}` and is enabled for interrupted, cancelled, turn_limit, rate_limited and budget_exceeded. (f) in the inspector, \"Roll back here\" is enabled only when one of the node's events has a seq listed by GET /api/sessions/{id}/fork-points with a non-null checkpoint (use the largest such seq) and the session is not live; it opens a confirm sheet `id=\"rollbackSheet\"` that loads GET /rollback-plan?at_seq=N and lists what will happen: a new session is forked at #N, the original session stays unchanged, an undo snapshot of the current files is taken first, and each file change (path, kind, +added/-removed); Confirm POSTs /rollback with `{\"at_seq\": N}`, selects the new session and shows the ForkOutcome changes and undo commit in a toast. (g) Checkpoint and Forked events: `build()` attaches a checkpoint to the node that owns the event with seq `after_seq` and draws it as a small marker on that row (never as its own node); a Forked event becomes a lineage note on the session node (\"Forked from <parent> at #N\", with a button that selects the parent when it is listed); the log tab shows both kinds with summaries; `machine()` ignores both; REASON gets `cancelled`. (h) API errors appear in a non-blocking toast `id=\"toast\"` with the `error` text; a network failure shows a `id=\"conn\"` pill reading disconnected, polling continues with backoff up to 10 s, a Retry action polls at once, server actions are disabled while disconnected, and the page never throws away the events already loaded. Style unchanged (minimal Apple look, system fonts, existing CSS variables, light and dark). No external requests and no literal http(s) URL except the SVG namespace. All data goes through textContent or the existing `el()` helper; never innerHTML, outerHTML, insertAdjacentHTML, document.write or eval. No comments of any kind in the HTML, CSS or JS (owner's global rule). Keep the main script between a line `<script>` and a line `</script>` (the syntax check extracts it). Optionally add Checkpoint events to the embedded demo and to ui/sample.jsonl, keeping both identical. Add a `### The page` subsection under `## aos ui` in crates/aos-cli/README.md (modes, what each control does). Test: new crates/aos-cli/tests/ui_page.rs (file-level clippy allow), with its own copy of the minimal server setup of tests/ui.rs (integration test files share no code) (FakeProvider factory, 127.0.0.1:0, reqwest; GET / needs no token): `served_page_has_server_mode_hooks` (the body contains the ids sessions, newRun, runSheet, approval, approve, deny, stop, resume, rollbackSheet, toast, conn, and the strings x-aos-token, /api/config, /api/sessions, /api/runs, /api/approvals, /fork-points, /rollback-plan, /rollback, /resume, history.replaceState, sessionStorage); `served_page_keeps_file_mode` (demoData, showOpenFilePicker and the ids open and demo); `served_page_is_self_contained` (the meta CSP contains default-src 'none' and connect-src 'self'; every http(s):// occurrence is the SVG namespace; none of innerHTML, outerHTML, insertAdjacentHTML, document.write, eval( occur).",
+  "why": "Owner, 2026-12-06: the demo is a logically finished product the owner shows by hand, with no demo scripts, and it must visibly work and not fall over. The viewer already renders the state machine, the session graph, replay, the inspector and the log; this card adds control on top instead of a second page, and keeps file mode because the viewer is already a deliverable (offline log inspection). Judgement calls: everything the page shows comes from model output or the filesystem, and a script injection would hold the token and could approve bash, so textContent only, no comments, no external requests, and the CSP gains only connect-src 'self'. The token leaves the address bar at once (screen sharing, history) but stays in sessionStorage so a reload keeps working in the same tab. Rollback is offered only where the server says it is safe (a fork point with a checkpoint, session not live), and the confirm sheet shows the exact file plan from the server before anything happens, because rollback overwrites and deletes files. The page tolerates a dead server (disconnected pill, keep the loaded events), because the owner may stop `aos ui` mid-demo. Verification is deterministic: a Rust test checks the served page and a syntax check runs only when node is installed; no browser, no network. Tier: sonnet/medium plus the Opus advisor, because a large JavaScript change has no compiler and few tests, so the design must be right first time. Depends on T-0071 for the route list and the test server; both write the README, so they never run in parallel.",
+  "acceptance": [
+    "`cargo test -p aos-cli --test ui_page` passes with the 3 named tests; `cargo test -p aos-cli --test ui` still passes",
+    "ui/viewer.html has no comments (`//` not preceded by a colon, `/*`, `<!--`) and no literal http(s) URL other than the SVG namespace",
+    "When node is installed, `node --check` accepts the main script of ui/viewer.html",
+    "crates/aos-cli/README.md has a `### The page` subsection under `## aos ui`",
+    "`cargo clippy -p aos-cli --all-targets -- -D warnings` and `scripts/check.sh` pass"
+  ],
+  "scope": {
+    "read": [
+      "ui/viewer.html",
+      "ui/sample.jsonl",
+      "crates/aos-cli/src/ui/http.rs",
+      "crates/aos-cli/src/ui/controller.rs",
+      "crates/aos-cli/src/ui/approvals.rs",
+      "crates/aos-cli/tests/ui.rs",
+      "crates/aos-cli/README.md",
+      "crates/aos-core/src/event.rs",
+      "crates/aos-sandbox/src/checkpoint.rs"
+    ],
+    "write": [
+      "ui/viewer.html",
+      "ui/sample.jsonl",
+      "crates/aos-cli/tests/ui_page.rs",
+      "crates/aos-cli/README.md"
+    ]
+  },
+  "deps": [
+    "T-0071"
+  ],
+  "complexity": 4,
+  "risk": "medium",
+  "tier": "sonnet",
+  "effort": "medium",
+  "advisor": true,
+  "context_budget_tokens": 50000,
+  "kb_refs": [
+    "aos-cli",
+    "clippy-unwrap-in-integration-tests",
+    "negative-rg-check-matches-required-attribute",
+    "dev-shell-is-zsh"
+  ],
+  "verify": [
+    "cargo fmt --all --check",
+    "test \"$(cargo test -q -p aos-cli --test ui_page -- --list 2>/dev/null | grep -cE '^(served_page_has_server_mode_hooks|served_page_keeps_file_mode|served_page_is_self_contained): test$')\" -eq 3",
+    "cargo test -p aos-cli --test ui_page",
+    "cargo test -p aos-cli --test ui",
+    "! rg -n '(^|[^:])//' ui/viewer.html",
+    "! rg -n '/\\*|<!--' ui/viewer.html",
+    "test \"$(rg -o 'https?://[A-Za-z0-9./_-]+' ui/viewer.html | sort -u)\" = \"http://www.w3.org/2000/svg\"",
+    "! rg -q 'innerHTML|outerHTML|insertAdjacentHTML|document\\.write|eval\\(' ui/viewer.html",
+    "bash -c 'command -v node >/dev/null || exit 0; f=$(mktemp --suffix=.js); awk \"/^<script>\\$/{on=1;next} /^<\\/script>\\$/{on=0} on\" ui/viewer.html > \"$f\"; node --check \"$f\"; rc=$?; rm -f \"$f\"; exit $rc'",
+    "rg -q '^### The page' crates/aos-cli/README.md",
+    "cargo clippy -p aos-cli --all-targets -- -D warnings",
+    "scripts/check.sh"
+  ],
+  "attempts": []
+}

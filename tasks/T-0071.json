@@ -1,0 +1,73 @@
+{
+  "id": "T-0071",
+  "title": "aos ui: local HTTP server over the UI controller (loopback, token)",
+  "status": "todo",
+  "milestone": "M2",
+  "kind": "cli",
+  "goal": "Add `aos ui`, a local HTTP server that exposes the T-0074 `Controller` to the page (T-0072). (1) Workspace Cargo.toml: add `axum` (the current release; 0.8 at planning time) with `default-features = false` and features `http1`, `json`, `query`, `tokio`. aos-cli: depend on axum; add tokio features `net` and `signal`; dev-depend on `reqwest` (workspace). Run a plain `cargo check` so Cargo.lock updates (kb cargo-locked-after-dep-edit). (2) args.rs: `Command::Ui(UiArgs)` with `--port` (default 7700; 0 picks a free port), `--db`, `--sandbox` (default bwrap), `--ro-path` (repeatable) and `--network`, help text in the existing style, and the unit test `args::tests::ui_defaults`. (3) New crates/aos-cli/src/ui/http.rs (`pub mod http;` in ui.rs). `pub struct UiState` with `pub fn new(controller: Arc<Controller>, port: u16) -> Result<Self, AppError>` and `pub fn token(&self) -> &str`. The token is 32 lowercase hex characters from 16 bytes of `/dev/urandom` (`std::fs::File` + `read_exact`); a failed read is a config error (exit 2). `pub fn router(state: Arc<UiState>) -> axum::Router`. `pub async fn serve(listener: tokio::net::TcpListener, state: Arc<UiState>, shutdown: impl Future<Output = ()> + Send + 'static) -> Result<(), AppError>`: it refuses (InvalidArgument) a listener whose local address is not 127.0.0.1 or whose port differs from the state's port. When `shutdown` resolves it stops accepting, calls `controller.shutdown(5 s)` and returns Ok. Security, one middleware that runs on every request before routing: `Host` must be `127.0.0.1:<port>` or `localhost:<port>`, else 403 (DNS rebinding); a present `Origin` must be `http://127.0.0.1:<port>` or `http://localhost:<port>`, else 403; every `/api/*` request needs header `x-aos-token` equal to the token, compared in constant time (a local helper, no new crate), else 401. No CORS: no response ever carries an `Access-Control-Allow-*` header, OPTIONS included. Request bodies are capped at 64 KiB (413). Every POST needs `content-type: application/json` (else 415) and a JSON object body (the page sends `{}` to stop). Every error response, including extractor rejections and unknown routes, is JSON `{\"error\": \"<text>\"}`; texts never contain the token or the API key. `GET /` (no token needed) serves `include_str!` of ui/viewer.html with `content-type: text/html; charset=utf-8`, `cache-control: no-store`, `x-content-type-options: nosniff`, `x-frame-options: DENY`, `referrer-policy: no-referrer` and `content-security-policy: default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`. Routes, each a direct call into Controller with `ControlError::status()` as the status and `ForkIncomplete` answered as 500 `{error, undo}`: `GET /api/config`; `GET /api/sessions`; `GET /api/sessions/{id}/events?from=N` (default 0); `POST /api/runs` RunRequest -> 201 `{session}`; `POST /api/sessions/{id}/resume` ResumeRequest -> 202 `{session}`; `POST /api/sessions/{id}/stop` -> 202 `{session}`; `GET /api/approvals`; `POST /api/approvals/{session}/{call_id}` `{approved: bool}` -> 204; `GET /api/sessions/{id}/fork-points`; `GET /api/sessions/{id}/rollback-plan?at_seq=N`; `POST /api/sessions/{id}/rollback` `{at_seq}` -> 201 ForkOutcome. (4) main.rs: `Command::Ui` builds the `ProviderFactory` (each call: a fresh `SpendLedger` from `SpendLimit::from_env` and a fresh `AnthropicProvider::from_env` on it; errors are config errors), `Controller::new` (a missing key fails at launch with exit 2), binds `127.0.0.1:<port>` (a bind failure is exit 2), builds UiState with the bound port, prints exactly one stdout line `aos ui: http://127.0.0.1:<port>/#token=<token>`, and serves with `tokio::signal::ctrl_c()` as the shutdown future, exiting 0. The token sits in the URL fragment, so it never reaches a request line, a log or a Referer. aos_llm stays named only in main.rs. (5) crates/aos-cli/README.md: the `aos ui` line in the Commands block and a `## aos ui` section (usage; security model; endpoints table; one live operation per workdir; every UI run is checkpointed and refused if checkpoints cannot open; approvals appear only with `--sandbox none` or `--network`, since confined bash is Reversible; the sandbox flags of the server apply to every run and resume, see gotcha resume-sandbox-flags-not-logged). (6) Tests. Unit: `ui::http::tests::token_is_32_lowercase_hex`, `ui::http::tests::ct_eq_compares_all_bytes`. Integration, new crates/aos-cli/tests/ui.rs (file-level clippy allow; a FakeProvider factory as in tests/ui_control.rs; `SandboxConfig::new(SandboxChoice::None)`; real TCP on 127.0.0.1:0 with `serve` in a spawned task; reqwest; tempdirs; polls inside a 10 s timeout): `page_served_without_token` (status, the five headers above, body contains `<!DOCTYPE html>`); `api_requires_token` (missing and wrong token give 401 and the body does not contain the real token; the right token gives 200); `foreign_origin_and_host_rejected` (403 for a foreign Origin on an API POST and for a foreign Host on GET /); `no_cors_headers` (an OPTIONS preflight with a foreign Origin and a normal API response carry no Access-Control-Allow-* header); `errors_are_json` (bad JSON body 400, missing content-type 415, `from=abc` 400, unknown /api route 404, a 70 KiB body 413, each with a JSON `error` field); `http_flow_run_approve_stop_resume_rollback` (through HTTP only: start a run that writes a file, approve a bash call that runs `true` (sandbox none), see completion; start a second run, stop it while it awaits approval, resume it to completion; fetch fork-points and rollback-plan of the first session, roll back, get 201 with the new session and the file restored); `serve_refuses_non_loopback_listener` (a listener on 0.0.0.0:0); `shutdown_cancels_running_sessions` (resolve the shutdown future while a run awaits approval; serve returns Ok within 7 s and the log ends with RunEnded Cancelled). Put the content of the proposed ADR-0017 (server placement in aos-cli until aos-api has a kernel, this security model, one live operation per workdir, one shadow repo per workdir from T-0069, the event kinds of T-0068) under KB notes in the report so the librarian can record it.",
+  "why": "Owner, 2026-12-06: the demo is a finished product the owner drives by hand from a browser, with no scripts: start a run, watch the graph live, approve or deny irreversible tools, stop, resume, roll back. The behaviour lives in the Controller (T-0074); this card is transport plus security for a server that can run bash on the owner's machine. Security choices, all conservative: loopback only, enforced inside `serve` and not just by main; a Host check against DNS rebinding; an Origin check against cross-site requests; a per-launch random token in the URL fragment so it never reaches request lines, logs or a Referer; JSON-only POSTs so a cross-site form cannot produce an accepted request; no CORS headers; frame-ancestors 'none' and X-Frame-Options against clickjacking of the Approve button; connect-src 'self' is the only network permission the page gets. The server sits in aos-cli, the composition root that already wires the Anthropic adapter and the sandbox; aos-api stays a stub until the kernel lands. That placement and the security model go into ADR-0017 (proposed) through the librarian. The shutdown future is a parameter so Ctrl-C handling is testable without signals. Reviewer: yes (network-facing).",
+  "acceptance": [
+    "`cargo test -p aos-cli --test ui` passes with the 8 named tests, and `cargo test -p aos-cli --lib` includes ui::http::tests::{token_is_32_lowercase_hex, ct_eq_compares_all_bytes} and args::tests::ui_defaults",
+    "Host, Origin and token checks run in one middleware before routing; `serve` refuses a non-loopback listener; no response carries Access-Control-Allow-* headers",
+    "`rg -l aos_llm crates/aos-cli/src` lists only main.rs, and main.rs prints exactly one stdout line for `aos ui`",
+    "crates/aos-cli/README.md has a `## aos ui` section with the security model and the endpoints table",
+    "`cargo clippy -p aos-cli --all-targets -- -D warnings` and `scripts/check.sh` pass"
+  ],
+  "scope": {
+    "read": [
+      ".claude/rules/rust.md",
+      "crates/aos-cli/src/ui.rs",
+      "crates/aos-cli/src/ui/controller.rs",
+      "crates/aos-cli/src/ui/approvals.rs",
+      "crates/aos-cli/src/ui/runs.rs",
+      "crates/aos-cli/src/app.rs",
+      "crates/aos-cli/src/main.rs",
+      "crates/aos-cli/src/args.rs",
+      "crates/aos-cli/tests/ui_control.rs",
+      "crates/aos-cli/README.md",
+      "crates/aos-cli/Cargo.toml",
+      "Cargo.toml"
+    ],
+    "write": [
+      "Cargo.toml",
+      "Cargo.lock",
+      "crates/aos-cli/Cargo.toml",
+      "crates/aos-cli/src/ui.rs",
+      "crates/aos-cli/src/ui/http.rs",
+      "crates/aos-cli/src/args.rs",
+      "crates/aos-cli/src/main.rs",
+      "crates/aos-cli/tests/ui.rs",
+      "crates/aos-cli/README.md"
+    ]
+  },
+  "deps": ["T-0074"],
+  "complexity": 4,
+  "risk": "high",
+  "tier": "opus",
+  "effort": "medium",
+  "advisor": false,
+  "context_budget_tokens": 45000,
+  "kb_refs": [
+    "aos-cli",
+    "aos-api",
+    "adr-0014-irreversible-tool-approval-and-sandbox-policy",
+    "invariants",
+    "clippy-unwrap-in-integration-tests",
+    "cargo-locked-after-dep-edit",
+    "cli-flag-wiring-outside-scope",
+    "resume-sandbox-flags-not-logged",
+    "negative-rg-check-matches-required-attribute"
+  ],
+  "verify": [
+    "cargo fmt --all --check",
+    "test \"$(cargo test -q -p aos-cli --test ui -- --list 2>/dev/null | grep -cE '^(page_served_without_token|api_requires_token|foreign_origin_and_host_rejected|no_cors_headers|errors_are_json|http_flow_run_approve_stop_resume_rollback|serve_refuses_non_loopback_listener|shutdown_cancels_running_sessions): test$')\" -eq 8",
+    "test \"$(cargo test -q -p aos-cli --lib -- --list 2>/dev/null | grep -cE '^(ui::http::tests::(token_is_32_lowercase_hex|ct_eq_compares_all_bytes)|args::tests::ui_defaults): test$')\" -eq 3",
+    "cargo test -p aos-cli",
+    "! rg -q 'ACCESS_CONTROL_ALLOW_|CorsLayer' crates/aos-cli/src",
+    "test \"$(rg -l aos_llm crates/aos-cli/src)\" = crates/aos-cli/src/main.rs",
+    "rg -q '^## aos ui' crates/aos-cli/README.md",
+    "cargo clippy -p aos-cli --all-targets -- -D warnings",
+    "scripts/check.sh"
+  ],
+  "attempts": []
+}

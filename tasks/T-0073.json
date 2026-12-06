@@ -1,0 +1,70 @@
+{
+  "id": "T-0073",
+  "title": "aos-cli: run preparation with hooks, UI approver and run registry",
+  "status": "todo",
+  "milestone": "M2",
+  "kind": "cli",
+  "goal": "Plumbing for the UI controller (T-0074) and server (T-0071); no HTTP here. (1) crates/aos-cli/src/app.rs, behaviour-preserving refactor. Add `#[derive(Clone, Default)] pub struct RunHooks { pub checkpointer: Option<Arc<dyn aos_harness::Checkpointer>>, pub cancel: Option<aos_harness::CancelToken> }`, applied in `build_loop` with the T-0068 builders `with_checkpointer` / `with_cancel`. Add `pub struct Prepared` (fields private) holding the built `AgentLoop`, the session id, the canonical workdir, the `Arc<SpendLedger>` and what to do (start a `RunSpec`, or resume with `max_turns`), with accessors `session()`, `workdir()`, `ledger()` and `pub async fn execute(self, observer: &(dyn Fn(&Event) + Send + Sync)) -> Result<RunOutcome, AppError>`. Add `pub async fn prepare_run(opts: RunOpts, cfg: &SandboxConfig, deps: Deps, db: &Path, hooks: RunHooks) -> Result<Prepared, AppError>` and `pub async fn prepare_resume(session: &str, max_turns: u32, cfg: &SandboxConfig, deps: Deps, db: &Path, hooks: RunHooks) -> Result<Prepared, AppError>`. They do every check the CLI does today, in today's order (canonical workdir, db outside the workdir, known model, open the log only after those checks so a refused db is never created, sandbox available; for resume: session exists, projection, ADR-0015 spend preload). New checks: `max_turns == 0` or `max_output_tokens == 0` is `InvalidArgument` before the log is opened. Budget already exhausted on resume becomes the new variant `AppError::BudgetExhausted { spent: MicroUsd, cap: MicroUsd }` (exit_code 3) whose Display is exactly the line the CLI prints today (`budget exhausted: session already spent <usd> of <usd>`). `run_task_with` / `resume_task_with` become thin wrappers over prepare + execute with `RunHooks::default()`: same printed lines, same exit codes (resume catches `BudgetExhausted`, prints its text and returns `Ok(3)` as today). Also make `canonical_workdir` pub and add `pub fn new_session_id() -> String` (the existing `run-<unix ms>-<8 hex>` format, now used by `prepare_run` when `opts.session` is None). (2) lib.rs: `pub mod ui;`. New crates/aos-cli/src/ui.rs containing only `pub mod approvals; pub mod runs;` (T-0074 and T-0071 add modules). (3) crates/aos-cli/src/ui/approvals.rs: `#[derive(Clone, Default)] pub struct Approvals` (shared map keyed by (SessionId, call_id) of the `ApprovalRequest` plus a `tokio::sync::oneshot::Sender<bool>`). `pub fn approver_for(&self, session: SessionId) -> Arc<dyn Approver>`: its `approve` inserts the entry and awaits the receiver; a dropped sender or a poisoned lock denies; a drop guard removes the entry when the future completes or is dropped (cancel, stop), so a dead request is never listed; a second request with the same key while one is pending is denied at once and never overwrites the first. `pub fn list(&self) -> Vec<PendingApproval>` where `#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] pub struct PendingApproval { session: SessionId, call_id: String, tool: String, input: Value, risk: Risk }`, ordered by insertion. `pub fn resolve(&self, session: &SessionId, call_id: &str, approved: bool) -> bool` (false when not pending). `pub fn has_pending(&self, session: &SessionId) -> bool`. Only `resolve(.., true)` can make `approve` return true (ADR-0014: only a human decision approves). (4) crates/aos-cli/src/ui/runs.rs: `#[derive(Clone, Default)] pub struct Runs`, a registry of active work keyed by session with `{cancel: CancelToken, workdir: PathBuf}`. `pub fn claim_run(&self, session: &SessionId, workdir: &Path, cancel: CancelToken) -> Result<Claim, Busy>` refuses when that session is active or when any active entry (run or rollback) has the same workdir. `pub fn claim_workdir(&self, workdir: &Path) -> Result<Claim, Busy>` claims a workdir for a rollback (not listed as a running session). `Claim` is a guard whose Drop removes its entry (on Ok, Err and unwinding alike). `#[derive(Debug, thiserror::Error)] pub enum Busy { Session(SessionId), Workdir(PathBuf) }`. Also `pub fn stop(&self, session) -> bool` (cancels the token; false when not active), `is_running(&self, session) -> bool`, `cancel_all(&self)` and `pub async fn wait_idle(&self, timeout: Duration) -> bool` (true when the registry emptied in time; use `tokio::sync::Notify` or a short poll, never a busy loop). (5) Cargo.toml of aos-cli: add tokio feature `sync`; dev-depend on `aos-model = { workspace = true, features = [\"fake\"] }`. No new crates, so Cargo.lock must not change. (6) Tests. Unit tests in the two ui modules: `ui::approvals::tests::{approve_waits_for_resolve, dropped_future_removes_entry, resolve_unknown_is_false, duplicate_call_denied}` and `ui::runs::tests::{claim_refuses_same_session_and_workdir, dropping_claim_frees_entry, stop_cancels_token, workdir_claim_blocks_run, wait_idle_after_last_claim}`. New crates/aos-cli/tests/prepare.rs (file-level clippy allow, FakeProvider, `SandboxConfig::new(SandboxChoice::None)`, tempdirs for db and workdir): `prepared_run_applies_checkpointer` (a recording fake Checkpointer; the log has a Checkpoint event after RunStarted), `prepared_run_honours_cancel` (a pre-cancelled token; RunEnded Cancelled, no model request recorded), `prepare_rejects_zero_limits` (max_turns 0 and max_output_tokens 0 are InvalidArgument and the db file is not created), `prepare_resume_budget_exhausted_is_typed` (a session whose logged spend exceeds a small cap gives BudgetExhausted with exit_code 3). Every existing aos-cli test, e2e.rs included, passes unchanged.",
+  "why": "Owner, 2026-12-06: the demo is a finished local product driven by hand from a web page (`aos ui`). The page needs runs that can be stopped (CancelToken), rolled back (Checkpointer) and approved from a browser instead of a terminal. This card holds the pieces that are not HTTP, so they get exact unit tests and the server card (T-0071) stays a thin translation. Judgement calls: prepare/execute is split so a request can be validated synchronously (a bad workdir is a 400, not a background failure). The log is opened only after the path checks, because opening it creates the db file. The approver is default-deny in every failure path (dropped sender, poisoned lock, duplicate key), matching ADR-0014 and TerminalApprover. The drop guard matters because T-0068 drops the approval future on cancel; without it the UI would list approvals nobody waits for. One active run per workdir is a deliberate restriction: two agents on one workdir would interleave writes and checkpoints in one shadow repo (T-0069 keeps one repo per workdir), and a rollback would race a live agent. The `--max-turns 0` check moves from the harness to prepare; that is the only CLI-visible change (exit 2 before the session is created instead of exit 1). Depends only on T-0068, so it can run beside T-0069/T-0070. Reviewer: yes (approval path).",
+  "acceptance": [
+    "`cargo test -p aos-cli --lib` includes the 9 named ui::approvals and ui::runs tests and passes",
+    "`cargo test -p aos-cli --test prepare` passes with the 4 named tests; `cargo test -p aos-cli` (e2e.rs unchanged) passes",
+    "crates/aos-cli/src/app.rs exposes prepare_run, prepare_resume, Prepared, RunHooks, new_session_id and AppError::BudgetExhausted; run_task_with and resume_task_with are wrappers over them",
+    "`rg -l aos_llm crates/aos-cli/src` lists only main.rs; the card adds no crate, so its diff does not touch Cargo.lock",
+    "`cargo clippy -p aos-cli --all-targets -- -D warnings` and `scripts/check.sh` pass"
+  ],
+  "scope": {
+    "read": [
+      ".claude/rules/rust.md",
+      "crates/aos-cli/src/app.rs",
+      "crates/aos-cli/src/approve.rs",
+      "crates/aos-cli/src/lib.rs",
+      "crates/aos-cli/Cargo.toml",
+      "crates/aos-cli/tests/e2e.rs",
+      "crates/aos-harness/src/approval.rs",
+      "crates/aos-harness/src/cancel.rs",
+      "crates/aos-harness/src/checkpoint.rs",
+      "crates/aos-harness/src/agent.rs",
+      "crates/aos-harness/tests/checkpoints.rs",
+      "crates/aos-model/src/fake.rs",
+      "crates/aos-harness/tests/agent.rs"
+    ],
+    "write": [
+      "crates/aos-cli/Cargo.toml",
+      "crates/aos-cli/src/app.rs",
+      "crates/aos-cli/src/lib.rs",
+      "crates/aos-cli/src/ui.rs",
+      "crates/aos-cli/src/ui/approvals.rs",
+      "crates/aos-cli/src/ui/runs.rs",
+      "crates/aos-cli/tests/prepare.rs"
+    ]
+  },
+  "deps": [
+    "T-0068"
+  ],
+  "complexity": 4,
+  "risk": "high",
+  "tier": "sonnet",
+  "effort": "medium",
+  "advisor": true,
+  "context_budget_tokens": 40000,
+  "kb_refs": [
+    "aos-cli",
+    "aos-harness",
+    "adr-0014-irreversible-tool-approval-and-sandbox-policy",
+    "adr-0015-spend-carried-across-resume",
+    "invariants",
+    "clippy-unwrap-in-integration-tests"
+  ],
+  "verify": [
+    "cargo fmt --all --check",
+    "test \"$(cargo test -q -p aos-cli --lib -- --list 2>/dev/null | grep -cE '^ui::(approvals::tests::(approve_waits_for_resolve|dropped_future_removes_entry|resolve_unknown_is_false|duplicate_call_denied)|runs::tests::(claim_refuses_same_session_and_workdir|dropping_claim_frees_entry|stop_cancels_token|workdir_claim_blocks_run|wait_idle_after_last_claim)): test$')\" -eq 9",
+    "test \"$(cargo test -q -p aos-cli --test prepare -- --list 2>/dev/null | grep -cE '^(prepared_run_applies_checkpointer|prepared_run_honours_cancel|prepare_rejects_zero_limits|prepare_resume_budget_exhausted_is_typed): test$')\" -eq 4",
+    "cargo test -p aos-cli",
+    "rg -q 'pub async fn prepare_run' crates/aos-cli/src/app.rs && rg -q 'pub async fn prepare_resume' crates/aos-cli/src/app.rs && rg -q 'BudgetExhausted' crates/aos-cli/src/app.rs",
+    "test \"$(rg -l aos_llm crates/aos-cli/src)\" = crates/aos-cli/src/main.rs",
+    "cargo clippy -p aos-cli --all-targets -- -D warnings",
+    "scripts/check.sh"
+  ],
+  "attempts": []
+}

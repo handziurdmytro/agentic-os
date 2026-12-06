@@ -1,0 +1,73 @@
+{
+  "id": "T-0074",
+  "title": "aos-cli: UI controller (start, stop, resume, approve, roll back, list)",
+  "status": "todo",
+  "milestone": "M2",
+  "kind": "cli",
+  "goal": "New crates/aos-cli/src/ui/controller.rs (it may split pure helpers into crates/aos-cli/src/ui/summary.rs); add the `pub mod` lines to crates/aos-cli/src/ui.rs. No HTTP here: T-0071 maps this API to routes one to one. Types (all `Serialize + Deserialize`, snake_case): `pub struct ProviderDeps { pub provider: Arc<dyn ModelProvider>, pub ledger: Arc<SpendLedger> }` (not serde) and `pub type ProviderFactory = Arc<dyn Fn() -> Result<ProviderDeps, AppError> + Send + Sync>`; `RunRequest { task: String, workdir: String, model: Option<String>, effort: Option<Effort>, max_turns: Option<u32>, max_output_tokens: Option<u32> }` (defaults: the first configured model, no effort, 30, 16000); `ResumeRequest { max_turns: Option<u32> }` (default 30); `UiConfig { models: Vec<String>, sandbox: String (\"bwrap\" or \"none\"), network: bool, db: String, spend_cap_micro_usd: u64 }`; `SessionSummary { session, task, model, workdir, started_at_unix_ms, last_seq, cost_micro_usd, state, parent: Option<ParentRef { session, at_seq }> }`; `ForkPoint { seq, checkpoint: Option<String> }`; `RollbackPlan { at_seq, checkpoint: String, changes: Vec<aos_sandbox::FileChange> }`. `#[derive(Debug, thiserror::Error)] pub enum ControlError { BadRequest(String), NotFound(String), Conflict(String), ForkIncomplete { undo: Option<String>, reason: String }, Internal(String) }` with `pub fn status(&self) -> u16` (400, 404, 409, 500, 500). `pub struct Controller` with: `pub async fn new(db: PathBuf, sandbox: SandboxConfig, factory: ProviderFactory) -> Result<Self, AppError>`: opens one shared SqliteEventLog for reads, lists and forks (creating the db parent dir as `open_log` does) and calls the factory once to fill `UiConfig` (`models` = those of claude-sonnet-5-5, claude-opus-5-5, claude-haiku-5-5 that the provider has capabilities for, in that order; an empty list is a config error), so a missing API key fails at launch. `config()`. `sessions()`: every id of `EventLog::sessions()` (T-0070), newest first by the seq-0 `at_unix_ms`, then id. Summary fields come from the events directly, never from `project` (so an odd log cannot break the list): task/model/workdir from SessionStarted (empty strings if absent), cost = sum of ModelResponded `spend.cost`, parent from `aos_harness::fork::lineage`. `state`: `running` or `awaiting_approval` (has a pending approval) while the run registry holds the session; else `interrupted` when the last RunStarted has no later RunEnded (a fresh fork is interrupted, which is what makes it resumable); else the snake_case reason of the last RunEnded (`completed`, `turn_limit`, `budget_exceeded`, `rate_limited`, `model_stopped`, `error`, `cancelled`, `unknown`). `events(session, from)`: the events with seq >= from; an empty result is `NotFound` unless the session is in the run registry (then `[]`). `start_run(req) -> Result<SessionId, ControlError>`: generate the id with `app::new_session_id`, canonicalize the workdir (`BadRequest` with the AppError text), claim it in the `Runs` registry (`Conflict` when busy), get or open the workdir's `GitCheckpoints` from a per-canonical-workdir cache (`Mutex<HashMap<PathBuf, Arc<GitCheckpoints>>>`, state dir = the db file's parent; every run, resume and rollback on that workdir shares the one instance because the instance mutex is what serializes git calls on the shared index). If opening fails the run is refused with `BadRequest` and never started without checkpoints. Then call the factory, build `Deps` with `approvals.approver_for(session)`, call `prepare_run` with `RunHooks { checkpointer: Some(..), cancel: Some(token) }` (any AppError is `BadRequest`), and `tokio::spawn` `execute` with a no-op observer; the claim moves into the task so the registry entry goes away when the run ends, Ok or Err. A run that returns Err is reported on stderr only, as `aos ui: session <id>: <error>`. `resume(session, req)`: the same path through `prepare_resume` (`NotFound` for an unknown session, `Conflict` when it or its workdir is busy, `BudgetExhausted` is `Conflict` with its text). `stop(session)`: cancel, or `Conflict` when not running. `approvals()` and `decide(session, call_id, approved)` (`NotFound` when not pending) over `Approvals`. `fork_points(session)`: `fork::fork_points` of the log, each with `fork::checkpoint_for(<whole log>, seq)` (T-0070), the commit a rollback to that seq would restore; never reimplement that rule here. `rollback_plan(session, at_seq)`: `BadRequest` unless at_seq is a fork point with a checkpoint; else `plan_restore` of that commit. `rollback(session, at_seq) -> Result<ForkOutcome, ControlError>`: claim the session's workdir with `claim_workdir` for the whole operation (`Conflict` while any run on it is live), then `fork::fork` with the cached GitCheckpoints and a new id; `NotAForkPoint` / `NoCheckpoint` are `BadRequest`, `ForkIncomplete` maps to `ControlError::ForkIncomplete`; the fork is not resumed. `pub async fn shutdown(&self, grace: Duration) -> bool`: cancel every run, then `wait_idle(grace)`. Session ids from callers go through `SessionId::new` (`BadRequest` when invalid). Tests in the new crates/aos-cli/tests/ui_control.rs (file-level clippy allow; one shared `Arc<FakeProvider>` returned by a test factory with a fresh ledger per call; `SandboxConfig::new(SandboxChoice::None)` so bash is Irreversible; separate tempdirs for db and workdir; real git; every wait is a poll inside a 10 s `tokio::time::timeout`, never a bare sleep): `run_completes_with_checkpoints` (write_file then end_turn; the session is listed `completed` with its task and the log has Checkpoint events); `approval_listed_and_denied` (a bash call is listed by `approvals()`; deny; its ToolFinished is_error; the run completes; the list is empty); `stop_while_awaiting_approval_cancels` (stop gives RunEnded Cancelled, state `cancelled`, approvals empty, a second stop is Conflict); `resume_after_stop_completes`; `rollback_restores_file_and_creates_fork` (turns: write_file a.txt \"v1\", read_file a.txt, write_file a.txt \"v2\", end_turn, since write_file needs a fresh read of an existing file; roll back at the first fork point after the v1 write: the plan's changes equal the outcome's changes, a.txt holds v1, the new session is listed `interrupted` with `parent`, and resuming it completes); `busy_workdir_refuses_rollback_and_new_run` (while a run awaits approval, rollback of an earlier session on the same workdir and a second start_run there are both Conflict); `bad_requests_refused` (missing workdir, unknown model and max_turns 0 are BadRequest; unknown session is NotFound for events, resume and fork_points; decide on an unknown call is NotFound; rollback at a non-fork-point seq is BadRequest); `session_states_derived` (a log written directly through SqliteEventLog with RunStarted and no RunEnded is `interrupted`; ordering is newest first); `shutdown_cancels_running_runs` (a run awaiting approval; `shutdown(5 s)` returns true and the log ends with RunEnded Cancelled).",
+  "why": "Owner, 2026-12-06: the hand-driven demo must work and must not fall over. This card is the whole behaviour of `aos ui` minus HTTP, so it is tested directly, and T-0071 only adds transport and security. Judgement calls: no UI run exists without checkpoints, because a rollback that silently skipped files would show one state and restore another (refuse, do not degrade). One GitCheckpoints instance per workdir, because T-0069 serializes git calls with an instance mutex and two instances on one shadow repo would race on its index. One live operation per workdir (run, resume or rollback), so a restore never races an agent's writes. Every run gets a fresh ledger from the factory, so each run has its own cap (ADR-0011) and resume still preloads earlier spend (ADR-0015). Summaries read events directly instead of `project`, so one odd or newer log cannot break the session list. The checkpoint shown for a fork point comes from `fork::checkpoint_for`, the same function `fork::fork` uses, so the plan and the rollback cannot disagree. A fresh fork has a RunStarted without RunEnded, so it shows as `interrupted` and the page offers Resume; the fork is never resumed automatically. Errors are typed with an HTTP status so the server never guesses. Reviewer: yes (rollback deletes files; spawned tasks).",
+  "acceptance": [
+    "`cargo test -p aos-cli --test ui_control` passes with the 9 named tests",
+    "crates/aos-cli/src/ui/controller.rs never starts a run or resume without `checkpointer: Some` and `cancel: Some` (checked by reading start_run and resume)",
+    "`cargo test -p aos-cli` passes (prepare.rs, e2e.rs and unit tests unchanged)",
+    "`rg -l aos_llm crates/aos-cli/src` lists only main.rs",
+    "`cargo clippy -p aos-cli --all-targets -- -D warnings` and `scripts/check.sh` pass"
+  ],
+  "scope": {
+    "read": [
+      ".claude/rules/rust.md",
+      "crates/aos-cli/src/app.rs",
+      "crates/aos-cli/src/ui.rs",
+      "crates/aos-cli/src/ui/approvals.rs",
+      "crates/aos-cli/src/ui/runs.rs",
+      "crates/aos-cli/tests/prepare.rs",
+      "crates/aos-harness/src/fork.rs",
+      "crates/aos-harness/src/cancel.rs",
+      "crates/aos-harness/src/checkpoint.rs",
+      "crates/aos-harness/tests/fork.rs",
+      "crates/aos-sandbox/src/checkpoint.rs",
+      "crates/aos-store/src/lib.rs",
+      "crates/aos-core/src/event.rs",
+      "crates/aos-model/src/fake.rs"
+    ],
+    "write": [
+      "crates/aos-cli/Cargo.toml",
+      "crates/aos-cli/src/ui.rs",
+      "crates/aos-cli/src/ui/controller.rs",
+      "crates/aos-cli/src/ui/summary.rs",
+      "crates/aos-cli/tests/ui_control.rs"
+    ]
+  },
+  "deps": [
+    "T-0069",
+    "T-0070",
+    "T-0073"
+  ],
+  "complexity": 4,
+  "risk": "high",
+  "tier": "opus",
+  "effort": "medium",
+  "advisor": false,
+  "context_budget_tokens": 50000,
+  "kb_refs": [
+    "aos-cli",
+    "aos-harness",
+    "aos-sandbox",
+    "adr-0011-per-run-spend-ledger",
+    "adr-0015-spend-carried-across-resume",
+    "resume-sandbox-flags-not-logged",
+    "invariants",
+    "clippy-unwrap-in-integration-tests"
+  ],
+  "verify": [
+    "cargo fmt --all --check",
+    "test \"$(cargo test -q -p aos-cli --test ui_control -- --list 2>/dev/null | grep -cE '^(run_completes_with_checkpoints|approval_listed_and_denied|stop_while_awaiting_approval_cancels|resume_after_stop_completes|rollback_restores_file_and_creates_fork|busy_workdir_refuses_rollback_and_new_run|bad_requests_refused|session_states_derived|shutdown_cancels_running_runs): test$')\" -eq 9",
+    "cargo test -p aos-cli --test ui_control",
+    "cargo test -p aos-cli",
+    "rg -q 'GitCheckpoints' crates/aos-cli/src/ui/controller.rs && rg -q 'checkpoint_for' crates/aos-cli/src/ui/controller.rs",
+    "test \"$(rg -l aos_llm crates/aos-cli/src)\" = crates/aos-cli/src/main.rs",
+    "cargo clippy -p aos-cli --all-targets -- -D warnings",
+    "scripts/check.sh"
+  ],
+  "attempts": []
+}
