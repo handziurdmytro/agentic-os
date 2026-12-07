@@ -53,11 +53,10 @@ scripts/             check.sh, task.sh, kb-index.sh, kb-lint.sh, test-hooks.sh
 - Unknown API fields and enum variants must deserialize (`#[serde(other)]` or raw `Value`).
 - No `unwrap()`/`expect()` outside tests and binaries; typed errors with `thiserror`.
 - Public cross-crate types: `Serialize + Deserialize`.
-- Comments are for agents: no `//` or `//!` in crates/; a `///` only for an invariant, contract,
-  unit or hazard, never restating the name or type; each invariant ends with
-  `(test: <path>::<name>)` or `(unchecked)` (= no test cited, not proof of absence; details:
-  `.claude/rules/rust.md`; gate:
-  `scripts/comment-lint.sh`).
+- No comments in code (owner, 2026-12-07): no `//`, `//!` or `///`. Remove existing ones from every
+  file you touch. An important invariant, contract, unit or hazard goes to the crate's
+  `kb/modules/<crate>.md` (with its test reference), never into the code. Clap help text uses
+  `#[arg(help = "...")]` / `#[command(about = "...")]`, not `///`. Gate: `scripts/comment-lint.sh`.
 - Stay inside the active card's write scope. If the scope is wrong, stop and report the gap; never
   route around the hook with Bash.
 - Deterministic before probabilistic: if rustfmt, rg, cargo or a script can do it, no model does it.

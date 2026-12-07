@@ -24,7 +24,7 @@ aos-harness = { path = "crates/aos-harness" }
 aos-verify = { path = "crates/aos-verify" }
 aos-planner = { path = "crates/aos-planner" }
 aos-kernel = { path = "crates/aos-kernel" }
-# External. Add new ones here first, with the version, then `workspace = true` in the crate.
+
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 thiserror = "2.0.21"
@@ -36,14 +36,14 @@ schemars = "1.2.3"
 tracing = "0.1.44"
 fastrand = "2.5.0"
 wiremock = "0.6.5"
-# M2 (T-0036). sqlx without macros, TLS or migrate: no compile-time DATABASE_URL needed.
+
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite"] }
 clap = { version = "4.6", features = ["derive"] }
 regex = "1.13"
 ignore = "0.4.35"
 globset = "0.4.21"
 sha2 = "0.11"
-# Safe killpg for bash timeouts; the workspace forbids unsafe code.
+
 nix = { version = "0.32", default-features = false, features = ["signal", "process"] }
 tempfile = "3.27"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }

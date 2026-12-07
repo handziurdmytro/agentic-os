@@ -4,7 +4,7 @@ type: adr
 title: Irreversible-tool approval and sandbox policy for bash
 summary: No auto-approve flag; non-interactive means deny; bash is Reversible only under bubblewrap with no network, else Irreversible; the bwrap profile never falls back to unconfined.
 tags: [decision, security, sandbox, approval, tools, aos-tools, aos-sandbox, aos-cli]
-related: [adr-0002-event-log-source-of-truth, adr-0013-event-vocabulary-tool-call-protocol, adr-0009-provider-neutral-model-seam, aos-tools, aos-sandbox, aos-harness, aos-cli, invariants]
+related: [adr-0002-event-log-source-of-truth, adr-0013-event-vocabulary-tool-call-protocol, adr-0009-provider-neutral-model-seam, adr-0017-per-call-shell-risk-classification, aos-tools, aos-sandbox, aos-harness, aos-cli, invariants]
 sources: [tasks/T-0041.json, tasks/T-0045.json, tasks/T-0046.json, tasks/T-0047.json, tasks/T-0049.json, tasks/T-0052.json, crates/aos-tools/src/lib.rs, crates/aos-sandbox/src/lib.rs, CLAUDE.md]
 status: draft
 confidence: inferred

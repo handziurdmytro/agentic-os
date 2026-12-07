@@ -4,7 +4,7 @@ type: module
 title: aos-cli
 summary: Binary `aos`: run, resume and events over the in-process harness; bubblewrap by default, bash Reversible only when confined; terminal approver. Composition root for the Anthropic adapter.
 tags: [module, cli, sandbox]
-related: [aos-kernel, aos-api, aos-harness, aos-tools, aos-store, aos-model, aos-llm-provider, aos-sandbox, adr-0009-provider-neutral-model-seam, adr-0011-per-run-spend-ledger, adr-0014-irreversible-tool-approval-and-sandbox-policy, adr-0015-spend-carried-across-resume, resume-sandbox-flags-not-logged]
+related: [aos-kernel, aos-api, aos-ui, aos-harness, aos-tools, aos-store, aos-model, aos-llm-provider, aos-sandbox, adr-0009-provider-neutral-model-seam, adr-0011-per-run-spend-ledger, adr-0014-irreversible-tool-approval-and-sandbox-policy, adr-0015-spend-carried-across-resume, resume-sandbox-flags-not-logged]
 sources: [crates/aos-cli/src/lib.rs, crates/aos-cli/src/main.rs, crates/aos-cli/src/app.rs, crates/aos-cli/src/args.rs, crates/aos-cli/src/approve.rs, crates/aos-cli/src/render.rs, crates/aos-cli/README.md, crates/aos-cli/Cargo.toml, crates/aos-cli/tests/e2e.rs, crates/aos-cli/tests/fixtures, tasks/T-0050.json, tasks/T-0051.json, tasks/T-0052.json]
 status: active
 confidence: verified
@@ -87,15 +87,23 @@ the network.
 - `render_event` cuts tool input and error text to 200 chars (`MAX_LINE_CHARS`); only error text is also
   cut to its first line; the `RunEnded` detail is never cut (untested for multi-line detail) — T-0049,
   2026-11-30; corrected T-0061, 2026-12-04 (the first-line cut never applied to tool input).
-- clap `///` doc comments on Subcommand variants, Args fields and ValueEnum variants stay even where they
-  only restate the name. clap renders them as `--help` text, so they are an exception to the comment
-  policy (ADR-0016); deleting them would change `aos --help` output (T-0061, 2026-12-04). Owner decision
-  open: move help text to `#[arg(help = ...)]` so the policy applies in full.
+- clap help text lives in `#[command(about = ...)]`, `#[arg(help = ...)]` and `#[value(help = ...)]`, not in `///`, so code has no comments; `aos --help` output is unchanged (2026-12-07).
 - The db-inside-workdir check canonicalizes the deepest existing ancestor, so a db directory that does not
   exist yet is still checked, without creating it first — T-0050, 2026-11-30.
 - `--effort` has no default; when absent the provider's own default applies — T-0050, 2026-11-30.
 - `--sandbox` defaults to `bwrap` and `--network` defaults off; the sandbox flags are on both `run` and
   `resume` — T-0052, 2026-12-01.
+
+## Contracts moved from code docs (2026-12-07)
+- `approve::MAX_INPUT_CHARS` is a character count, truncation marker included; longer tool input is cut in the prompt (unchecked). `TerminalApprover` is default-deny: approves only when `interactive` (test: src/approve.rs::tests::non_interactive_denies_without_reading); a join failure, write or read error or poisoned lock denies (unchecked).
+- `AppError::exit_code` is 2 for configuration errors and 1 otherwise; `main.rs` `Failure` code 2 is reserved for them (unchecked). `Deps.ledger` is the same `Arc` the provider was built with, one per process run (ADR-0011) (unchecked).
+- `RunOpts.workdir` is stored as given and canonicalized by `run_task_with`; `network` defaults off; `allow_cmds` is a hazard: unconfined bash runs commands with those token prefixes without approval (unchecked). `check_db_outside` needs a canonical workdir (unchecked). Default db: `$XDG_STATE_HOME/aos/events.db`, else `$HOME/.local/state/aos/events.db`; an empty variable counts as unset (test: src/app.rs::tests::default_db_path_prefers_xdg_state_home).
+- `run` checks in order and opens the log only after the path and model checks; the tool set on resume must match the logged one; `events` prints one JSON line per event (unchecked).
+
+## `aos ui`
+- Each run gets a fresh provider and ledger pair; `ProviderFactory` is called once at launch so a missing API key fails there; the live map entry is removed when the run task ends however it ends; one `GitCheckpoints` per canonical workdir is shared by all runs on it; the session list is newest first by seq-0 time, or the `Forked` time for a fork (unchecked). `UiApprover` approves only on an explicit user decision; a dropped sender denies (unchecked). `ui.rs::run` validates like `aos run` before spawning. Shutdown cancels live runs and waits up to 5 s (unchecked).
+Local control page and JSON API (`crates/aos-cli/src/ui.rs`, `ui/http.rs`); contract for the page is in
+[aos-ui](aos-ui.md). Same flags as `run`; launched with `--sandbox`, `--network`, `--allow-cmd`.
 
 ## Status
 M2 (T-0050): `run`, `resume` and `events` are wired in `app.rs` and `main.rs`; `args.rs` holds the clap

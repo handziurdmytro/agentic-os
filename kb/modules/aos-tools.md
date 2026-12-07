@@ -5,7 +5,7 @@ title: aos-tools
 summary: Model-callable tools with Risk (ReadOnly|Reversible|Irreversible): fs read/edit with staleness check, bash in sandbox, search, git; MCP via rmcp. Seam: Tool.
 tags: [module, tools]
 related: [aos-sandbox, aos-harness, path-canonicalize-dangling-symlink]
-sources: [crates/aos-tools/src/lib.rs, crates/aos-tools/src/path.rs, crates/aos-tools/src/tracker.rs, crates/aos-tools/src/toolset.rs, crates/aos-tools/src/schema.rs, crates/aos-tools/src/fs.rs, crates/aos-tools/src/search.rs, crates/aos-tools/tests/fs.rs, crates/aos-tools/tests/search.rs, crates/aos-tools/src/bash.rs, crates/aos-tools/tests/bash.rs, crates/aos-tools/Cargo.toml, T-0040, T-0043, T-0044, T-0045]
+sources: [crates/aos-tools/src/lib.rs, crates/aos-tools/src/path.rs, crates/aos-tools/src/tracker.rs, crates/aos-tools/src/toolset.rs, crates/aos-tools/src/schema.rs, crates/aos-tools/src/fs.rs, crates/aos-tools/src/search.rs, crates/aos-tools/tests/fs.rs, crates/aos-tools/tests/search.rs, crates/aos-tools/src/bash.rs, crates/aos-tools/src/shell_policy.rs, crates/aos-tools/tests/bash.rs, crates/aos-tools/Cargo.toml, T-0040, T-0043, T-0044, T-0045]
 status: active
 confidence: verified
 last_verified: 2026-12-04@4ab355f
@@ -81,6 +81,11 @@ Seam: `Tool` (spec, execute) — `crates/aos-tools/src/lib.rs`.
   Cross-crate contract: a caller may pass `confined = true` only for a sandbox that confines filesystem
   and network (ADR-0014 requires bubblewrap with no network); the flag is not checked by the tool.
 - Tool failures return is_error tool_result, never an AOS error (check: M2 harness tests).
+- `Risk`: `Reversible` side effects are confined to the sandbox worktree; `Irreversible` ones reach outside (push, publish, network writes). `Risk::Irreversible` calls are never auto-approved and add +1 to the routing rung of a node needing them (unchecked). `Tool::risk_for(ctx, input)` returns risk plus reason for one call and is never lower than what the call can do (unchecked); the spec risk of `Bash` is fixed at construction (test: tests/bash.rs::risk_follows_confinement).
+- `Bash::risk_for` (ADR-0017): confined is `Reversible`; otherwise `shell_policy::classify` against `ctx.root`; unparsable input is `Irreversible` (test: crates/aos-harness/tests/shell.rs::reversible_command_runs_without_approval). `classify` is `Reversible` only when every write lands on a non-ignored, non-`.git`, symlink-free path strictly inside the workdir, or the command starts with an `extra_allow` prefix, and every non-`echo`/`printf` argument and input redirect stays inside the workdir; anything unproven is `Irreversible` with a reason (tests: src/shell_policy.rs::tests::table, src/shell_policy.rs::tests::gitignored_and_git_targets_rejected).
+- Hazard: commands starting with an `extra_allow` token prefix run unconfined without approval (test: src/shell_policy.rs::tests::extra_allow_matches_token_prefix). Hazard: `Bash::new` `confined` must be true only when the sandbox confines filesystem and network; not checked. Timeout is clamped to `1..=max_timeout_secs` (test: tests/bash.rs::bash_passes_argv_and_clamps_timeout). A sandbox failure is an `is_error` result (test: tests/bash.rs::sandbox_failure_is_tool_error).
+- `ToolOutput.shell` (the `ShellRecord`) is set only by shell tools; the harness logs it as `ShellExecuted` (test: crates/aos-harness/tests/shell.rs::bash_call_logs_shell_executed_before_finished).
+- `read_file` records the file digest for the staleness check (test: tests/fs.rs::edit_after_external_change_is_stale); `search` output is sorted by root-relative path and honours `.gitignore` without a git repo (tests: tests/search.rs::search_finds_matches_sorted, tests/search.rs::search_respects_gitignore); `list_files` sorted and globbed (test: tests/search.rs::list_files_sorted_and_globbed); `ToolSet::specs` and `names` keep insertion order (test: src/toolset.rs::tests::specs_keep_insertion_order); all built-in schemas pass `check_strict_schema` (tests: tests/fs.rs::schemas_are_strict, tests/search.rs::schemas_are_strict).
 
 ## Status
 M0: trait + types. T-0040 (M2): ToolContext root, path confinement, ReadTracker, ToolSet, strict
