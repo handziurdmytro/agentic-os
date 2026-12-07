@@ -1,18 +1,36 @@
 #![forbid(unsafe_code)]
 
-use aos_core::{BoxFuture, Budget, NodeId, RequestId, TaskGraph};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use aos_core::{
+    BoxFuture, Budget, Complexity, Effort, MicroUsd, ModelRef, NodeId, RequestId, Risk, Scope,
+    TaskGraph, TaskNode,
+};
+use aos_model::{ChatMessage, ChatRequest, Cost, ModelProvider, Part, Role, StopReason};
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
-    #[error("not implemented yet: {0}")]
-    Unimplemented(&'static str),
+    #[error(transparent)]
+    Model(#[from] aos_model::Error),
+    #[error("planner model {0} is not served by the provider")]
+    UnknownModel(String),
+    #[error("invalid planner model id: {0}")]
+    BadModel(String),
+    #[error("the planner returned an invalid plan twice: {}", .0.join("; "))]
+    InvalidPlan(Vec<String>),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// Invariant: `budget` is the whole request's ceiling (unchecked).
+pub const MAX_NODES: usize = 8;
+pub const DEFAULT_MODEL: &str = "claude-opus-5-5";
+const MAX_OUTPUT_TOKENS: u32 = 16000;
+const NODE_KIND: &str = "agent";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlanRequest {
     pub request: RequestId,
@@ -20,10 +38,28 @@ pub struct PlanRequest {
     pub budget: Budget,
 }
 
-/// A structural problem in a graph.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplanRequest {
+    pub plan: PlanRequest,
+    pub graph: TaskGraph,
+    pub passed: Vec<NodeId>,
+    pub failed: NodeId,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Plan {
+    pub graph: TaskGraph,
+    pub cost: MicroUsd,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum GraphError {
+    Empty,
+    TooManyNodes {
+        count: usize,
+    },
     DuplicateId {
         id: NodeId,
     },
@@ -34,28 +70,722 @@ pub enum GraphError {
     Cycle {
         nodes: Vec<NodeId>,
     },
-    /// Two nodes that may run in parallel have overlapping write scopes.
-    ScopeOverlap {
-        a: NodeId,
-        b: NodeId,
+    NoVerify {
+        node: NodeId,
     },
+    NoAcceptance {
+        node: NodeId,
+    },
+    #[serde(other)]
+    Unknown,
 }
 
-/// Returns every problem found: cycles, duplicate ids, unknown deps, overlapping write scopes of
-/// parallel nodes. No graph reaches the kernel without passing it (unchecked).
+impl std::fmt::Display for GraphError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            GraphError::Empty => write!(f, "the graph has no nodes"),
+            GraphError::TooManyNodes { count } => {
+                write!(f, "{count} nodes; at most {MAX_NODES} are allowed")
+            }
+            GraphError::DuplicateId { id } => write!(f, "duplicate node id {id}"),
+            GraphError::UnknownDep { node, dep } => {
+                write!(f, "node {node} depends on unknown node {dep}")
+            }
+            GraphError::Cycle { nodes } => {
+                let ids: Vec<&str> = nodes.iter().map(NodeId::as_str).collect();
+                write!(f, "dependency cycle through {}", ids.join(", "))
+            }
+            GraphError::NoVerify { node } => write!(f, "node {node} has no verify command"),
+            GraphError::NoAcceptance { node } => {
+                write!(f, "node {node} has no acceptance criterion")
+            }
+            GraphError::Unknown => write!(f, "unknown graph error"),
+        }
+    }
+}
+
 pub fn validate(graph: &TaskGraph) -> std::result::Result<(), Vec<GraphError>> {
-    let _ = graph;
-    todo!("M3: aos-planner graph validation")
+    validate_against(graph, &BTreeSet::new())
+}
+
+pub fn validate_against(
+    graph: &TaskGraph,
+    external: &BTreeSet<NodeId>,
+) -> std::result::Result<(), Vec<GraphError>> {
+    let mut errors = Vec::new();
+    if graph.nodes.is_empty() {
+        errors.push(GraphError::Empty);
+    }
+    if graph.nodes.len() > MAX_NODES {
+        errors.push(GraphError::TooManyNodes {
+            count: graph.nodes.len(),
+        });
+    }
+    let mut ids = BTreeSet::new();
+    for n in &graph.nodes {
+        if !ids.insert(n.id.clone()) || external.contains(&n.id) {
+            errors.push(GraphError::DuplicateId { id: n.id.clone() });
+        }
+        if n.verify.iter().all(|c| c.trim().is_empty()) {
+            errors.push(GraphError::NoVerify { node: n.id.clone() });
+        }
+        if n.acceptance.iter().all(|a| a.trim().is_empty()) {
+            errors.push(GraphError::NoAcceptance { node: n.id.clone() });
+        }
+    }
+    for n in &graph.nodes {
+        for d in &n.deps {
+            if !ids.contains(d) && !external.contains(d) {
+                errors.push(GraphError::UnknownDep {
+                    node: n.id.clone(),
+                    dep: d.clone(),
+                });
+            }
+        }
+    }
+    if let Some(nodes) = find_cycle(graph, &ids) {
+        errors.push(GraphError::Cycle { nodes });
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
+    }
+}
+
+fn find_cycle(graph: &TaskGraph, ids: &BTreeSet<NodeId>) -> Option<Vec<NodeId>> {
+    let mut indegree: BTreeMap<&NodeId, usize> = ids.iter().map(|id| (id, 0)).collect();
+    let mut dependents: BTreeMap<&NodeId, Vec<&NodeId>> = BTreeMap::new();
+    let mut seen = BTreeSet::new();
+    for n in &graph.nodes {
+        if !seen.insert(&n.id) {
+            continue;
+        }
+        let deps: BTreeSet<&NodeId> = n.deps.iter().filter(|d| ids.contains(*d)).collect();
+        if let Some(count) = indegree.get_mut(&n.id) {
+            *count = deps.len();
+        }
+        for d in deps {
+            dependents.entry(d).or_default().push(&n.id);
+        }
+    }
+    let mut queue: Vec<&NodeId> = indegree
+        .iter()
+        .filter(|(_, c)| **c == 0)
+        .map(|(id, _)| *id)
+        .collect();
+    while let Some(id) = queue.pop() {
+        for next in dependents.get(id).into_iter().flatten() {
+            if let Some(count) = indegree.get_mut(next) {
+                *count = count.saturating_sub(1);
+                if *count == 0 {
+                    queue.push(next);
+                }
+            }
+        }
+        indegree.remove(id);
+    }
+    if indegree.is_empty() {
+        None
+    } else {
+        Some(indegree.into_keys().cloned().collect())
+    }
 }
 
 pub trait Planner: Send + Sync {
-    fn plan(&self, request: PlanRequest) -> BoxFuture<'_, Result<TaskGraph>>;
-    /// Re-decomposes `failed` after two consecutive verification failures. Never replaces the
-    /// passed part of `graph` (unchecked).
-    fn replan<'a>(
-        &'a self,
-        graph: &'a TaskGraph,
-        failed: &'a NodeId,
-        reason: &'a str,
-    ) -> BoxFuture<'a, Result<TaskGraph>>;
+    fn plan(&self, request: PlanRequest) -> BoxFuture<'_, Result<Plan>>;
+    fn replan(&self, request: ReplanRequest) -> BoxFuture<'_, Result<Plan>>;
+}
+
+const SYSTEM_PROMPT: &str = "You are the planner of a coding agent system. \
+You decompose one software request into a small graph of task nodes. \
+Each node is executed by a separate coding agent working in the same directory, \
+in dependency order, and is accepted only if all of its verify commands exit 0.\n\
+Rules:\n\
+- Use between 1 and 8 nodes. Prefer fewer: one node is right for a small request.\n\
+- Each node is small and independently verifiable: one coherent change with a clear goal.\n\
+- `id` is short kebab-case, unique in the graph. `deps` lists ids of nodes that must pass first; no cycles.\n\
+- `goal` says what to do; `acceptance` lists 1 to 5 checkable criteria.\n\
+- `verify` is mandatory: shell commands (sh -c) run from the working directory that exit 0 if and only if \
+the node is done. They must be deterministic, quick, need no network and no user input. \
+Prefer the project's existing test or build commands (cargo test, npm test, make check, pytest) scoped to the change; \
+otherwise use test, grep -q, diff or a short script. Never use a command that always succeeds.\n\
+- `complexity` 1 to 5: 1 mechanical one-file edit, 2 known pattern in two files, 3 feature inside one module, \
+4 cross-module design or ambiguous spec, 5 architecture, security or concurrency.\n\
+- `risk`: low (local, easily reverted), medium (shared code or public API), high (irreversible operations or security).\n\
+Return only the JSON object described by the schema.";
+
+pub fn plan_schema() -> Value {
+    let strings = json!({"type": "array", "items": {"type": "string"}});
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["nodes"],
+        "properties": {
+            "nodes": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["id", "title", "goal", "acceptance", "verify", "complexity", "risk", "deps"],
+                    "properties": {
+                        "id": {"type": "string"},
+                        "title": {"type": "string"},
+                        "goal": {"type": "string"},
+                        "acceptance": strings,
+                        "verify": strings,
+                        "complexity": {"type": "integer"},
+                        "risk": {"type": "string", "enum": ["low", "medium", "high"]},
+                        "deps": strings
+                    }
+                }
+            }
+        }
+    })
+}
+
+#[derive(Debug, Deserialize)]
+struct DraftPlan {
+    nodes: Vec<DraftNode>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DraftNode {
+    id: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    goal: String,
+    #[serde(default)]
+    acceptance: Vec<String>,
+    #[serde(default)]
+    verify: Vec<String>,
+    complexity: i64,
+    risk: String,
+    #[serde(default)]
+    deps: Vec<String>,
+}
+
+fn strip_fences(text: &str) -> &str {
+    let t = text.trim();
+    let Some(rest) = t.strip_prefix("```") else {
+        return t;
+    };
+    let rest = rest.split_once('\n').map_or(rest, |(_, body)| body);
+    rest.trim_end().strip_suffix("```").unwrap_or(rest).trim()
+}
+
+pub fn parse_plan(
+    request: &RequestId,
+    text: &str,
+    external: &BTreeSet<NodeId>,
+) -> std::result::Result<TaskGraph, Vec<String>> {
+    let draft: DraftPlan = serde_json::from_str(strip_fences(text))
+        .map_err(|e| vec![format!("the response is not valid plan JSON: {e}")])?;
+    let mut issues = Vec::new();
+    let mut nodes = Vec::with_capacity(draft.nodes.len());
+    for (i, d) in draft.nodes.into_iter().enumerate() {
+        let id = match NodeId::new(d.id.trim()) {
+            Ok(id) => id,
+            Err(_) => {
+                issues.push(format!("node #{} has an empty id", i + 1));
+                continue;
+            }
+        };
+        let complexity = match u8::try_from(d.complexity)
+            .ok()
+            .and_then(|c| Complexity::new(c).ok())
+        {
+            Some(c) => c,
+            None => {
+                issues.push(format!(
+                    "node {id}: complexity {} is not in 1..=5",
+                    d.complexity
+                ));
+                continue;
+            }
+        };
+        let risk = match d.risk.as_str() {
+            "low" => Risk::Low,
+            "medium" => Risk::Medium,
+            "high" => Risk::High,
+            other => {
+                issues.push(format!("node {id}: unknown risk {other:?}"));
+                continue;
+            }
+        };
+        let mut deps = Vec::with_capacity(d.deps.len());
+        for dep in d.deps {
+            match NodeId::new(dep.trim()) {
+                Ok(dep) => deps.push(dep),
+                Err(_) => issues.push(format!("node {id}: empty dependency id")),
+            }
+        }
+        let title = if d.title.trim().is_empty() {
+            id.to_string()
+        } else {
+            d.title
+        };
+        nodes.push(TaskNode {
+            id,
+            title,
+            kind: NODE_KIND.to_owned(),
+            goal: d.goal,
+            acceptance: d.acceptance,
+            scope: Scope::default(),
+            deps,
+            complexity,
+            risk,
+            verify: d
+                .verify
+                .into_iter()
+                .filter(|c| !c.trim().is_empty())
+                .collect(),
+            kb_refs: Vec::new(),
+            budget: Budget::default(),
+        });
+    }
+    let graph = TaskGraph {
+        request: request.clone(),
+        nodes,
+    };
+    if let Err(errors) = validate_against(&graph, external) {
+        issues.extend(errors.iter().map(ToString::to_string));
+    }
+    if issues.is_empty() {
+        Ok(graph)
+    } else {
+        Err(issues)
+    }
+}
+
+pub struct LlmPlanner {
+    provider: Arc<dyn ModelProvider>,
+    model: ModelRef,
+    effort: Effort,
+}
+
+impl LlmPlanner {
+    pub fn new(provider: Arc<dyn ModelProvider>) -> Result<Self> {
+        Self::with_model(provider, DEFAULT_MODEL)
+    }
+
+    pub fn with_model(provider: Arc<dyn ModelProvider>, model: &str) -> Result<Self> {
+        if provider.capabilities(model).is_none() {
+            return Err(Error::UnknownModel(model.to_owned()));
+        }
+        let effort = if model.contains("sonnet") || model.contains("haiku") {
+            Effort::Medium
+        } else {
+            Effort::High
+        };
+        let model = ModelRef::new(provider.provider().clone(), model)
+            .map_err(|e| Error::BadModel(e.to_string()))?;
+        Ok(Self {
+            provider,
+            model,
+            effort,
+        })
+    }
+
+    pub fn model(&self) -> &ModelRef {
+        &self.model
+    }
+
+    pub fn effort(&self) -> Effort {
+        self.effort
+    }
+
+    fn request(&self, messages: Vec<ChatMessage>) -> ChatRequest {
+        ChatRequest {
+            model: self.model.clone(),
+            system: vec![Part::Text {
+                text: SYSTEM_PROMPT.to_owned(),
+            }],
+            messages,
+            tools: Vec::new(),
+            max_output_tokens: MAX_OUTPUT_TOKENS,
+            effort: Some(self.effort),
+            output_schema: Some(plan_schema()),
+            cache: Vec::new(),
+            advisor: None,
+        }
+    }
+
+    async fn ask(
+        &self,
+        request: &RequestId,
+        prompt: String,
+        external: &BTreeSet<NodeId>,
+    ) -> Result<Plan> {
+        let mut messages = vec![user(prompt)];
+        let mut cost = MicroUsd(0);
+        let mut issues = Vec::new();
+        for round in 0..2 {
+            if round == 1 {
+                messages.push(user(format!(
+                    "The plan was rejected:\n- {}\nReturn a corrected plan as the JSON object only.",
+                    issues.join("\n- ")
+                )));
+            }
+            let resp = self.provider.send(self.request(messages.clone())).await?;
+            if let Cost::Priced(c) = resp.cost {
+                cost = cost.saturating_add(c);
+            }
+            let text: String = resp
+                .parts
+                .iter()
+                .filter_map(|p| match p {
+                    Part::Text { text } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect();
+            let parsed = if resp.stop == StopReason::MaxTokens {
+                Err(vec![
+                    "the response was cut off at the output token limit; use fewer, shorter nodes"
+                        .to_owned(),
+                ])
+            } else {
+                parse_plan(request, &text, external)
+            };
+            match parsed {
+                Ok(graph) => return Ok(Plan { graph, cost }),
+                Err(found) => issues = found,
+            }
+            messages.push(ChatMessage {
+                role: Role::Assistant,
+                parts: resp.parts,
+            });
+        }
+        Err(Error::InvalidPlan(issues))
+    }
+}
+
+fn user(text: String) -> ChatMessage {
+    ChatMessage {
+        role: Role::User,
+        parts: vec![Part::Text { text }],
+    }
+}
+
+fn describe(node: &TaskNode) -> String {
+    format!(
+        "- {} ({}): {}\n  verify: {}",
+        node.id,
+        node.title,
+        node.goal,
+        node.verify.join(" && ")
+    )
+}
+
+impl Planner for LlmPlanner {
+    fn plan(&self, request: PlanRequest) -> BoxFuture<'_, Result<Plan>> {
+        Box::pin(async move {
+            let prompt = format!(
+                "Request:\n{}\n\nDecompose it into task nodes.",
+                request.text
+            );
+            self.ask(&request.request, prompt, &BTreeSet::new()).await
+        })
+    }
+
+    fn replan(&self, request: ReplanRequest) -> BoxFuture<'_, Result<Plan>> {
+        Box::pin(async move {
+            let passed: BTreeSet<NodeId> = request.passed.iter().cloned().collect();
+            let done: Vec<String> = request
+                .graph
+                .nodes
+                .iter()
+                .filter(|n| passed.contains(&n.id))
+                .map(describe)
+                .collect();
+            let failed: Vec<String> = request
+                .graph
+                .nodes
+                .iter()
+                .filter(|n| n.id == request.failed)
+                .map(describe)
+                .collect();
+            let pending: Vec<String> = request
+                .graph
+                .nodes
+                .iter()
+                .filter(|n| !passed.contains(&n.id) && n.id != request.failed)
+                .map(describe)
+                .collect();
+            let or_none = |v: Vec<String>| {
+                if v.is_empty() {
+                    "(none)".to_owned()
+                } else {
+                    v.join("\n")
+                }
+            };
+            let prompt = format!(
+                "Request:\n{}\n\nThese nodes already passed verification; their work is in the directory and must not be redone:\n{}\n\n\
+This node failed verification on every attempt:\n{}\nLast failure:\n{}\n\n\
+These nodes were not started and are dropped unless you plan them again:\n{}\n\n\
+Plan all the remaining work as a new graph. Use new ids that differ from all ids above. \
+`deps` may name the passed nodes. Split or restate the failed node so each part is achievable and verifiable.",
+                request.plan.text,
+                or_none(done),
+                or_none(failed),
+                request.reason,
+                or_none(pending)
+            );
+            let external: BTreeSet<NodeId> =
+                request.graph.nodes.iter().map(|n| n.id.clone()).collect();
+            let mut plan = self.ask(&request.plan.request, prompt, &external).await?;
+            for node in &mut plan.graph.nodes {
+                node.deps.retain(|d| {
+                    !request.graph.nodes.iter().any(|n| &n.id == d) || request.passed.contains(d)
+                });
+            }
+            Ok(plan)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aos_core::ProviderId;
+    use aos_model::fake::FakeProvider;
+    use aos_model::{ChatResponse, ModelCapabilities, Usage};
+
+    fn caps() -> ModelCapabilities {
+        ModelCapabilities {
+            context_window: 1_000_000,
+            max_output: 128_000,
+            tool_use: true,
+            effort: true,
+            prompt_cache: true,
+            advisor: false,
+            structured_output: true,
+            exact_token_count: false,
+        }
+    }
+
+    fn fake() -> Arc<FakeProvider> {
+        Arc::new(
+            FakeProvider::new(ProviderId::new("fake").unwrap(), 0)
+                .with_model(DEFAULT_MODEL, caps())
+                .with_model("claude-sonnet-5-5", caps()),
+        )
+    }
+
+    fn reply(text: &str, cost: u64) -> aos_model::Result<ChatResponse> {
+        Ok(ChatResponse {
+            model: ModelRef::new(ProviderId::new("fake").unwrap(), DEFAULT_MODEL).unwrap(),
+            parts: vec![Part::Text { text: text.into() }],
+            stop: StopReason::EndTurn,
+            usage: Usage::default(),
+            cost: Cost::Priced(MicroUsd(cost)),
+        })
+    }
+
+    fn node_json(id: &str, deps: &[&str]) -> Value {
+        json!({
+            "id": id, "title": format!("do {id}"), "goal": "g", "acceptance": ["a"],
+            "verify": ["true"], "complexity": 2, "risk": "low", "deps": deps
+        })
+    }
+
+    fn plan_text(nodes: Vec<Value>) -> String {
+        json!({ "nodes": nodes }).to_string()
+    }
+
+    fn req() -> PlanRequest {
+        PlanRequest {
+            request: RequestId::new("r1").unwrap(),
+            text: "make it so".into(),
+            budget: Budget::default(),
+        }
+    }
+
+    fn graph_node(id: &str, deps: &[&str]) -> TaskNode {
+        TaskNode {
+            id: NodeId::new(id).unwrap(),
+            title: id.into(),
+            kind: NODE_KIND.into(),
+            goal: "g".into(),
+            acceptance: vec!["a".into()],
+            scope: Scope::default(),
+            deps: deps.iter().map(|d| NodeId::new(*d).unwrap()).collect(),
+            complexity: Complexity::new(1).unwrap(),
+            risk: Risk::Low,
+            verify: vec!["true".into()],
+            kb_refs: vec![],
+            budget: Budget::default(),
+        }
+    }
+
+    fn graph(nodes: Vec<TaskNode>) -> TaskGraph {
+        TaskGraph {
+            request: RequestId::new("r").unwrap(),
+            nodes,
+        }
+    }
+
+    #[test]
+    fn validate_accepts_dag() {
+        let g = graph(vec![
+            graph_node("a", &[]),
+            graph_node("b", &["a"]),
+            graph_node("c", &["a", "b"]),
+        ]);
+        assert_eq!(validate(&g), Ok(()));
+    }
+
+    #[test]
+    fn validate_reports_duplicates_unknown_deps_and_cycles() {
+        let g = graph(vec![
+            graph_node("a", &["c"]),
+            graph_node("a", &[]),
+            graph_node("b", &["zz"]),
+            graph_node("c", &["d"]),
+            graph_node("d", &["c"]),
+        ]);
+        let errors = validate(&g).unwrap_err();
+        assert!(errors.contains(&GraphError::DuplicateId {
+            id: NodeId::new("a").unwrap()
+        }));
+        assert!(errors.contains(&GraphError::UnknownDep {
+            node: NodeId::new("b").unwrap(),
+            dep: NodeId::new("zz").unwrap()
+        }));
+        let cycle = errors
+            .iter()
+            .find_map(|e| match e {
+                GraphError::Cycle { nodes } => Some(nodes.clone()),
+                _ => None,
+            })
+            .unwrap();
+        assert!(cycle.contains(&NodeId::new("c").unwrap()));
+        assert!(cycle.contains(&NodeId::new("d").unwrap()));
+        assert!(!cycle.contains(&NodeId::new("b").unwrap()));
+    }
+
+    #[test]
+    fn validate_rejects_empty_and_missing_verify() {
+        assert_eq!(validate(&graph(vec![])), Err(vec![GraphError::Empty]));
+        let mut n = graph_node("a", &[]);
+        n.verify = vec![" ".into()];
+        assert_eq!(
+            validate(&graph(vec![n])),
+            Err(vec![GraphError::NoVerify {
+                node: NodeId::new("a").unwrap()
+            }])
+        );
+    }
+
+    #[test]
+    fn validate_against_allows_external_deps() {
+        let g = graph(vec![graph_node("b", &["a"])]);
+        let ext: BTreeSet<NodeId> = [NodeId::new("a").unwrap()].into();
+        assert_eq!(validate_against(&g, &ext), Ok(()));
+        let clash = graph(vec![graph_node("a", &[])]);
+        assert!(validate_against(&clash, &ext).is_err());
+    }
+
+    #[test]
+    fn unknown_graph_error_deserializes() {
+        let e: GraphError = serde_json::from_str(r#"{"kind":"from_the_future"}"#).unwrap();
+        assert_eq!(e, GraphError::Unknown);
+    }
+
+    #[test]
+    fn parse_strips_fences() {
+        let text = format!("```json\n{}\n```", plan_text(vec![node_json("a", &[])]));
+        let g = parse_plan(&RequestId::new("r").unwrap(), &text, &BTreeSet::new()).unwrap();
+        assert_eq!(g.nodes.len(), 1);
+        assert_eq!(g.nodes[0].kind, NODE_KIND);
+    }
+
+    #[tokio::test]
+    async fn valid_plan_first_try() {
+        let f = fake();
+        f.push(reply(
+            &plan_text(vec![node_json("a", &[]), node_json("b", &["a"])]),
+            7,
+        ));
+        let planner = LlmPlanner::new(f.clone()).unwrap();
+        let plan = planner.plan(req()).await.unwrap();
+        assert_eq!(plan.graph.nodes.len(), 2);
+        assert_eq!(plan.graph.request.as_str(), "r1");
+        assert_eq!(plan.cost, MicroUsd(7));
+        let sent = f.requests();
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].output_schema.is_some());
+        assert!(sent[0].tools.is_empty());
+        assert_eq!(sent[0].effort, Some(Effort::High));
+        assert_eq!(sent[0].model.model, DEFAULT_MODEL);
+    }
+
+    #[tokio::test]
+    async fn invalid_then_valid_retries_with_errors() {
+        let f = fake();
+        f.push(reply("not json", 1));
+        f.push(reply(&plan_text(vec![node_json("a", &[])]), 2));
+        let planner = LlmPlanner::with_model(f.clone(), "claude-sonnet-5-5").unwrap();
+        let plan = planner.plan(req()).await.unwrap();
+        assert_eq!(plan.cost, MicroUsd(3));
+        let sent = f.requests();
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[1].effort, Some(Effort::Medium));
+        assert_eq!(sent[1].messages.len(), 3);
+        let Part::Text { text } = &sent[1].messages[2].parts[0] else {
+            panic!("expected text");
+        };
+        assert!(text.contains("not valid plan JSON"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn cycle_rejected_twice_is_typed_error() {
+        let f = fake();
+        let cyclic = plan_text(vec![node_json("a", &["b"]), node_json("b", &["a"])]);
+        f.push(reply(&cyclic, 1));
+        f.push(reply(&cyclic, 1));
+        let planner = LlmPlanner::new(f.clone()).unwrap();
+        let err = planner.plan(req()).await.unwrap_err();
+        let Error::InvalidPlan(issues) = err else {
+            panic!("expected InvalidPlan, got {err:?}");
+        };
+        assert!(issues.iter().any(|i| i.contains("cycle")), "{issues:?}");
+        assert_eq!(f.requests().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn replan_keeps_deps_on_passed_nodes_only() {
+        let f = fake();
+        f.push(reply(
+            &plan_text(vec![node_json("b2", &["a"]), node_json("b3", &["b2"])]),
+            1,
+        ));
+        let planner = LlmPlanner::new(f.clone()).unwrap();
+        let old = graph(vec![graph_node("a", &[]), graph_node("b", &["a"])]);
+        let plan = planner
+            .replan(ReplanRequest {
+                plan: req(),
+                graph: old,
+                passed: vec![NodeId::new("a").unwrap()],
+                failed: NodeId::new("b").unwrap(),
+                reason: "boom".into(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(plan.graph.nodes.len(), 2);
+        assert_eq!(plan.graph.nodes[0].deps, vec![NodeId::new("a").unwrap()]);
+        let Part::Text { text } = &f.requests()[0].messages[0].parts[0] else {
+            panic!("expected text");
+        };
+        assert!(text.contains("boom"));
+    }
+
+    #[test]
+    fn unknown_model_rejected() {
+        assert!(matches!(
+            LlmPlanner::with_model(fake(), "nope"),
+            Err(Error::UnknownModel(_))
+        ));
+    }
 }

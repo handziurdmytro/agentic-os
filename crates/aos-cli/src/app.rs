@@ -9,7 +9,7 @@ use aos_harness::state::SessionState;
 use aos_harness::{AgentLoop, CancelToken, Checkpointer, RunOutcome, RunSpec};
 use aos_model::ModelProvider;
 use aos_model::spend::{SpendError, SpendLedger};
-use aos_sandbox::{Confinement, LocalSandbox, Sandbox, SandboxSpec};
+use aos_sandbox::{Confinement, LocalSandbox, Sandbox, SandboxId, SandboxSpec};
 use aos_store::{EventLog, SqliteEventLog};
 use aos_tools::bash::Bash;
 use aos_tools::fs::{EditFile, ReadFile, WriteFile};
@@ -51,6 +51,8 @@ pub enum AppError {
     Tools(#[from] aos_tools::Error),
     #[error(transparent)]
     Spend(#[from] SpendError),
+    #[error(transparent)]
+    Kernel(#[from] aos_kernel::Error),
     #[error("budget exhausted: session already spent {spent} of {cap}")]
     BudgetExhausted { spent: String, cap: String },
 }
@@ -233,9 +235,15 @@ pub(crate) async fn build_loop(
     cfg: &SandboxConfig,
     hooks: RunHooks,
 ) -> Result<AgentLoop, AppError> {
-    let choice = cfg.choice;
-    let network = cfg.network;
-    let confinement = match choice {
+    let (sandbox, id) = create_sandbox(workdir, cfg).await?;
+    loop_in(deps, log, workdir, cfg, sandbox, id, hooks)
+}
+
+pub(crate) async fn create_sandbox(
+    workdir: &Path,
+    cfg: &SandboxConfig,
+) -> Result<(Arc<LocalSandbox>, SandboxId), AppError> {
+    let confinement = match cfg.choice {
         SandboxChoice::None => Confinement::None,
         SandboxChoice::Bwrap => Confinement::Bubblewrap {
             extra_ro_paths: cfg.ro_paths.clone(),
@@ -247,7 +255,7 @@ pub(crate) async fn build_loop(
             repo: workdir.to_path_buf(),
             base_rev: None,
             confinement,
-            network,
+            network: cfg.network,
             max_memory_bytes: None,
         })
         .await
@@ -255,6 +263,20 @@ pub(crate) async fn build_loop(
             aos_sandbox::Error::Unavailable(reason) => AppError::SandboxUnavailable(reason),
             other => AppError::Sandbox(other),
         })?;
+    Ok((sandbox, id))
+}
+
+pub(crate) fn loop_in(
+    deps: &Deps,
+    log: Arc<dyn EventLog>,
+    workdir: &Path,
+    cfg: &SandboxConfig,
+    sandbox: Arc<LocalSandbox>,
+    id: SandboxId,
+    hooks: RunHooks,
+) -> Result<AgentLoop, AppError> {
+    let choice = cfg.choice;
+    let network = cfg.network;
     let tracker = Arc::new(ReadTracker::new());
     let tools = ToolSet::new(vec![
         Arc::new(ReadFile::new(tracker.clone())),

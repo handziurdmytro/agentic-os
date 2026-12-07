@@ -702,3 +702,62 @@ async fn rollback_plan_matches_rollback() {
     assert!(!ui.work.path().join("b.txt").exists());
     assert_eq!(read(ui.work.path(), "a.txt"), "v1");
 }
+
+#[tokio::test]
+async fn solve_plans_runs_verifies_and_reports() {
+    let ui = start(SandboxChoice::None).await;
+    let plan = json!({"nodes": [{
+        "id": "a", "title": "make a", "goal": "write a.txt", "acceptance": ["a.txt exists"],
+        "verify": ["test -f a.txt"], "complexity": 1, "risk": "low", "deps": []
+    }]});
+    ui.fake.push(done(&plan.to_string()));
+    ui.fake.push(tool(
+        "w1",
+        "write_file",
+        json!({"path": "a.txt", "content": "x"}),
+    ));
+    ui.fake.push(done("written"));
+    let (st, _) = ui
+        .post(
+            "/api/solve",
+            json!({"text": " ", "workdir": ui.work.path()}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, v) = ui
+        .post(
+            "/api/solve",
+            json!({"text": "make a.txt", "workdir": ui.work.path(), "planner_model": MODEL}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    let id = v["request"].as_str().unwrap().to_owned();
+    let mut outcome = Value::Null;
+    for _ in 0..400 {
+        let (st, o) = ui.get(&format!("/api/requests/{id}")).await;
+        assert_eq!(st, StatusCode::OK, "{o}");
+        if o["status"] != "planning" && o["status"] != "running" {
+            outcome = o;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(outcome["status"], "verified", "{outcome}");
+    assert_eq!(outcome["verified"], true);
+    assert_eq!(outcome["nodes"][0]["attempts"][0]["model"], MODEL);
+    assert_eq!(read(ui.work.path(), "a.txt"), "x");
+    let kinds: Vec<String> = ui
+        .events(&id)
+        .await
+        .iter()
+        .map(|e| kind(e).to_owned())
+        .collect();
+    assert_eq!(
+        kinds,
+        ["request_received", "node_routed", "verified", "run_ended"]
+    );
+    let s = ui.wait_state(&id, "completed").await;
+    assert_eq!(s["task"], "make a.txt");
+    let (st, _) = ui.get("/api/requests/nope").await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+}

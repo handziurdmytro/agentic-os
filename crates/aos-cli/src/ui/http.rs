@@ -15,7 +15,9 @@ use serde::de::DeserializeOwned;
 use serde_json::json;
 use tokio::net::TcpListener;
 
-use super::{MessageRequest, ResumeRequest, RollbackRequest, RunRequest, UiError, UiState};
+use super::{
+    MessageRequest, ResumeRequest, RollbackRequest, RunRequest, SolveRequest, UiError, UiState,
+};
 use crate::app::AppError;
 
 const PAGE: &str = include_str!("../../../../ui/viewer.html");
@@ -135,6 +137,22 @@ async fn start_run(State(st): State<Arc<UiState>>, bytes: Bytes) -> ApiResult {
     ))
 }
 
+async fn start_solve(State(st): State<Arc<UiState>>, bytes: Bytes) -> ApiResult {
+    let req: SolveRequest = body(&bytes)?;
+    let request = st.start_solve(req).await?;
+    Ok(json_with(
+        StatusCode::CREATED,
+        json!({ "request": request }),
+    ))
+}
+
+async fn request(
+    State(st): State<Arc<UiState>>,
+    id: Result<Path<String>, PathRejection>,
+) -> ApiResult {
+    Ok(json_with(StatusCode::OK, st.request(&path(id)?)?))
+}
+
 async fn stop(
     State(st): State<Arc<UiState>>,
     id: Result<Path<String>, PathRejection>,
@@ -239,6 +257,8 @@ pub fn router(state: Arc<UiState>) -> Router {
         .route("/api/sessions/{id}/rollback-points", get(rollback_points))
         .route("/api/sessions/{id}/rollback-plan", get(rollback_plan))
         .route("/api/runs", post(start_run))
+        .route("/api/solve", post(start_solve))
+        .route("/api/requests/{id}", get(request))
         .route("/api/approvals", get(approvals))
         .route("/api/approvals/{session}/{call_id}", post(decide))
         .fallback(not_found)

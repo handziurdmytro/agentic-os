@@ -18,6 +18,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::app::{self, AppError, Deps, RunHooks, RunOpts, SandboxConfig};
 use crate::args::SandboxChoice;
+use crate::solve::{self, SolveRunOpts};
+use aos_kernel::{Progress, SolveOpts, SolveOutcome, SolveStatus};
 use approvals::{Approvals, PendingApproval};
 
 pub const MODELS: [&str; 3] = ["claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5"];
@@ -98,6 +100,14 @@ pub struct MessageRequest {
     pub text: String,
     #[serde(default)]
     pub max_turns: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SolveRequest {
+    pub text: String,
+    pub workdir: String,
+    #[serde(default)]
+    pub planner_model: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -189,6 +199,7 @@ pub struct UiState {
     approvals: Approvals,
     checkpoints: Mutex<HashMap<PathBuf, Arc<GitCheckpoints>>>,
     summaries: Mutex<HashMap<String, Cached>>,
+    requests: Arc<Mutex<HashMap<String, SolveOutcome>>>,
 }
 
 fn random_token() -> Result<String, AppError> {
@@ -254,6 +265,10 @@ fn summarize(events: &[Event], last_seq: u64) -> Cached {
                 summary.task = task.clone();
                 summary.model = model.model.clone();
                 summary.workdir = workdir.clone();
+            }
+            EventKind::RequestReceived { text, .. } => {
+                summary.task = text.clone();
+                summary.model = "solve".to_owned();
             }
             EventKind::ModelResponded { spend, .. } => {
                 summary.cost_micro_usd = summary.cost_micro_usd.saturating_add(spend.cost.0);
@@ -338,6 +353,7 @@ impl UiState {
             approvals: Approvals::default(),
             checkpoints: Mutex::default(),
             summaries: Mutex::default(),
+            requests: Arc::default(),
         }))
     }
 
@@ -513,6 +529,59 @@ impl UiState {
             async move { agent.start(spec, &|_: &Event| {}).await },
         );
         Ok(session)
+    }
+
+    pub async fn start_solve(&self, req: SolveRequest) -> Result<String, UiError> {
+        if req.text.trim().is_empty() {
+            return Err(UiError::BadRequest("text is empty".to_owned()));
+        }
+        let workdir = app::canonical_workdir(Path::new(&req.workdir))?;
+        app::check_db_outside(&self.db, &workdir)?;
+        let request = solve::new_request_id();
+        let cancel = CancelToken::default();
+        let hooks = self.hooks(&workdir, &cancel)?;
+        let deps = self.deps(&request)?;
+        let text = req.text.clone();
+        let opts = SolveRunOpts {
+            text: req.text,
+            workdir: workdir.clone(),
+            planner_model: req.planner_model,
+            request: Some(request.clone()),
+        };
+        let prepared = solve::prepare(opts, &self.sandbox, &deps, &self.db, hooks).await?;
+        let guard = self.register(&request, workdir, cancel.clone())?;
+        lock(&self.requests).insert(request.clone(), SolveOutcome::new(prepared.request.clone()));
+        let requests = self.requests.clone();
+        let id = request.clone();
+        tokio::spawn(async move {
+            let observer = |p: Progress<'_>| {
+                if let Progress::Outcome(o) = p {
+                    lock(&requests).insert(id.clone(), o.clone());
+                }
+            };
+            let mut opts = SolveOpts::new(prepared.request.clone());
+            opts.cancel = cancel;
+            let result = prepared
+                .kernel
+                .solve(&text, &prepared.workdir, opts, &observer)
+                .await;
+            if let Err(e) = result {
+                eprintln!("aos ui: request {id}: {e}");
+                if let Some(o) = lock(&requests).get_mut(&id) {
+                    o.status = SolveStatus::Failed;
+                    o.detail = Some(e.to_string());
+                }
+            }
+            drop(guard);
+        });
+        Ok(request)
+    }
+
+    pub fn request(&self, id: &str) -> Result<SolveOutcome, UiError> {
+        lock(&self.requests)
+            .get(id)
+            .cloned()
+            .ok_or_else(|| UiError::NotFound(format!("request {id} not found")))
     }
 
     pub fn stop(&self, session: &str) -> Result<(), UiError> {

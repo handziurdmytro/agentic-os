@@ -2,29 +2,47 @@
 id: aos-planner
 type: module
 title: aos-planner
-summary: Turns a request into a TaskGraph via a strong model and validates it deterministically (acyclic, unique ids, unknown deps, write-scope overlap). Seam: Planner.
+summary: Turns a request into a validated TaskGraph with one structured-output model call (retry once with the errors), validates deterministically, and re-plans remaining work. Seam: Planner; impl LlmPlanner.
 tags: [module, planner]
 related: [adr-0006-structured-output-over-forced-tools, adr-0009-provider-neutral-model-seam, aos-model, aos-kernel]
 sources: [crates/aos-planner/src/lib.rs, crates/aos-planner/Cargo.toml]
 status: active
 confidence: verified
-last_verified: 2026-12-04@4ab355f
+last_verified: 2026-12-07@a49fb38
 ---
 # aos-planner
 
-Seam: `Planner` (plan, replan); `validate` — `crates/aos-planner/src/lib.rs`.
+Seam: `Planner` (plan, replan) returning `Plan {graph, cost}`; `validate`, `validate_against`,
+`parse_plan`, `plan_schema`; impl `LlmPlanner` — `crates/aos-planner/src/lib.rs`.
 
 ## Depends on
-- aos-core — TaskGraph, Budget
-- aos-model — `aos_model::ModelProvider` for the planner model (crates/aos-model/src/provider.rs); no adapter edge
+- aos-core — TaskGraph, TaskNode, Budget
+- aos-model — `ModelProvider` for the planner model; no adapter edge
+
+## LlmPlanner (M3 slice, 2026-12-07)
+- Default model `claude-opus-5-5` at effort high; a sonnet or haiku model id runs at medium. A
+  model the provider does not serve is `Error::UnknownModel` at construction.
+- One call with `ChatRequest.output_schema = plan_schema()` (ADR-0006: never forced tool use), no
+  tools. Schema: `{nodes: [{id, title, goal, acceptance: [str], verify: [str], complexity: int,
+  risk: low|medium|high, deps: [str]}]}`, `additionalProperties: false`. Bounds (1..8 nodes,
+  complexity 1..5) are enforced in `parse_plan`, not in the schema, to stay inside the
+  structured-output subset (inferred).
+- Invalid JSON, bad fields, graph errors or a `max_tokens` stop: one retry with the previous
+  answer and the error list appended; a second failure is `Error::InvalidPlan(issues)`.
+  (test: src/lib.rs::tests::invalid_then_valid_retries_with_errors, src/lib.rs::tests::cycle_rejected_twice_is_typed_error)
+- Nodes get `kind = "agent"`, empty scope, kb_refs and budget.
+- `replan(ReplanRequest {plan, graph, passed, failed, reason})` asks for a new graph of all
+  remaining work with fresh ids; deps may name passed nodes (validated with `validate_against`
+  and the old ids as external), deps on old non-passed nodes are dropped. (test: src/lib.rs::tests::replan_keeps_deps_on_passed_nodes_only)
+
+## validate
+- Reports: Empty, TooManyNodes (> 8), DuplicateId, UnknownDep, Cycle (Kahn; lists the nodes left
+  on a cycle or behind one), NoVerify, NoAcceptance. Unknown variants deserialize to `Unknown`.
+  (test: src/lib.rs::tests::validate_reports_duplicates_unknown_deps_and_cycles)
+- ScopeOverlap was dropped on 2026-12-07: the planner schema has no write scopes and the kernel
+  runs nodes sequentially, so there is nothing to compare. Bring it back with parallel execution.
+- No budget check: the graph carries none.
 
 ## Invariants
-- No graph reaches the kernel without validate() (check: M3 tests)
-- `validate` returns a `GraphError` (Cycle, DuplicateId, UnknownDep, ScopeOverlap); it has no budget check, because the signature takes no request budget (verified: crates/aos-planner/src/lib.rs)
-- Re-planning is triggered by two consecutive verification failures of a node (docs/ARCHITECTURE.md routing flow; inferred from the M0 header, no code yet) and replaces only the failed node's subgraph (check: M3 tests)
-
-## Status
-M0: trait + GraphError + validate() todo!(). The dev harness equivalent is scripts/task.sh validate/conflicts.
-
-## Decisions (cheap to reverse)
-- 2026-11-29: crate-local `Error` is `#[non_exhaustive]` with an M0 `Unimplemented` variant; replace it as real errors appear.
+- No graph reaches the kernel without `validate`/`validate_against` (the kernel re-validates; crates/aos-kernel/src/lib.rs::Run::drive).
+- Re-planning happens once per request, after a node exhausts its escalations (crates/aos-kernel/tests/solve.rs::exhausted_node_replans_once_then_fails).

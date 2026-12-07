@@ -10,6 +10,9 @@ description = "AOS terminal client (ratatui)."
 [dependencies]
 aos-core = { workspace = true }
 aos-kernel = { workspace = true }
+aos-planner = { workspace = true }
+aos-router = { workspace = true }
+aos-verify = { workspace = true }
 aos-model = { workspace = true }
 aos-llm = { workspace = true }
 aos-harness = { workspace = true }

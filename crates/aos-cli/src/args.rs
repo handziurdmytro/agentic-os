@@ -22,6 +22,10 @@ pub enum Command {
     #[command(about = "Print the events of a session as JSON lines")]
     Events(EventsArgs),
     #[command(
+        about = "Plan a request into verifiable nodes and run each on the cheapest model rung that passes its verify commands"
+    )]
+    Solve(SolveArgs),
+    #[command(
         about = "Serve the local web UI on 127.0.0.1: start, watch, approve, stop, resume and roll back runs"
     )]
     Ui(UiArgs),
@@ -128,6 +132,43 @@ pub struct ResumeArgs {
 }
 
 #[derive(Debug, Args)]
+pub struct SolveArgs {
+    #[arg(help = "The request to plan and solve")]
+    pub request: String,
+    #[arg(long, help = "Directory every node works in and is verified in")]
+    pub workdir: PathBuf,
+    #[arg(
+        long,
+        help = "Planner model id (default claude-opus-5-5 at high effort; sonnet runs at medium)"
+    )]
+    pub planner_model: Option<String>,
+    #[arg(long, help = "Event database; must be outside the workdir")]
+    pub db: Option<PathBuf>,
+    #[arg(
+        long,
+        value_enum,
+        default_value = "bwrap",
+        help = "Where bash and the verify commands run; `none` is unconfined and every bash call then needs approval"
+    )]
+    pub sandbox: SandboxChoice,
+    #[arg(
+        long = "ro-path",
+        help = "Extra read-only path inside the sandbox (repeatable), e.g. a toolchain directory"
+    )]
+    pub ro_paths: Vec<PathBuf>,
+    #[arg(
+        long,
+        help = "Allow network inside the sandbox (bash then needs approval for every call)"
+    )]
+    pub network: bool,
+    #[arg(
+        long = "allow-cmd",
+        help = "Command prefix (repeatable) that unconfined bash runs without approval"
+    )]
+    pub allow_cmds: Vec<String>,
+}
+
+#[derive(Debug, Args)]
 pub struct EventsArgs {
     pub session: String,
     #[arg(long)]
@@ -189,6 +230,27 @@ mod tests {
         assert_eq!(a.max_output_tokens, 16000);
         assert_eq!(a.sandbox, SandboxChoice::Bwrap);
         assert!(a.effort.is_none() && a.db.is_none() && a.session.is_none());
+    }
+
+    #[test]
+    fn solve_parses() {
+        assert!(Cli::try_parse_from(["aos", "solve", "do it"]).is_err());
+        let cli = Cli::try_parse_from([
+            "aos",
+            "solve",
+            "do it",
+            "--workdir",
+            "/w",
+            "--planner-model",
+            "claude-sonnet-5-5",
+        ])
+        .unwrap();
+        let Command::Solve(a) = cli.command else {
+            panic!("expected solve");
+        };
+        assert_eq!(a.request, "do it");
+        assert_eq!(a.planner_model.as_deref(), Some("claude-sonnet-5-5"));
+        assert_eq!(a.sandbox, SandboxChoice::Bwrap);
     }
 
     #[test]

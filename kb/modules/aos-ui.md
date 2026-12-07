@@ -2,13 +2,13 @@
 id: aos-ui
 type: module
 title: aos-ui (the aos ui page and its JSON API)
-summary: Frontend contract for `aos ui`: token in the URL fragment, Host/Origin guard, 13 routes, session states, EventKind JSON, rollback points, approvals. Rewrite the page from this card alone.
+summary: Frontend contract for `aos ui`: token in the URL fragment, Host/Origin guard, 15 routes incl. solve, session states, EventKind JSON, rollback points, approvals. Rewrite the page from this card alone.
 tags: [module, ui, frontend, api, cli, approval, rollback]
 related: [aos-cli, aos-harness, aos-core, aos-store, aos-sandbox, aos-tools, aos-model, adr-0002-event-log-source-of-truth, adr-0013-event-vocabulary-tool-call-protocol, adr-0014-irreversible-tool-approval-and-sandbox-policy, adr-0015-spend-carried-across-resume, adr-0017-per-call-shell-risk-classification]
 sources: [crates/aos-cli/src/ui.rs, crates/aos-cli/src/ui/http.rs, crates/aos-cli/src/ui/approvals.rs, crates/aos-cli/src/main.rs, crates/aos-cli/README.md, crates/aos-core/src/event.rs::EventKind, crates/aos-harness/src/rollback.rs::rollback_points, crates/aos-sandbox/src/checkpoint.rs::FileChange, crates/aos-model/src/chat.rs::Part, ui/viewer.html, crates/aos-cli/tests/ui.rs, crates/aos-cli/tests/ui.rs::api_requires_token_and_local_host]
 status: active
 confidence: verified
-last_verified: 2026-12-07@5d7bf02
+last_verified: 2026-12-07@a49fb38
 ---
 # aos-ui
 
@@ -25,8 +25,7 @@ by `include_str!`: rebuild with `cargo build -p aos-cli` after editing it.
 - Errors: `{"error": "<text>"}`; unknown routes and methods 404; bad input 400.
 - Ctrl-C: cancel live runs, wait up to 5 s (`http.rs::serve`).
 
-## Routes
-`GET /` returns the HTML page (`text/html`, `no-store`).
+## Routes (`GET /` returns the HTML page, `text/html`, `no-store`)
 | Method, path | Request | Success | Other statuses |
 |---|---|---|---|
 | GET `/api/config` | - | 200 `{models: [str], sandbox: "bwrap"\|"none", network: bool, db: str}` | - |
@@ -41,9 +40,10 @@ by `include_str!`: rebuild with `cargo build -p aos-cli` after editing it.
 | GET `/api/sessions/{id}/rollback-points` | - | 200 `RollbackPoint[]` | 404 unknown session |
 | GET `/api/sessions/{id}/rollback-plan?at_seq=N` | - | 200 `{changes: FileChange[]}`, no side effects | 400 not a point or no checkpoint |
 | POST `/api/sessions/{id}/rollback` | `{at_seq, text?}` | 201 `{session, changes, started}` | 400 not a point, no checkpoint, or `text` at a point without `needs_message`; 409 a live run on the same workdir |
+| POST `/api/solve` | `{text, workdir, planner_model?}` | 201 `{request}`; runs `aos_kernel::LocalKernel::solve` in the background; stop via `/api/sessions/{request}/stop`; approvals carry the request id as `session`; unconfined verify commands that are not provably reversible appear as tool `verify`, input `{command}` (`aos-verify` card) | 400 empty text, bad workdir, db inside workdir, unknown planner model |
+| GET `/api/requests/{id}` | - | 200 `aos_kernel::SolveOutcome` so far: `{request, status, nodes: [{id, title, passed, replaced, attempts: [{session, model, effort, passed, cost, reason}]}], verified, cost, detail}` | 404 unknown id or after a restart (in-memory map only) |
 
-Defaults: `max_turns` 30, `max_output_tokens` 16000, `model` = first served of `ui.rs::MODELS`
-(sonnet, opus, haiku). `effort`: `low|medium|high|xhigh|max` or absent. Whitespace-only text is empty.
+Defaults: `max_turns` 30, `max_output_tokens` 16000, `model` = first served of `ui.rs::MODELS` (sonnet, opus, haiku). `effort`: `low|medium|high|xhigh|max` or absent. Whitespace-only text is empty.
 
 ## Session `state`
 `SessionSummary`: `{session, task, model, workdir, started_at_unix_ms, last_seq, cost_micro_usd, state, parent}`.
@@ -82,7 +82,7 @@ shapes from the serde derive; ids and numbers are illustrative.
 - `user_message`: `{"type":"user_message","text":"also add a test"}`.
 - `forked`: `{"type":"forked","parent":"<session id>","at_seq":12,"checkpoint":"<hex>","undo":"<hex>"}`. Last event of a rollback's new session (`seq = at_seq + 1`). `checkpoint` and `undo` may be null.
 - `run_ended`: `{"type":"run_ended","reason":"turn_limit","detail":null}`. Last event of an invocation. `reason`: `completed` (end-of-turn stop), `turn_limit`, `budget_exceeded`, `rate_limited` (resumable), `model_stopped` (e.g. refusal), `error` (`detail` says why), `cancelled` (resumable), or unknown. `detail` is never cut and never holds secrets.
-- Also deserializable, not written by the page's paths: `request_received`, `node_routed`, `model_called`, `verified` (`event.rs::EventKind`).
+- Solve request sessions (id = request id) hold `request_received {request, text}`, then per attempt `node_routed {choice}` and `verified {passed, reason}` (both with `node` set), then `run_ended`; attempt sessions are `<request>-<node>-<n>`. `model_called` is never written.
 - Unknown `type` deserializes to `Unknown` and loses its payload (`event.rs::tests::unknown_event_kind_deserializes`); render it by its `type` string (API output inferred as `{"type":"unknown"}`).
 
 ## Rollback points and rollback

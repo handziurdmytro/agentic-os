@@ -1,0 +1,345 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::sync::{Arc, Mutex};
+
+use aos_core::{BoxFuture, Effort, EventKind, MicroUsd, ModelRef, ProviderId, RequestId};
+use aos_harness::AgentLoop;
+use aos_harness::approval::DenyAll;
+use aos_kernel::{KernelDeps, LocalKernel, Progress, SolveOpts, SolveOutcome, SolveStatus};
+use aos_model::fake::FakeProvider;
+use aos_model::{
+    ChatRequest, ChatResponse, Cost, ModelCapabilities, ModelProvider, Part, SpendLedger,
+    SpendLimit, StopReason, Usage,
+};
+use aos_planner::LlmPlanner;
+use aos_router::PolicyRouter;
+use aos_sandbox::{Confinement, LocalSandbox, Sandbox, SandboxSpec};
+use aos_store::{EventLog, MemoryEventLog};
+use aos_tools::{ToolContext, ToolSet};
+use aos_verify::CommandVerifier;
+use serde_json::json;
+
+const MODELS: [&str; 4] = [
+    "claude-haiku-5-5",
+    "claude-sonnet-5-5",
+    "claude-opus-5-5",
+    "claude-fable-5-2",
+];
+
+fn pid() -> ProviderId {
+    ProviderId::new("fake").unwrap()
+}
+
+fn caps() -> ModelCapabilities {
+    ModelCapabilities {
+        context_window: 1_000_000,
+        max_output: 128_000,
+        tool_use: true,
+        effort: true,
+        prompt_cache: true,
+        advisor: false,
+        structured_output: true,
+        exact_token_count: false,
+    }
+}
+
+fn fake() -> Arc<FakeProvider> {
+    let mut f = FakeProvider::new(pid(), 0);
+    for m in MODELS {
+        f = f.with_model(m, caps());
+    }
+    Arc::new(f)
+}
+
+fn text(t: &str, cost: u64) -> aos_model::Result<ChatResponse> {
+    Ok(ChatResponse {
+        model: ModelRef::new(pid(), "claude-opus-5-5").unwrap(),
+        parts: vec![Part::Text { text: t.into() }],
+        stop: StopReason::EndTurn,
+        usage: Usage::default(),
+        cost: Cost::Priced(MicroUsd(cost)),
+    })
+}
+
+fn node(id: &str, deps: &[&str], complexity: u8, verify: &str) -> serde_json::Value {
+    json!({
+        "id": id, "title": format!("node {id}"), "goal": "do it", "acceptance": ["done"],
+        "verify": [verify], "complexity": complexity, "risk": "low", "deps": deps
+    })
+}
+
+fn plan(nodes: Vec<serde_json::Value>) -> String {
+    json!({ "nodes": nodes }).to_string()
+}
+
+struct Metered {
+    inner: Arc<FakeProvider>,
+    ledger: Arc<SpendLedger>,
+    worst: MicroUsd,
+}
+
+impl ModelProvider for Metered {
+    fn provider(&self) -> &ProviderId {
+        self.inner.provider()
+    }
+
+    fn capabilities(&self, model: &str) -> Option<ModelCapabilities> {
+        self.inner.capabilities(model)
+    }
+
+    fn send(&self, request: ChatRequest) -> BoxFuture<'_, aos_model::Result<ChatResponse>> {
+        Box::pin(async move {
+            let reservation = self.ledger.reserve(self.worst)?;
+            let resp = self.inner.send(request).await?;
+            let actual = match resp.cost {
+                Cost::Priced(c) => c,
+                _ => MicroUsd(0),
+            };
+            reservation.settle(actual);
+            Ok(resp)
+        })
+    }
+
+    fn count_tokens(&self, request: ChatRequest) -> BoxFuture<'_, aos_model::Result<u64>> {
+        self.inner.count_tokens(request)
+    }
+}
+
+struct Harness {
+    _dir: tempfile::TempDir,
+    workdir: String,
+    log: Arc<MemoryEventLog>,
+    kernel: LocalKernel,
+}
+
+async fn harness(provider: Arc<dyn ModelProvider>, ledger: Arc<SpendLedger>) -> Harness {
+    let dir = tempfile::tempdir().unwrap();
+    let workdir = dir.path().to_string_lossy().into_owned();
+    let sandbox = Arc::new(LocalSandbox::default());
+    let id = sandbox
+        .create(SandboxSpec {
+            repo: dir.path().to_path_buf(),
+            base_rev: None,
+            confinement: Confinement::None,
+            network: false,
+            max_memory_bytes: None,
+        })
+        .await
+        .unwrap();
+    let log = Arc::new(MemoryEventLog::default());
+    let agent_log: Arc<dyn EventLog> = log.clone();
+    let agent_provider = provider.clone();
+    let ctx = ToolContext {
+        sandbox: id.clone(),
+        root: dir.path().to_path_buf(),
+    };
+    let agents: aos_kernel::AgentFactory = Arc::new(move || {
+        Ok(AgentLoop::new(
+            agent_provider.clone(),
+            agent_log.clone(),
+            ToolSet::new(vec![]).map_err(|e| e.to_string())?,
+            Arc::new(DenyAll),
+            ctx.clone(),
+        ))
+    });
+    let caps_provider = provider.clone();
+    let deps = KernelDeps {
+        planner: Arc::new(LlmPlanner::new(provider.clone()).unwrap()),
+        router: Arc::new(PolicyRouter::new(move |m| {
+            caps_provider.capabilities(m).is_some()
+        })),
+        verifier: Arc::new(CommandVerifier::new(sandbox)),
+        sandbox: id,
+        log: log.clone(),
+        ledger,
+        provider: pid(),
+        agents,
+    };
+    Harness {
+        _dir: dir,
+        workdir,
+        log,
+        kernel: LocalKernel::new(deps),
+    }
+}
+
+fn ledger(cap: u64) -> Arc<SpendLedger> {
+    Arc::new(SpendLedger::new(SpendLimit {
+        cap: MicroUsd(cap),
+        max_requests_per_minute: 1000,
+    }))
+}
+
+async fn solve(h: &Harness, request: &str) -> (SolveOutcome, Vec<SolveOutcome>) {
+    let seen: Mutex<Vec<SolveOutcome>> = Mutex::new(Vec::new());
+    let observer = |p: Progress<'_>| {
+        if let Progress::Outcome(o) = p {
+            seen.lock().unwrap().push(o.clone());
+        }
+    };
+    let opts = SolveOpts::new(RequestId::new(request).unwrap());
+    let out = h
+        .kernel
+        .solve("build the thing", &h.workdir, opts, &observer)
+        .await
+        .unwrap();
+    (out, seen.into_inner().unwrap())
+}
+
+#[tokio::test]
+async fn two_nodes_pass_first_try() {
+    let f = fake();
+    f.push(text(
+        &plan(vec![
+            node("a", &[], 1, "true"),
+            node("b", &["a"], 3, "true"),
+        ]),
+        100,
+    ));
+    f.push(text("done a", 10));
+    f.push(text("done b", 20));
+    let h = harness(f.clone(), ledger(5_000_000)).await;
+    let (out, seen) = solve(&h, "req-1").await;
+    assert_eq!(out.status, SolveStatus::Verified);
+    assert!(out.verified);
+    assert_eq!(out.cost, MicroUsd(130));
+    assert_eq!(out.nodes.len(), 2);
+    assert!(out.nodes.iter().all(|n| n.passed && n.attempts.len() == 1));
+    assert_eq!(out.nodes[0].attempts[0].model, "claude-haiku-5-5");
+    assert_eq!(out.nodes[0].attempts[0].effort, Some(Effort::Low));
+    assert_eq!(out.nodes[1].attempts[0].model, "claude-sonnet-5-5");
+    assert_eq!(out.nodes[0].attempts[0].session.as_str(), "req-1-a-1");
+    assert!(seen.len() >= 3);
+    let models: Vec<String> = f.requests().iter().map(|r| r.model.model.clone()).collect();
+    assert_eq!(
+        models,
+        ["claude-opus-5-5", "claude-haiku-5-5", "claude-sonnet-5-5"]
+    );
+}
+
+#[tokio::test]
+async fn failed_verify_escalates_to_next_rung() {
+    let f = fake();
+    f.push(text(
+        &plan(vec![node(
+            "a",
+            &[],
+            2,
+            "test -f marker || { touch marker; exit 1; }",
+        )]),
+        0,
+    ));
+    f.push(text("first try", 0));
+    f.push(text("second try", 0));
+    let h = harness(f.clone(), ledger(5_000_000)).await;
+    let (out, _) = solve(&h, "req-2").await;
+    assert!(out.verified, "{out:?}");
+    let attempts = &out.nodes[0].attempts;
+    assert_eq!(attempts.len(), 2);
+    assert!(!attempts[0].passed && attempts[1].passed);
+    assert_eq!(
+        (attempts[0].model.as_str(), attempts[0].effort),
+        ("claude-haiku-5-5", Some(Effort::High))
+    );
+    assert_eq!(
+        (attempts[1].model.as_str(), attempts[1].effort),
+        ("claude-sonnet-5-5", Some(Effort::Low))
+    );
+    let retry = &f.requests()[2];
+    assert_eq!(retry.model.model, "claude-sonnet-5-5");
+    let Part::Text { text } = &retry.messages[0].parts[0] else {
+        panic!("expected text");
+    };
+    assert!(text.contains("previous attempt"), "{text}");
+    assert!(text.contains("marker"), "{text}");
+}
+
+#[tokio::test]
+async fn budget_exhausted_stops_cleanly() {
+    let f = fake();
+    f.push(text(&plan(vec![node("a", &[], 1, "false")]), 500));
+    f.push(text("tried", 600));
+    let l = ledger(1500);
+    let metered = Arc::new(Metered {
+        inner: f.clone(),
+        ledger: l.clone(),
+        worst: MicroUsd(1000),
+    });
+    let h = harness(metered, l).await;
+    let (out, _) = solve(&h, "req-3").await;
+    assert_eq!(out.status, SolveStatus::BudgetExceeded, "{out:?}");
+    assert!(!out.verified);
+    assert_eq!(f.requests().len(), 2);
+    assert_eq!(out.nodes[0].attempts.len(), 2);
+    assert!(!out.nodes[0].attempts[0].passed);
+    assert_eq!(out.cost, MicroUsd(1100));
+}
+
+#[tokio::test]
+async fn request_log_records_received_routed_verified_in_order() {
+    let f = fake();
+    f.push(text(&plan(vec![node("a", &[], 1, "true")]), 0));
+    f.push(text("ok", 0));
+    let h = harness(f, ledger(5_000_000)).await;
+    let (out, _) = solve(&h, "req-4").await;
+    assert!(out.verified);
+    let session = aos_core::SessionId::new("req-4").unwrap();
+    let events = h.log.read(&session, 0).await.unwrap();
+    let kinds: Vec<&str> = events
+        .iter()
+        .map(|e| match &e.kind {
+            EventKind::RequestReceived { .. } => "received",
+            EventKind::NodeRouted { .. } => "routed",
+            EventKind::Verified { passed: true, .. } => "verified",
+            EventKind::RunEnded { .. } => "ended",
+            _ => "other",
+        })
+        .collect();
+    assert_eq!(kinds, ["received", "routed", "verified", "ended"]);
+    assert!(events[0].node.is_none());
+    assert_eq!(events[1].node.as_ref().map(|n| n.as_str()), Some("a"));
+    assert_eq!(events[2].node.as_ref().map(|n| n.as_str()), Some("a"));
+    let attempt = aos_core::SessionId::new("req-4-a-1").unwrap();
+    assert!(!h.log.read(&attempt, 0).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn exhausted_node_replans_once_then_fails() {
+    let f = fake();
+    f.push(text(&plan(vec![node("a", &[], 4, "false")]), 0));
+    for _ in 0..3 {
+        f.push(text("tried", 0));
+    }
+    f.push(text(&plan(vec![node("a2", &[], 5, "false")]), 0));
+    for _ in 0..2 {
+        f.push(text("tried again", 0));
+    }
+    let h = harness(f.clone(), ledger(5_000_000)).await;
+    let (out, _) = solve(&h, "req-5").await;
+    assert_eq!(out.status, SolveStatus::Failed, "{out:?}");
+    assert_eq!(out.nodes.len(), 2);
+    assert!(out.nodes[0].replaced);
+    assert_eq!(out.nodes[0].attempts.len(), 3);
+    assert_eq!(out.nodes[1].id.as_str(), "a2");
+    assert_eq!(
+        out.nodes[1].attempts.len(),
+        2,
+        "opus/high then fable, then top"
+    );
+    assert!(out.detail.unwrap_or_default().contains("re-planning"));
+}
+
+#[tokio::test]
+async fn cancelled_before_start_stops() {
+    let f = fake();
+    let h = harness(f.clone(), ledger(5_000_000)).await;
+    let opts = SolveOpts::new(RequestId::new("req-6").unwrap());
+    opts.cancel.cancel();
+    let out = h
+        .kernel
+        .solve("x", &h.workdir, opts, &|_: Progress<'_>| {})
+        .await
+        .unwrap();
+    assert_eq!(out.status, SolveStatus::Cancelled);
+    assert!(f.requests().is_empty());
+}

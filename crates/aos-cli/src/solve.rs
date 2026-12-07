@@ -1,0 +1,286 @@
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use aos_core::RequestId;
+use aos_harness::approval::Approver;
+use aos_kernel::{
+    AgentFactory, KernelDeps, LocalKernel, Progress, SolveOpts, SolveOutcome, SolveStatus,
+};
+use aos_model::ModelProvider;
+use aos_model::spend::SpendLedger;
+use aos_planner::LlmPlanner;
+use aos_router::PolicyRouter;
+use aos_store::EventLog;
+use aos_verify::{CommandVerifier, Unconfined};
+
+use crate::app::{self, AppError, Deps, RunHooks, SandboxConfig};
+use crate::render::format_usd;
+
+#[derive(Debug, Clone)]
+pub struct SolveRunOpts {
+    pub text: String,
+    pub workdir: PathBuf,
+    pub planner_model: Option<String>,
+    pub request: Option<String>,
+}
+
+pub struct Prepared {
+    pub kernel: LocalKernel,
+    pub workdir: String,
+    pub request: RequestId,
+}
+
+pub fn new_request_id() -> String {
+    let ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    format!("req-{ms}-{:08x}", fastrand::u32(..))
+}
+
+pub fn exit_code(outcome: &SolveOutcome) -> i32 {
+    match outcome.status {
+        SolveStatus::Verified if outcome.verified => 0,
+        SolveStatus::BudgetExceeded => 3,
+        SolveStatus::Cancelled => 130,
+        _ => 1,
+    }
+}
+
+pub async fn prepare(
+    opts: SolveRunOpts,
+    cfg: &SandboxConfig,
+    deps: &Deps,
+    db: &Path,
+    hooks: RunHooks,
+) -> Result<Prepared, AppError> {
+    if opts.text.trim().is_empty() {
+        return Err(AppError::InvalidArgument("the request is empty".to_owned()));
+    }
+    let workdir = app::canonical_workdir(&opts.workdir)?;
+    app::check_db_outside(db, &workdir)?;
+    let request = RequestId::new(opts.request.unwrap_or_else(new_request_id))
+        .map_err(|e| AppError::InvalidArgument(e.to_string()))?;
+    let planner = match opts.planner_model.filter(|m| !m.is_empty()) {
+        Some(m) => LlmPlanner::with_model(deps.provider.clone(), &m),
+        None => LlmPlanner::new(deps.provider.clone()),
+    }
+    .map_err(|e| AppError::InvalidArgument(e.to_string()))?;
+    let log = app::open_log(db).await?;
+    let (sandbox, id) = app::create_sandbox(&workdir, cfg).await?;
+    let caps = deps.provider.clone();
+    let router = PolicyRouter::new(move |m| caps.capabilities(m).is_some());
+    let mut verifier = CommandVerifier::new(sandbox.clone());
+    if !app::bash_is_confined(cfg.choice, cfg.network) {
+        verifier = verifier.unconfined(Unconfined {
+            workdir: workdir.clone(),
+            allow: cfg.allow_cmds.clone(),
+            approver: Some(deps.approver.clone()),
+        });
+    }
+    let agents = factory(
+        deps.provider.clone(),
+        deps.ledger.clone(),
+        deps.approver.clone(),
+        log.clone(),
+        workdir.clone(),
+        cfg.clone(),
+        sandbox.clone(),
+        id.clone(),
+        hooks,
+    );
+    let kernel = LocalKernel::new(KernelDeps {
+        planner: Arc::new(planner),
+        router: Arc::new(router),
+        verifier: Arc::new(verifier),
+        sandbox: id,
+        log,
+        ledger: deps.ledger.clone(),
+        provider: deps.provider.provider().clone(),
+        agents,
+    });
+    Ok(Prepared {
+        kernel,
+        workdir: workdir.to_string_lossy().into_owned(),
+        request,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn factory(
+    provider: Arc<dyn ModelProvider>,
+    ledger: Arc<SpendLedger>,
+    approver: Arc<dyn Approver>,
+    log: Arc<aos_store::SqliteEventLog>,
+    workdir: PathBuf,
+    cfg: SandboxConfig,
+    sandbox: Arc<aos_sandbox::LocalSandbox>,
+    id: aos_sandbox::SandboxId,
+    hooks: RunHooks,
+) -> AgentFactory {
+    Arc::new(move || {
+        let deps = Deps {
+            provider: provider.clone(),
+            ledger: ledger.clone(),
+            approver: approver.clone(),
+        };
+        let log: Arc<dyn EventLog> = log.clone();
+        let hooks = RunHooks {
+            cancel: None,
+            checkpointer: hooks.checkpointer.clone(),
+        };
+        app::loop_in(
+            &deps,
+            log,
+            &workdir,
+            &cfg,
+            sandbox.clone(),
+            id.clone(),
+            hooks,
+        )
+        .map_err(|e| e.to_string())
+    })
+}
+
+fn rung_label(model: &str, effort: Option<aos_core::Effort>) -> String {
+    let effort = effort
+        .and_then(|e| serde_json::to_value(e).ok())
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_else(|| "default".to_owned());
+    format!("{model}/{effort}")
+}
+
+pub fn summary_line(outcome: &SolveOutcome) -> String {
+    let total = outcome.counted().count();
+    let passed = outcome.counted().filter(|n| n.passed).count();
+    let status = serde_json::to_value(outcome.status)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_default();
+    let mut line = format!(
+        "{status}: verified {passed}/{total}, total cost {}, request {}",
+        format_usd(outcome.cost),
+        outcome.request
+    );
+    if let Some(d) = &outcome.detail {
+        line.push_str(&format!("\n  {}", d.lines().next().unwrap_or_default()));
+    }
+    line
+}
+
+pub async fn solve_with(
+    opts: SolveRunOpts,
+    cfg: &SandboxConfig,
+    deps: Deps,
+    db: &Path,
+    out: &mut (dyn Write + Send),
+) -> Result<i32, AppError> {
+    let prepared = prepare(opts.clone(), cfg, &deps, db, RunHooks::default()).await?;
+    writeln!(
+        out,
+        "request {}, budget {}, db {}",
+        prepared.request,
+        format_usd(deps.ledger.limit().cap),
+        db.display()
+    )
+    .map_err(|e| AppError::Io {
+        path: PathBuf::from("<output>"),
+        kind: e.kind(),
+    })?;
+    let shared = Mutex::new((&mut *out, 0usize, false));
+    let observer = |p: Progress<'_>| {
+        let Progress::Outcome(o) = p else {
+            return;
+        };
+        let Ok(mut guard) = shared.lock() else {
+            return;
+        };
+        let (w, printed, planned) = &mut *guard;
+        if !*planned && !o.nodes.is_empty() {
+            *planned = true;
+            let ids: Vec<&str> = o.nodes.iter().map(|n| n.id.as_str()).collect();
+            let _ = writeln!(w, "plan: {} nodes: {}", ids.len(), ids.join(", "));
+        }
+        let attempts: Vec<(&str, &aos_kernel::AttemptResult)> = o
+            .nodes
+            .iter()
+            .flat_map(|n| n.attempts.iter().map(move |a| (n.id.as_str(), a)))
+            .collect();
+        for (id, a) in attempts.iter().skip(*printed) {
+            let verdict = if a.passed { "PASS" } else { "FAIL" };
+            let _ = writeln!(
+                w,
+                "node {id} [{}] {verdict} cost {}",
+                rung_label(&a.model, a.effort),
+                format_usd(a.cost)
+            );
+            if !a.passed
+                && let Some(first) = a.reason.lines().next()
+            {
+                let _ = writeln!(w, "  {first}");
+            }
+        }
+        *printed = attempts.len();
+    };
+    let solve_opts = SolveOpts::new(prepared.request.clone());
+    let cancel = solve_opts.cancel.clone();
+    let ctrl_c = tokio::spawn(async move {
+        if tokio::signal::ctrl_c().await.is_ok() {
+            cancel.cancel();
+        }
+    });
+    let outcome = prepared
+        .kernel
+        .solve(&opts.text, &prepared.workdir, solve_opts, &observer)
+        .await;
+    ctrl_c.abort();
+    let outcome = outcome?;
+    writeln!(out, "{}", summary_line(&outcome)).map_err(|e| AppError::Io {
+        path: PathBuf::from("<output>"),
+        kind: e.kind(),
+    })?;
+    Ok(exit_code(&outcome))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aos_core::{MicroUsd, NodeId};
+    use aos_kernel::NodeResult;
+
+    #[test]
+    fn exit_code_follows_status() {
+        let mut o = SolveOutcome::new(RequestId::new("r").unwrap());
+        o.status = SolveStatus::Verified;
+        o.verified = true;
+        assert_eq!(exit_code(&o), 0);
+        o.status = SolveStatus::BudgetExceeded;
+        assert_eq!(exit_code(&o), 3);
+        o.status = SolveStatus::Cancelled;
+        assert_eq!(exit_code(&o), 130);
+        o.status = SolveStatus::Failed;
+        assert_eq!(exit_code(&o), 1);
+    }
+
+    #[test]
+    fn summary_counts_only_live_nodes() {
+        let mut o = SolveOutcome::new(RequestId::new("r9").unwrap());
+        o.status = SolveStatus::Verified;
+        o.cost = MicroUsd(1_500_000);
+        for (id, passed, replaced) in [("a", false, true), ("b", true, false)] {
+            o.nodes.push(NodeResult {
+                id: NodeId::new(id).unwrap(),
+                title: id.into(),
+                attempts: vec![],
+                passed,
+                replaced,
+            });
+        }
+        assert_eq!(
+            summary_line(&o),
+            "verified: verified 1/1, total cost $1.500000, request r9"
+        );
+    }
+}

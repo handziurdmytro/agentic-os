@@ -4,6 +4,7 @@ use std::sync::Arc;
 use aos_cli::app::{self, AppError, Deps, RunOpts, SandboxConfig};
 use aos_cli::approve::TerminalApprover;
 use aos_cli::args::{Cli, Command};
+use aos_cli::solve::{self, SolveRunOpts};
 use aos_cli::ui::{self, ProviderDeps, ProviderFactory, UiState};
 use aos_llm::{AnthropicProvider, ClientConfig};
 use aos_model::ModelProvider;
@@ -114,6 +115,23 @@ async fn dispatch(cli: Cli) -> Result<i32, Failure> {
             })
             .await?;
             0
+        }
+        Command::Solve(a) => {
+            let db = db_path(a.db)?;
+            let deps = deps()?;
+            let cfg = SandboxConfig {
+                choice: a.sandbox,
+                ro_paths: a.ro_paths,
+                network: a.network,
+                allow_cmds: a.allow_cmds,
+            };
+            let opts = SolveRunOpts {
+                text: a.request,
+                workdir: a.workdir,
+                planner_model: a.planner_model,
+                request: None,
+            };
+            solve::solve_with(opts, &cfg, deps, &db, &mut out).await?
         }
         Command::Events(a) => {
             let db = db_path(a.db)?;
