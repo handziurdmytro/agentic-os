@@ -19,7 +19,6 @@ use aos_tools::{ReadTracker, ToolContext, ToolSet};
 use crate::args::SandboxChoice;
 use crate::render::{format_usd, render_event, render_outcome};
 
-/// Invariant: `exit_code` is 2 for configuration errors and 1 otherwise (unchecked).
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum AppError {
@@ -72,7 +71,6 @@ impl AppError {
     }
 }
 
-/// Invariant: `ledger` is the same `Arc` the provider was built with, one per process run (ADR-0011) (unchecked).
 pub struct Deps {
     pub provider: Arc<dyn ModelProvider>,
     pub ledger: Arc<SpendLedger>,
@@ -85,7 +83,6 @@ pub struct RunHooks {
     pub checkpointer: Option<Arc<dyn Checkpointer>>,
 }
 
-/// `workdir` is stored as given; `run_task_with` canonicalizes it (unchecked).
 #[derive(Debug, Clone)]
 pub struct RunOpts {
     pub task: String,
@@ -98,12 +95,12 @@ pub struct RunOpts {
     pub sandbox: SandboxChoice,
 }
 
-/// `ro_paths` apply only under `SandboxChoice::Bwrap`; `network` defaults to off (unchecked).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SandboxConfig {
     pub choice: SandboxChoice,
     pub ro_paths: Vec<PathBuf>,
     pub network: bool,
+    pub allow_cmds: Vec<String>,
 }
 
 impl SandboxConfig {
@@ -112,17 +109,15 @@ impl SandboxConfig {
             choice,
             ro_paths: Vec::new(),
             network: false,
+            allow_cmds: Vec::new(),
         }
     }
 }
 
-/// True only for `Bwrap` with network off (test: src/app.rs::tests::bash_confined_only_with_bwrap_and_no_network).
-/// The flag given to `Bash`: only then is bash Reversible and runs without approval (unchecked).
 pub fn bash_is_confined(choice: SandboxChoice, network: bool) -> bool {
     choice == SandboxChoice::Bwrap && !network
 }
 
-/// Exit codes: 0 completed, 3 budget, 4 turn limit, 5 rate limited, 6 model stopped, 130 cancelled, 1 otherwise (test: src/app.rs::tests::exit_codes_map_reasons).
 pub fn exit_code(reason: RunEndReason) -> i32 {
     match reason {
         RunEndReason::Completed => 0,
@@ -135,8 +130,6 @@ pub fn exit_code(reason: RunEndReason) -> i32 {
     }
 }
 
-/// `$XDG_STATE_HOME/aos/events.db` first, else `$HOME/.local/state/aos/events.db` (test: src/app.rs::tests::default_db_path_prefers_xdg_state_home).
-/// An empty variable counts as unset (unchecked).
 pub fn default_db_path(lookup: impl Fn(&str) -> Option<String>) -> Result<PathBuf, AppError> {
     let non_empty = |name: &str| lookup(name).filter(|v| !v.is_empty());
     if let Some(state) = non_empty("XDG_STATE_HOME") {
@@ -150,7 +143,6 @@ pub fn default_db_path(lookup: impl Fn(&str) -> Option<String>) -> Result<PathBu
     Err(AppError::NoStateDir)
 }
 
-/// Canonicalizes the deepest existing ancestor and appends the missing tail unchanged (unchecked).
 fn canonical_lenient(p: &Path) -> Result<PathBuf, AppError> {
     let mut tail = Vec::new();
     let mut cur = p.to_path_buf();
@@ -173,8 +165,6 @@ fn canonical_lenient(p: &Path) -> Result<PathBuf, AppError> {
     }
 }
 
-/// Fails with `DbInsideWorkdir` when the db's parent directory is inside `workdir` (test: src/app.rs::tests::db_inside_workdir_refused).
-/// Compares canonical paths, so `workdir` must already be canonical (unchecked).
 pub fn check_db_outside(db: &Path, workdir: &Path) -> Result<(), AppError> {
     let abs = if db.is_absolute() {
         db.to_path_buf()
@@ -272,12 +262,10 @@ pub(crate) async fn build_loop(
         Arc::new(EditFile::new(tracker)),
         Arc::new(Search::new()),
         Arc::new(ListFiles::new()),
-        Arc::new(Bash::new(
-            sandbox,
-            bash_is_confined(choice, network),
-            120,
-            600,
-        )),
+        Arc::new(
+            Bash::new(sandbox, bash_is_confined(choice, network), 120, 600)
+                .with_allow(cfg.allow_cmds.clone()),
+        ),
     ])?;
     let ctx = ToolContext {
         sandbox: id,
@@ -318,7 +306,6 @@ pub async fn run_task(
     run_task_with(opts, &cfg, deps, db, out).await
 }
 
-/// `opts.sandbox` is ignored in favour of `cfg` (unchecked).
 pub async fn run_task_with(
     opts: RunOpts,
     cfg: &SandboxConfig,
@@ -352,7 +339,6 @@ pub async fn run_task_with(
     finish(out, &outcome, &deps.ledger)
 }
 
-/// Every check of `aos run`, in its order; the log is opened only after the path and model checks (unchecked).
 pub(crate) async fn prepare_run(
     opts: RunOpts,
     cfg: &SandboxConfig,
@@ -390,7 +376,6 @@ pub(crate) struct ResumeCheck {
     pub workdir: PathBuf,
 }
 
-/// Charges the session's earlier spend to `deps.ledger`; `BudgetExhausted` when it alone passes the cap (test: tests/e2e.rs::e2e_resume_after_turn_limit).
 pub(crate) async fn resume_check(
     session: &str,
     deps: &Deps,
@@ -424,7 +409,6 @@ pub(crate) async fn resume_check(
     })
 }
 
-/// Charges the session's earlier spend to the ledger before any model call (ADR-0015) (test: tests/e2e.rs::e2e_resume_after_turn_limit).
 pub async fn resume_task(
     session: &str,
     max_turns: u32,
@@ -436,7 +420,6 @@ pub async fn resume_task(
     resume_task_with(session, max_turns, &cfg, deps, db, out).await
 }
 
-/// The tool set must match the logged one (unchecked).
 pub async fn resume_task_with(
     session: &str,
     max_turns: u32,
@@ -483,7 +466,6 @@ pub async fn resume_task_with(
     finish(out, &outcome, &deps.ledger)
 }
 
-/// One JSON line per event (unchecked).
 pub async fn print_events(
     session: &str,
     db: &Path,

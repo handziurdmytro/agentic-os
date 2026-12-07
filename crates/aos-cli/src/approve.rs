@@ -6,12 +6,8 @@ use aos_harness::approval::{ApprovalRequest, Approver};
 
 use crate::render::truncate_chars;
 
-/// Unit: characters, truncation marker included; longer tool input is cut in the prompt (unchecked).
 const MAX_INPUT_CHARS: usize = 2000;
 
-/// Default-deny: approves only when `interactive` is set (test: src/approve.rs::tests::non_interactive_denies_without_reading).
-/// Approves only on `y` or `yes` after trimming and case folding (test: src/approve.rs::tests::yes_allows, src/approve.rs::tests::other_answers_deny).
-/// No flag or setting approves (unchecked).
 pub struct TerminalApprover {
     io: Arc<Mutex<Io>>,
     interactive: bool,
@@ -23,7 +19,6 @@ struct Io {
 }
 
 impl TerminalApprover {
-    /// With `interactive` false every request is denied and neither stream is touched (test: src/approve.rs::tests::non_interactive_denies_without_reading).
     pub fn new(
         input: Box<dyn BufRead + Send>,
         output: Box<dyn Write + Send>,
@@ -35,7 +30,6 @@ impl TerminalApprover {
         }
     }
 
-    /// Interactive only when stdin and stderr are both terminals; otherwise every request is denied (unchecked).
     pub fn stdio() -> Self {
         let interactive = io::stdin().is_terminal() && io::stderr().is_terminal();
         Self::new(
@@ -47,7 +41,6 @@ impl TerminalApprover {
 }
 
 impl Approver for TerminalApprover {
-    /// A join failure, such as a panicked reader thread, denies (unchecked).
     fn approve<'a>(&'a self, req: &'a ApprovalRequest) -> BoxFuture<'a, bool> {
         Box::pin(async move {
             if !self.interactive {
@@ -62,8 +55,6 @@ impl Approver for TerminalApprover {
     }
 }
 
-/// EOF denies (test: src/approve.rs::tests::eof_denies).
-/// A write failure, a read error or a poisoned lock denies (unchecked).
 fn ask(io: &Mutex<Io>, prompt: &str) -> bool {
     let Ok(mut io) = io.lock() else {
         return false;
@@ -83,16 +74,19 @@ fn ask(io: &Mutex<Io>, prompt: &str) -> bool {
     }
 }
 
-/// Accepts only `y` or `yes` after trimming and case folding (test: src/approve.rs::tests::yes_allows).
-/// Every other answer denies (test: src/approve.rs::tests::other_answers_deny).
 fn is_yes(line: &str) -> bool {
     matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes")
 }
 
 fn prompt_text(req: &ApprovalRequest) -> String {
     let input = serde_json::to_string_pretty(&req.input).unwrap_or_else(|_| req.input.to_string());
+    let reason = if req.reason.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", truncate_chars(&req.reason, MAX_INPUT_CHARS))
+    };
     format!(
-        "irreversible tool call: {}\n{}\nAllow? [y/N] ",
+        "irreversible tool call: {}{reason}\n{}\nAllow? [y/N] ",
         req.tool,
         truncate_chars(&input, MAX_INPUT_CHARS)
     )
@@ -152,6 +146,7 @@ mod tests {
             tool: "bash".to_string(),
             input: json!({"command": "git push"}),
             risk: Risk::Irreversible,
+            reason: "not in the reversible list: git push".to_string(),
         }
     }
 
@@ -185,7 +180,9 @@ mod tests {
         );
         assert!(approver.approve(&request()).await);
         let text = out.text();
-        assert!(text.contains("irreversible tool call: bash"));
+        assert!(
+            text.contains("irreversible tool call: bash (not in the reversible list: git push)")
+        );
         assert!(text.contains("Allow? [y/N] "));
     }
 

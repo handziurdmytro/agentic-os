@@ -28,10 +28,12 @@ where
         Ok(Ok(content)) => Ok(ToolOutput {
             content,
             is_error: false,
+            shell: None,
         }),
         Ok(Err(content)) => Ok(ToolOutput {
             content,
             is_error: true,
+            shell: None,
         }),
         Err(_) => Err(crate::Error::Io {
             op: "spawn_blocking",
@@ -57,7 +59,6 @@ fn glob_matcher(glob: Option<&str>) -> std::result::Result<Option<GlobMatcher>, 
     .transpose()
 }
 
-/// Sorted `(absolute, root-relative)` regular files under `start`, filtered by `glob`.
 fn collect_files(
     root: &Path,
     path: Option<&str>,
@@ -100,7 +101,6 @@ fn spec(name: &str, description: &str, schema: Value) -> ToolSpec {
     }
 }
 
-/// Risk: `ReadOnly` (test: tests/search.rs::schemas_are_strict). Output is sorted by root-relative path (test: tests/search.rs::search_finds_matches_sorted); `.gitignore` is honoured without a git repo (test: tests/search.rs::search_respects_gitignore).
 #[derive(Debug, Clone, Default)]
 pub struct Search;
 
@@ -189,13 +189,13 @@ impl Tool for Search {
                 Err(m) => Ok(ToolOutput {
                     content: m,
                     is_error: true,
+                    shell: None,
                 }),
             }
         })
     }
 }
 
-/// Risk: `ReadOnly` (test: tests/search.rs::schemas_are_strict). Output is sorted by root-relative path (test: tests/search.rs::list_files_sorted_and_globbed).
 #[derive(Debug, Clone, Default)]
 pub struct ListFiles;
 
@@ -259,6 +259,7 @@ impl Tool for ListFiles {
                 Err(m) => Ok(ToolOutput {
                     content: m,
                     is_error: true,
+                    shell: None,
                 }),
             }
         })

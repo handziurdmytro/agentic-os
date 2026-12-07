@@ -20,6 +20,7 @@ tokio = { workspace = true, features = ["time", "sync", "macros"] }
 
 [dev-dependencies]
 aos-model = { workspace = true, features = ["fake"] }
+aos-sandbox = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 tempfile = { workspace = true }
 

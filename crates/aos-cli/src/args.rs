@@ -15,13 +15,15 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Start a new session.
+    #[command(about = "Start a new session")]
     Run(RunArgs),
-    /// Continue an unfinished session from its event log.
+    #[command(about = "Continue an unfinished session from its event log")]
     Resume(ResumeArgs),
-    /// Print the events of a session as JSON lines.
+    #[command(about = "Print the events of a session as JSON lines")]
     Events(EventsArgs),
-    /// Serve the local web UI on 127.0.0.1: start, watch, approve, stop, resume and roll back runs.
+    #[command(
+        about = "Serve the local web UI on 127.0.0.1: start, watch, approve, stop, resume and roll back runs"
+    )]
     Ui(UiArgs),
 }
 
@@ -48,43 +50,56 @@ impl From<EffortArg> for Effort {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum SandboxChoice {
-    /// In place, unconfined (bash is irreversible and needs approval).
+    #[value(help = "In place, unconfined (bash is irreversible and needs approval)")]
     None,
-    /// Under bubblewrap.
+    #[value(help = "Under bubblewrap")]
     Bwrap,
 }
 
 #[derive(Debug, Args)]
 pub struct RunArgs {
-    /// The task for the agent.
+    #[arg(help = "The task for the agent")]
     pub task: String,
-    /// Directory the agent works in.
-    #[arg(long)]
+    #[arg(long, help = "Directory the agent works in")]
     pub workdir: PathBuf,
     #[arg(long, default_value = "claude-sonnet-5-5")]
     pub model: String,
     #[arg(long, value_enum)]
     pub effort: Option<EffortArg>,
-    /// Model calls allowed in this invocation.
-    #[arg(long, default_value_t = 30)]
+    #[arg(
+        long,
+        default_value_t = 30,
+        help = "Model calls allowed in this invocation"
+    )]
     pub max_turns: u32,
     #[arg(long, default_value_t = 16000)]
     pub max_output_tokens: u32,
-    /// Event database; must be outside the workdir.
-    #[arg(long)]
+    #[arg(long, help = "Event database; must be outside the workdir")]
     pub db: Option<PathBuf>,
-    /// Session id; generated when absent.
-    #[arg(long)]
+    #[arg(long, help = "Session id; generated when absent")]
     pub session: Option<String>,
-    /// Where bash runs; `none` is unconfined and every bash call then needs approval.
-    #[arg(long, value_enum, default_value = "bwrap")]
+    #[arg(
+        long,
+        value_enum,
+        default_value = "bwrap",
+        help = "Where bash runs; `none` is unconfined and every bash call then needs approval"
+    )]
     pub sandbox: SandboxChoice,
-    /// Extra read-only path inside the sandbox (repeatable), e.g. a toolchain directory.
-    #[arg(long = "ro-path")]
+    #[arg(
+        long = "ro-path",
+        help = "Extra read-only path inside the sandbox (repeatable), e.g. a toolchain directory"
+    )]
     pub ro_paths: Vec<PathBuf>,
-    /// Allow network inside the sandbox (bash then needs approval for every call).
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "Allow network inside the sandbox (bash then needs approval for every call)"
+    )]
     pub network: bool,
+    #[arg(
+        long = "allow-cmd",
+        help = "Command prefix (repeatable, e.g. \"cargo test\") that unconfined bash runs without approval"
+    )]
+    pub allow_cmds: Vec<String>,
 }
 
 #[derive(Debug, Args)]
@@ -94,13 +109,22 @@ pub struct ResumeArgs {
     pub max_turns: u32,
     #[arg(long)]
     pub db: Option<PathBuf>,
-    /// Must match the original run; the choice is not logged.
-    #[arg(long, value_enum, default_value = "bwrap")]
+    #[arg(
+        long,
+        value_enum,
+        default_value = "bwrap",
+        help = "Must match the original run; the choice is not logged"
+    )]
     pub sandbox: SandboxChoice,
     #[arg(long = "ro-path")]
     pub ro_paths: Vec<PathBuf>,
     #[arg(long)]
     pub network: bool,
+    #[arg(
+        long = "allow-cmd",
+        help = "Command prefix (repeatable) that unconfined bash runs without approval"
+    )]
+    pub allow_cmds: Vec<String>,
 }
 
 #[derive(Debug, Args)]
@@ -112,21 +136,36 @@ pub struct EventsArgs {
 
 #[derive(Debug, Args)]
 pub struct UiArgs {
-    /// Port on 127.0.0.1; 0 picks a free one.
-    #[arg(long, default_value_t = 7700)]
+    #[arg(
+        long,
+        default_value_t = 7700,
+        help = "Port on 127.0.0.1; 0 picks a free one"
+    )]
     pub port: u16,
-    /// Event database; must be outside every workdir.
-    #[arg(long)]
+    #[arg(long, help = "Event database; must be outside every workdir")]
     pub db: Option<PathBuf>,
-    /// Where bash runs for every run and resume; `none` is unconfined and every bash call then needs approval.
-    #[arg(long, value_enum, default_value = "bwrap")]
+    #[arg(
+        long,
+        value_enum,
+        default_value = "bwrap",
+        help = "Where bash runs for every run and resume; `none` is unconfined and every bash call then needs approval"
+    )]
     pub sandbox: SandboxChoice,
-    /// Extra read-only path inside the sandbox (repeatable), e.g. a toolchain directory.
-    #[arg(long = "ro-path")]
+    #[arg(
+        long = "ro-path",
+        help = "Extra read-only path inside the sandbox (repeatable), e.g. a toolchain directory"
+    )]
     pub ro_paths: Vec<PathBuf>,
-    /// Allow network inside the sandbox (bash then needs approval for every call).
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "Allow network inside the sandbox (bash then needs approval for every call)"
+    )]
     pub network: bool,
+    #[arg(
+        long = "allow-cmd",
+        help = "Command prefix (repeatable) that unconfined bash runs without approval"
+    )]
+    pub allow_cmds: Vec<String>,
 }
 
 #[cfg(test)]
@@ -187,6 +226,37 @@ mod tests {
         };
         assert_eq!(r.ro_paths.len(), 2);
         assert!(r.network);
+        assert!(r.allow_cmds.is_empty());
+    }
+
+    #[test]
+    fn allow_cmd_repeats_on_run_resume_ui() {
+        let cli = Cli::try_parse_from([
+            "aos",
+            "run",
+            "t",
+            "--workdir",
+            "/w",
+            "--allow-cmd",
+            "cargo test",
+            "--allow-cmd",
+            "npm test",
+        ])
+        .unwrap();
+        let Command::Run(a) = cli.command else {
+            panic!("expected run");
+        };
+        assert_eq!(a.allow_cmds, ["cargo test", "npm test"]);
+        let cli = Cli::try_parse_from(["aos", "resume", "s", "--allow-cmd", "make"]).unwrap();
+        let Command::Resume(r) = cli.command else {
+            panic!("expected resume");
+        };
+        assert_eq!(r.allow_cmds, ["make"]);
+        let cli = Cli::try_parse_from(["aos", "ui", "--allow-cmd", "make"]).unwrap();
+        let Command::Ui(u) = cli.command else {
+            panic!("expected ui");
+        };
+        assert_eq!(u.allow_cmds, ["make"]);
         assert_eq!(r.sandbox, SandboxChoice::Bwrap);
     }
 }

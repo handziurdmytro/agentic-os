@@ -3,7 +3,6 @@ use std::sync::Arc;
 
 use crate::{Error, Result, Tool, ToolSpec};
 
-/// Invariant: names are unique and match `^[a-zA-Z0-9_-]{1,64}$` (test: src/toolset.rs::tests::duplicate_name_rejected, src/toolset.rs::tests::invalid_name_rejected). No add or remove after construction: changing tools mid-conversation invalidates the prompt cache (unchecked).
 #[derive(Clone)]
 pub struct ToolSet {
     tools: Vec<Arc<dyn Tool>>,
@@ -33,7 +32,6 @@ impl ToolSet {
         Ok(ToolSet { tools, specs })
     }
 
-    /// Specs in insertion order (test: src/toolset.rs::tests::specs_keep_insertion_order).
     pub fn specs(&self) -> Vec<ToolSpec> {
         self.specs.clone()
     }
@@ -45,7 +43,6 @@ impl ToolSet {
             .map(|i| Arc::clone(&self.tools[i]))
     }
 
-    /// Tool names in insertion order (test: src/toolset.rs::tests::specs_keep_insertion_order).
     pub fn names(&self) -> Vec<String> {
         self.specs.iter().map(|s| s.name.clone()).collect()
     }
@@ -84,6 +81,7 @@ mod tests {
                 Ok(ToolOutput {
                     content: String::new(),
                     is_error: false,
+                    shell: None,
                 })
             })
         }

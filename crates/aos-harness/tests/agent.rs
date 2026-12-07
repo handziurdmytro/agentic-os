@@ -44,6 +44,7 @@ impl Tool for Tst {
                 Ok(ToolOutput {
                     content: format!("ran {input}"),
                     is_error: false,
+                    shell: None,
                 })
             }
         })

@@ -10,7 +10,6 @@ use aos_model::ModelProvider;
 use aos_model::spend::{SpendLedger, SpendLimit};
 use clap::Parser;
 
-/// Exit code 2 is reserved for configuration errors (unchecked).
 struct Failure {
     code: i32,
     text: String,
@@ -64,6 +63,7 @@ async fn dispatch(cli: Cli) -> Result<i32, Failure> {
                 choice: a.sandbox,
                 ro_paths: a.ro_paths,
                 network: a.network,
+                allow_cmds: a.allow_cmds,
             };
             let opts = RunOpts {
                 task: a.task,
@@ -84,6 +84,7 @@ async fn dispatch(cli: Cli) -> Result<i32, Failure> {
                 choice: a.sandbox,
                 ro_paths: a.ro_paths,
                 network: a.network,
+                allow_cmds: a.allow_cmds,
             };
             app::resume_task_with(&a.session, a.max_turns, &cfg, deps, &db, &mut out).await?
         }
@@ -93,6 +94,7 @@ async fn dispatch(cli: Cli) -> Result<i32, Failure> {
                 choice: a.sandbox,
                 ro_paths: a.ro_paths,
                 network: a.network,
+                allow_cmds: a.allow_cmds,
             };
             let listener = tokio::net::TcpListener::bind(("127.0.0.1", a.port))
                 .await

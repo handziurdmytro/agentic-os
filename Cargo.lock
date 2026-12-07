@@ -136,6 +136,7 @@ dependencies = [
  "aos-context",
  "aos-core",
  "aos-model",
+ "aos-sandbox",
  "aos-store",
  "aos-tools",
  "serde",

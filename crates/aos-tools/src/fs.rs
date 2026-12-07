@@ -16,7 +16,6 @@ const BINARY_SNIFF_BYTES: usize = 8 * 1024;
 const MAX_LINE_CHARS: usize = 2000;
 const DEFAULT_LIMIT: usize = 2000;
 
-/// Outcome of the blocking part of a tool: success text or a model-facing error message.
 type Outcome = std::result::Result<String, String>;
 
 fn to_output(o: Outcome) -> ToolOutput {
@@ -24,10 +23,12 @@ fn to_output(o: Outcome) -> ToolOutput {
         Ok(content) => ToolOutput {
             content,
             is_error: false,
+            shell: None,
         },
         Err(content) => ToolOutput {
             content,
             is_error: true,
+            shell: None,
         },
     }
 }
@@ -57,7 +58,6 @@ fn io_msg(op: &str, path: &str, e: &std::io::Error) -> String {
     format!("{op} {path}: {:?}", e.kind())
 }
 
-/// Read a regular file for a write/edit: refuses non-files and files over the size cap.
 fn read_existing(path: &Path, shown: &str) -> std::result::Result<Vec<u8>, String> {
     let meta = std::fs::metadata(path).map_err(|e| io_msg("cannot stat", shown, &e))?;
     if !meta.is_file() {
@@ -89,7 +89,6 @@ fn refuse_symlink(path: &Path, shown: &str) -> std::result::Result<(), String> {
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// Never follows a symlink at the final component: a symlink target is refused (test: tests/fs.rs::write_refuses_symlink_final_component). The symlink is re-checked right before the rename, which replaces a link instead of following it; a link created between that check and the rename is replaced, not followed (unchecked).
 fn atomic_write(path: &Path, shown: &str, bytes: &[u8]) -> std::result::Result<(), String> {
     refuse_symlink(path, shown)?;
     let parent = path
@@ -132,7 +131,6 @@ fn spec(name: &str, description: &str, schema: Value, risk: Risk) -> ToolSpec {
     }
 }
 
-/// Risk: `ReadOnly` (test: tests/fs.rs::schemas_are_strict). Records the file's digest for the staleness check (test: tests/fs.rs::edit_after_external_change_is_stale).
 #[derive(Debug, Clone)]
 pub struct ReadFile {
     tracker: Arc<ReadTracker>,
@@ -240,7 +238,6 @@ impl Tool for ReadFile {
     }
 }
 
-/// Risk: `Reversible` (test: tests/fs.rs::schemas_are_strict). An existing file must have been read and be unchanged (test: tests/fs.rs::write_existing_requires_fresh_read).
 #[derive(Debug, Clone)]
 pub struct WriteFile {
     tracker: Arc<ReadTracker>,
@@ -311,7 +308,6 @@ impl Tool for WriteFile {
     }
 }
 
-/// Risk: `Reversible` (test: tests/fs.rs::schemas_are_strict). The file must have been read and be unchanged since (test: tests/fs.rs::edit_without_read_is_error, tests/fs.rs::edit_after_external_change_is_stale).
 #[derive(Debug, Clone)]
 pub struct EditFile {
     tracker: Arc<ReadTracker>,

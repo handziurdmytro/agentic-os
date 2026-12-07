@@ -39,6 +39,7 @@ impl Tool for Counted {
             Ok(ToolOutput {
                 content: format!("{} done", self.name),
                 is_error: false,
+                shell: None,
             })
         })
     }

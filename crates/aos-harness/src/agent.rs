@@ -16,15 +16,12 @@ use crate::checkpoint::Checkpointer;
 use crate::state::{SessionConfig, tool_results_message, user_task_message};
 use crate::{Error, Result};
 
-/// System prompt sent with every call of every session. Invariant: static; changing it per
-/// session or per turn would invalidate the prompt cache (unchecked).
 const SYSTEM_PROMPT: &str = "You are a coding agent working on a software task. \
 Use the provided tools to inspect and change files and to run commands. \
 Work only inside the working directory given in the first message. \
 Read a file before you edit it. \
 When the task is done, end with a short summary of what you changed.";
 
-/// Longest wait for a provider rate limit before the single retry, in milliseconds.
 const MAX_RATE_WAIT_MS: u64 = 60_000;
 
 const INTERRUPTED: &str = "interrupted before completion; it may or may not have taken effect. Check the state before retrying.";
@@ -33,8 +30,6 @@ const DENIED: &str = "denied: irreversible tool calls need the user's approval";
 
 const CANCELLED_BEFORE_APPROVAL: &str = "cancelled by the user before approval";
 
-/// Parameters of a new session. Invariant: `max_turns` and `max_output_tokens` are > 0 (checked
-/// by `start`); `workdir` is the absolute path the tools operate in (unchecked).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunSpec {
     pub session: SessionId,
@@ -42,25 +37,19 @@ pub struct RunSpec {
     pub model: ModelRef,
     pub effort: Option<Effort>,
     pub workdir: String,
-    /// Model calls allowed in this invocation.
     pub max_turns: u32,
     pub max_output_tokens: u32,
 }
 
-/// How an invocation ended. Invariant: `reason` equals the `RunEnded` event it appended; `spend`
-/// and `turns` cover the whole session so far (unchecked).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunOutcome {
     pub session: SessionId,
     pub reason: RunEndReason,
     pub turns: u32,
     pub spend: Spend,
-    /// Joined text of the last response, set only for `Completed`.
     pub final_text: Option<String>,
 }
 
-/// Runs one session on one model. Invariant: every state change is appended to the log before it
-/// takes effect; model, tools, effort and system prompt never change within a session (test: tests/agent.rs::requests_keep_model_tools_effort_system_fixed).
 pub struct AgentLoop {
     pub(crate) provider: Arc<dyn ModelProvider>,
     pub(crate) log: Arc<dyn EventLog>,
@@ -71,8 +60,6 @@ pub struct AgentLoop {
     pub(crate) checkpointer: Option<Arc<dyn Checkpointer>>,
 }
 
-/// Appends events one at a time with a locally tracked seq. Invariant: `seq` is the seq of the
-/// next event; it advances only after a successful append (unchecked).
 pub(crate) struct Emitter<'a> {
     log: &'a dyn EventLog,
     session: SessionId,
@@ -95,8 +82,6 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    /// Returns the seq of the appended event, not the next one
-    /// (test: crates/aos-harness/tests/checkpoints.rs::checkpoint_after_run_started_and_mutating_tools).
     pub(crate) async fn emit(&mut self, kind: EventKind) -> Result<u64> {
         let at_unix_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -117,8 +102,6 @@ impl<'a> Emitter<'a> {
     }
 }
 
-/// Builds the request of one call. Invariant: model, effort, output ceiling, system prompt and
-/// tools come only from `config` and `tools`; the cache breakpoint sits on the last message (test: tests/agent.rs::requests_keep_model_tools_effort_system_fixed).
 pub(crate) fn build_request(
     config: &SessionConfig,
     messages: &[ChatMessage],
@@ -184,7 +167,6 @@ fn stop_name(stop: StopReason) -> String {
         .unwrap_or_else(|| "other".to_owned())
 }
 
-/// Mutable progress of one invocation. Invariant: `messages` is the conversation to send next (unchecked).
 pub(crate) struct Progress {
     pub(crate) messages: Vec<ChatMessage>,
     pub(crate) turns: u32,
@@ -209,7 +191,6 @@ async fn end(
 }
 
 impl AgentLoop {
-    /// Wires the loop. Invariant: nothing runs until `start` (unchecked).
     pub fn new(
         provider: Arc<dyn ModelProvider>,
         log: Arc<dyn EventLog>,
@@ -228,17 +209,11 @@ impl AgentLoop {
         }
     }
 
-    /// Checked before every model call and tool dispatch; an in-flight model call or approval wait
-    /// is dropped, a running tool is never interrupted; a cancelled run ends `Cancelled`, never
-    /// `TurnLimit`
-    /// (test: crates/aos-harness/tests/cancel.rs::cancel_aborts_inflight_model_call, crates/aos-harness/tests/cancel.rs::cancel_during_approval_denies_without_running, crates/aos-harness/tests/cancel.rs::cancel_between_tool_calls_leaves_rest_unstarted, crates/aos-harness/tests/cancel.rs::cancel_after_last_turn_ends_cancelled_not_turn_limit).
     pub fn with_cancel(mut self, cancel: CancelToken) -> Self {
         self.cancel = cancel;
         self
     }
 
-    /// Snapshots after each `RunStarted` and after each `ToolFinished` of a non-read-only tool
-    /// that ran (test: crates/aos-harness/tests/checkpoints.rs::checkpoint_after_run_started_and_mutating_tools, crates/aos-harness/tests/checkpoints.rs::no_checkpoint_after_read_only_or_denied_tool).
     pub fn with_checkpointer(mut self, checkpointer: Arc<dyn Checkpointer>) -> Self {
         self.checkpointer = Some(checkpointer);
         self
@@ -268,8 +243,6 @@ impl AgentLoop {
         }
     }
 
-    /// Starts a new session and runs it until the model ends its turn or a limit is hit.
-    /// Budget, rate and turn limits are clean outcomes (`Ok`); store and provider failures are `Err`.
     pub async fn start(
         &self,
         spec: RunSpec,
@@ -318,12 +291,6 @@ impl AgentLoop {
             .await
     }
 
-    /// Resumes a session from its log. Model, effort, output ceiling and task come from the log.
-    /// A call with `ToolStarted` and no `ToolFinished` is never re-run: it gets an error result
-    /// (test: tests/resume.rs::resume_never_reexecutes_started_call).
-    /// Results already logged after the last `ModelResponded` are reused, because the projection
-    /// keeps finished calls pending until the whole group is done (unchecked).
-    /// `turns` and `spend` of the outcome cover all invocations.
     pub async fn resume(
         &self,
         session: &SessionId,
@@ -404,8 +371,40 @@ impl AgentLoop {
             .await
     }
 
-    /// The loop shared by `start` and resume. Invariant: makes at most `max_turns` model calls and
-    /// appends exactly one `RunEnded` unless it returns `Err` (test: tests/agent.rs::turn_limit_stops_run).
+    pub async fn continue_with(
+        &self,
+        session: &SessionId,
+        text: String,
+        max_turns: u32,
+        observer: &(dyn Fn(&Event) + Send + Sync),
+    ) -> Result<RunOutcome> {
+        if max_turns == 0 {
+            return Err(Error::InvalidSpec("max_turns must be > 0"));
+        }
+        if text.trim().is_empty() {
+            return Err(Error::CannotContinue("text is empty"));
+        }
+        let events = self.log.read(session, 0).await?;
+        if events.is_empty() {
+            return Err(Error::SessionNotFound(session.clone()));
+        }
+        let state = crate::state::project(&events)?;
+        if !state.pending.is_empty() {
+            return Err(Error::CannotContinue("tool calls are pending"));
+        }
+        if !matches!(state.messages.last(), Some(m) if m.role == Role::Assistant) {
+            return Err(Error::CannotContinue(
+                "the conversation does not end with an assistant message",
+            ));
+        }
+        if self.tools.names() != state.config.tools {
+            return Err(Error::ConfigMismatch("tool set"));
+        }
+        let mut em = Emitter::new(self.log.as_ref(), session.clone(), state.next_seq, observer);
+        em.emit(EventKind::UserMessage { text }).await?;
+        self.resume(session, max_turns, observer).await
+    }
+
     pub(crate) async fn run_loop(
         &self,
         em: &mut Emitter<'_>,
@@ -536,9 +535,6 @@ impl AgentLoop {
         }
     }
 
-    /// Runs one call after logging `ToolStarted`; returns `(content, is_error)` after logging
-    /// `ToolFinished`. Invariant: an irreversible call without approval is never executed (test: tests/agent.rs::irreversible_denied_by_default).
-    /// Event order is `ToolStarted`, `ToolApproval`, `ToolFinished` (test: crates/aos-harness/tests/agent.rs::irreversible_approved_logs_started_approval_finished, crates/aos-harness/tests/agent.rs::irreversible_denied_logs_started_approval_finished).
     async fn dispatch(
         &self,
         em: &mut Emitter<'_>,
@@ -555,7 +551,6 @@ impl AgentLoop {
         self.execute_started(em, id, name, input).await
     }
 
-    /// Approval, execution and `ToolFinished` for a call whose `ToolStarted` is already logged.
     async fn execute_started(
         &self,
         em: &mut Emitter<'_>,
@@ -567,13 +562,14 @@ impl AgentLoop {
         let (content, is_error) = match self.tools.get(name) {
             None => (format!("unknown tool: {name}"), true),
             Some(tool) => {
-                let risk = tool.spec().risk;
+                let (risk, reason) = tool.risk_for(&input, &self.ctx);
                 let decision = if risk == Risk::Irreversible {
                     let req = ApprovalRequest {
                         call_id: id.to_owned(),
                         tool: name.to_owned(),
                         input: input.clone(),
                         risk,
+                        reason,
                     };
                     let decision = tokio::select! {
                         biased;
@@ -593,7 +589,16 @@ impl AgentLoop {
                     Some(true) => {
                         mutated = risk != Risk::ReadOnly;
                         match tool.execute(&self.ctx, input).await {
-                            Ok(out) => (out.content, out.is_error),
+                            Ok(out) => {
+                                if let Some(record) = out.shell {
+                                    em.emit(EventKind::ShellExecuted {
+                                        call_id: id.to_owned(),
+                                        record,
+                                    })
+                                    .await?;
+                                }
+                                (out.content, out.is_error)
+                            }
                             Err(e) => (e.to_string(), true),
                         }
                     }

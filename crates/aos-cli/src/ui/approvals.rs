@@ -15,6 +15,8 @@ pub struct PendingApproval {
     pub tool: String,
     pub input: serde_json::Value,
     pub risk: aos_tools::Risk,
+    #[serde(default)]
+    pub reason: String,
 }
 
 struct Waiter {
@@ -24,8 +26,6 @@ struct Waiter {
 
 type Key = (String, String);
 
-/// Pending requests keyed by (session, call id); an entry lives only while its `approve` future does
-/// (test: tests/ui.rs::approval_deny_and_stop).
 #[derive(Clone, Default)]
 pub struct Approvals {
     pending: Arc<Mutex<HashMap<Key, Waiter>>>,
@@ -45,7 +45,6 @@ impl Approvals {
         lock(&self.pending).keys().any(|(s, _)| s == session)
     }
 
-    /// False when no request is waiting under that key (unchecked).
     pub fn decide(&self, session: &str, call_id: &str, approved: bool) -> bool {
         let waiter = lock(&self.pending).remove(&(session.to_owned(), call_id.to_owned()));
         match waiter {
@@ -73,7 +72,6 @@ impl Drop for Remove {
     }
 }
 
-/// Approves only on an explicit user decision; a dropped sender denies (unchecked).
 pub struct UiApprover {
     session: String,
     approvals: Approvals,
@@ -90,6 +88,7 @@ impl Approver for UiApprover {
                 tool: req.tool.clone(),
                 input: req.input.clone(),
                 risk: req.risk,
+                reason: req.reason.clone(),
             };
             lock(&self.approvals.pending).insert(key.clone(), Waiter { view, tx });
             let _remove = Remove {
