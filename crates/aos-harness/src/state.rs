@@ -4,7 +4,6 @@ use aos_model::{ChatMessage, Part, Role};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// Session parameters fixed by `SessionStarted`. Invariant: never changes during a session (unchecked).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionConfig {
     pub task: String,
@@ -15,8 +14,6 @@ pub struct SessionConfig {
     pub max_output_tokens: u32,
 }
 
-/// A tool call of the latest model response that has no result yet. Invariant: `started` is true
-/// iff a `ToolStarted` was logged, i.e. the call may have taken effect and must not be re-run (unchecked).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PendingCall {
     pub call_id: String,
@@ -25,9 +22,6 @@ pub struct PendingCall {
     pub started: bool,
 }
 
-/// The projection of one session's log. Invariant: `messages` is exactly the conversation the live
-/// run would send next; `pending` is non-empty only while tool results are missing; `next_seq` is
-/// the seq of the next event to append (unchecked).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionState {
     pub config: SessionConfig,
@@ -39,7 +33,6 @@ pub struct SessionState {
     pub next_seq: u64,
 }
 
-/// First user message of a session.
 pub fn user_task_message(task: &str, workdir: &str) -> ChatMessage {
     ChatMessage {
         role: Role::User,
@@ -49,7 +42,15 @@ pub fn user_task_message(task: &str, workdir: &str) -> ChatMessage {
     }
 }
 
-/// User message carrying tool results; each tuple is `(call_id, content, is_error)`.
+pub fn user_text_message(text: &str) -> ChatMessage {
+    ChatMessage {
+        role: Role::User,
+        parts: vec![Part::Text {
+            text: text.to_owned(),
+        }],
+    }
+}
+
 pub fn tool_results_message(results: &[(String, String, bool)]) -> ChatMessage {
     ChatMessage {
         role: Role::User,
@@ -70,9 +71,6 @@ fn corrupt(seq: u64, reason: &'static str) -> Error {
     Error::CorruptLog { seq, reason }
 }
 
-/// Rebuilds the session state from its full, ordered event log. An empty log yields
-/// `SessionNotFound` with the placeholder id `<empty log>`; callers that know the id must map it
-/// (unchecked).
 pub fn project(events: &[Event]) -> Result<SessionState> {
     let Some(first) = events.first() else {
         return Err(match aos_core::SessionId::new("<empty log>") {
@@ -195,6 +193,19 @@ pub fn project(events: &[Event]) -> Result<SessionState> {
                 }
             }
             EventKind::RunEnded { reason, .. } => state.last_end = Some(*reason),
+            EventKind::UserMessage { text } => {
+                if !state.pending.is_empty() {
+                    return Err(corrupt(event.seq, "user message while calls are pending"));
+                }
+                if !matches!(state.messages.last(), Some(m) if m.role == Role::Assistant) {
+                    return Err(corrupt(
+                        event.seq,
+                        "user message does not follow an assistant message",
+                    ));
+                }
+                state.messages.push(user_text_message(text));
+                state.last_end = None;
+            }
             _ => {}
         }
     }
@@ -363,6 +374,40 @@ mod tests {
         .unwrap();
         assert_eq!(s.messages.len(), 1);
         assert_eq!(s.next_seq, 4);
+    }
+
+    #[test]
+    fn user_message_needs_assistant_last() {
+        let msg = || EventKind::UserMessage {
+            text: "more".into(),
+        };
+        let end = EventKind::RunEnded {
+            reason: RunEndReason::Completed,
+            detail: None,
+        };
+        let s = project(&log(vec![
+            started(),
+            responded(1, &[], spend(0, 0)),
+            end,
+            msg(),
+        ]))
+        .unwrap();
+        assert_eq!(s.last_end, None);
+        assert_eq!(s.messages.len(), 3);
+        assert_eq!(s.messages[2], user_text_message("more"));
+
+        assert!(matches!(
+            project(&log(vec![started(), msg()])),
+            Err(Error::CorruptLog { seq: 1, .. })
+        ));
+        assert!(matches!(
+            project(&log(vec![
+                started(),
+                responded(1, &["a"], spend(0, 0)),
+                msg()
+            ])),
+            Err(Error::CorruptLog { seq: 2, .. })
+        ));
     }
 
     #[test]

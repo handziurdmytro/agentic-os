@@ -8,8 +8,9 @@ SQLite, prints per-turn spend and the remaining budget, and stops cleanly when t
 ```
 aos run <TASK> --workdir <DIR> [--model claude-sonnet-5-5] [--effort low|medium|high|xhigh|max]
         [--max-turns 30] [--max-output-tokens 16000] [--db PATH] [--session ID]
-        [--sandbox bwrap|none] [--ro-path PATH]... [--network]
-aos resume <SESSION> [--max-turns 30] [--db PATH] [--sandbox bwrap|none] [--ro-path PATH]... [--network]
+        [--sandbox bwrap|none] [--ro-path PATH]... [--network] [--allow-cmd PREFIX]...
+aos resume <SESSION> [--max-turns 30] [--db PATH] [--sandbox bwrap|none] [--ro-path PATH]...
+        [--network] [--allow-cmd PREFIX]...
 aos events <SESSION> [--db PATH]
 ```
 
@@ -18,8 +19,27 @@ aos events <SESSION> [--db PATH]
 | Mode | Effect on `bash` | Risk |
 |---|---|---|
 | `--sandbox bwrap` (default) | Runs under bubblewrap: writes only inside the workdir, no HOME, no network. | Reversible: runs without approval. |
-| `--sandbox bwrap --network` | Same, with network access. | Irreversible: approval per call (denied when non-interactive). |
-| `--sandbox none` | Runs in place, unconfined. | Irreversible: bash needs approval for every call. |
+| `--sandbox bwrap --network` | Same, with network access. | Classified per call (below). |
+| `--sandbox none` | Runs in place, unconfined. | Classified per call (below). |
+
+### Per-call classification (unconfined bash)
+
+Without confinement each command is classified before it runs. Read-only commands (`ls`, `cat`,
+`grep`, `rg`, `find` without `-exec/-delete`, ...) and plain writes inside the workdir (`mkdir`,
+`touch`, `cp`, `mv`, `rm`, or a `>`/`>>` redirect) run without approval; a checkpoint after each
+such call can undo them. Every argument and `<` input of such a command (except the text arguments
+of `echo`/`printf`) must stay inside the workdir, so reads elsewhere (`cat /etc/passwd`, `cat ../x`)
+need approval too. Everything else needs approval: expansions (`$VAR`, `$(...)`, backticks, globs,
+`~`), subshells, background jobs, `sudo`, `git` (its config can run programs; allow it with
+`--allow-cmd "git status"` if you trust the repo), programs outside the list, paths outside the
+workdir, under `.git`, through a symlink or gitignored (checkpoints skip ignored files). The approval prompt and `GET /api/approvals` carry the
+reason. Every bash run is logged as a `shell_executed` event (command, exit code, stdout, stderr,
+duration, risk, reason).
+
+`--allow-cmd <PREFIX>` (repeatable, e.g. `--allow-cmd "cargo test"`) adds command prefixes that run
+without approval; matching is by whole words, so `cargo test` does not match `cargo testx`.
+Warning: these commands run unconfined with your user's rights and nothing checks what they do;
+only list commands whose effects stay inside the workdir.
 
 If bubblewrap is unavailable the run fails before the session is created (exit 2) with
 `bubblewrap unavailable: <reason>; rerun with --sandbox none (every bash call will then need
@@ -28,7 +48,7 @@ approval)`. There is no silent fallback to unconfined.
 Toolchain caveat: the sandbox sees only a minimal system view, so tools installed elsewhere (for
 example `~/.cargo`, `~/.rustup`, an nvm directory) are missing. Expose them read-only with
 `--ro-path <DIR>` (repeatable). The sandbox choice is not logged, so `resume` takes the same
-`--sandbox/--ro-path/--network` flags.
+`--sandbox/--ro-path/--network/--allow-cmd` flags.
 
 ## Environment
 
@@ -66,7 +86,7 @@ cap. If that spend alone exceeds the cap, `resume` prints that the budget is exh
 
 ## Approvals
 
-Irreversible tool calls (for example `bash` without confinement) ask on the terminal and need `y`
+Irreversible tool calls (for example unconfined `bash` that is not provably reversible) ask on the terminal and need `y`
 or `yes`. When stdin or stderr is not a terminal, every such call is denied. There is no
 auto-approve flag.
 
@@ -74,6 +94,7 @@ auto-approve flag.
 
 ```
 aos ui [--port 7700] [--db PATH] [--sandbox bwrap|none] [--ro-path PATH]... [--network]
+       [--allow-cmd PREFIX]...
 ```
 
 Serves a local control page (`ui/viewer.html`, embedded in the binary) and prints one line:
@@ -82,8 +103,8 @@ watch the state graph live, approve or deny irreversible tool calls, stop, resum
 files plus conversation to a checkpoint. `--port 0` picks a free port. The sandbox flags apply to
 every run and resume started from the page. Ctrl-C cancels running sessions and exits.
 
-Approvals only appear with `--sandbox none` or `--network`: sandboxed bash without network is
-reversible and runs without asking.
+Approvals only appear with `--sandbox none` or `--network`, and only for commands the per-call
+classification cannot prove reversible: sandboxed bash without network runs without asking.
 
 Security model: binds 127.0.0.1 only. The token is 16 random bytes from `/dev/urandom` (hex),
 printed once; the page moves it from the URL into `sessionStorage`. Every request needs a `Host` of
@@ -102,15 +123,26 @@ in a shadow repo under `<db dir>/checkpoints/`; the workdir's own `.git` is neve
 | GET | `/api/sessions/{id}/events?from=N` | Events with `seq >= N` |
 | POST | `/api/runs` | `{task, workdir, model?, effort?, max_turns?}` → 201 `{session}` |
 | POST | `/api/sessions/{id}/stop` | 202; 409 when not running |
-| POST | `/api/sessions/{id}/resume` | `{max_turns?}` → 202; 409 when running or completed |
-| GET | `/api/approvals` | `[{session, call_id, tool, input, risk}]` |
+| POST | `/api/sessions/{id}/resume` | `{max_turns?}` → 202; 409 when running, completed, or waiting for a user message |
+| POST | `/api/sessions/{id}/message` | `{text, max_turns?}` → 202 `{session}`; 409 when running; 400 on empty text or when the conversation does not end with an assistant message (tool calls pending, or it ends with tool results) |
+| GET | `/api/approvals` | `[{session, call_id, tool, input, risk, reason}]` |
 | POST | `/api/approvals/{session}/{call_id}` | `{approved}` → 204; 404 when nothing waits |
-| POST | `/api/sessions/{id}/rollback` | `{at_seq}` → 201 `{session, changes}` |
+| GET | `/api/sessions/{id}/rollback-points` | `[{seq, checkpoint, needs_message}]` |
+| GET | `/api/sessions/{id}/rollback-plan?at_seq=N` | 200 `{changes}` (no side effects); 400 when `N` is not a point or has no checkpoint |
+| POST | `/api/sessions/{id}/rollback` | `{at_seq, text?}` → 201 `{session, changes, started}`; 400 when not a point, no checkpoint, or `text` at a point that does not need a message; 409 when a run is live on the workdir |
 
 `state` is one of `running`, `awaiting_approval`, `completed`, `turn_limit`, `budget_exceeded`,
 `rate_limited`, `model_stopped`, `error`, `cancelled`, `interrupted`.
 
-Rollback: `at_seq` must be a checkpoint event with no tool call pending at that point, and no run
-may be live on the same workdir (409). The workdir is restored to that snapshot (an undo commit is
-recorded), and a new session is created from the parent's events `0..=at_seq` plus a `forked`
-event. Resume the new session to continue from there.
+Follow-up: `message` appends a `user_message` event and continues the session like a resume, so a
+completed session can go on. It is the only way forward when the conversation ends with an
+assistant message (`resume` answers 409 then).
+
+Rollback points: every seq after which no tool call is pending (after `run_started`, a
+`tool_finished` that completes its group, a `model_responded` without tool calls, `run_ended`,
+`user_message`, `checkpoint`). `checkpoint` is the snapshot with the largest `after_seq <= seq`
+(`null` for logs from before checkpoints); `needs_message` says the conversation there ends with an
+assistant message. Rollback needs no live run on the same workdir (409), restores the workdir to
+the point's checkpoint (an undo commit is recorded), and creates a new session from the parent's
+events `0..=at_seq` plus a `forked` event. With `text` (only at a `needs_message` point) the fork is
+continued at once (`started: true`); otherwise resume it, or send a message if it needs one.

@@ -306,8 +306,11 @@ async fn run_completes_with_checkpoints() {
 #[tokio::test]
 async fn approval_deny_and_stop() {
     let ui = start(SandboxChoice::None).await;
-    ui.fake
-        .push(tool("b1", "bash", json!({"command": "touch pwned"})));
+    ui.fake.push(tool(
+        "b1",
+        "bash",
+        json!({"command": "touch pwned && curl x"}),
+    ));
     ui.fake.push(done("ok"));
     let first = ui.run("run bash").await;
     let pending = ui.wait_approvals().await;
@@ -315,7 +318,9 @@ async fn approval_deny_and_stop() {
     assert_eq!(pending[0]["session"], first.as_str());
     assert_eq!(pending[0]["call_id"], "b1");
     assert_eq!(pending[0]["tool"], "bash");
-    assert_eq!(pending[0]["input"]["command"], "touch pwned");
+    assert_eq!(pending[0]["input"]["command"], "touch pwned && curl x");
+    assert_eq!(pending[0]["risk"], "irreversible");
+    assert_eq!(pending[0]["reason"], "not in the reversible list: curl");
     assert_eq!(ui.summary(&first).await["state"], "awaiting_approval");
     let (st, _) = ui
         .post(
@@ -337,8 +342,11 @@ async fn approval_deny_and_stop() {
     assert_eq!(fin["kind"]["is_error"], true);
     assert!(!ui.work.path().join("pwned").exists());
 
-    ui.fake
-        .push(tool("b2", "bash", json!({"command": "touch pwned"})));
+    ui.fake.push(tool(
+        "b2",
+        "bash",
+        json!({"command": "touch pwned && curl x"}),
+    ));
     let second = ui.run("run bash again").await;
     ui.wait_approvals().await;
     let (st, _) = ui
@@ -392,7 +400,7 @@ async fn rollback_restores_file_and_fork_resumes() {
     let (st, _) = ui
         .post(
             &format!("/api/sessions/{parent}/rollback"),
-            json!({"at_seq": at_seq - 1}),
+            json!({"at_seq": at_seq - 2}),
         )
         .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
@@ -432,4 +440,265 @@ async fn rollback_restores_file_and_fork_resumes() {
         .post(&format!("/api/sessions/{child}/resume"), json!({}))
         .await;
     assert_eq!(st, StatusCode::CONFLICT);
+}
+
+fn seq_of(events: &[Value], pred: impl Fn(&Value) -> bool) -> u64 {
+    events.iter().find(|e| pred(e)).unwrap()["seq"]
+        .as_u64()
+        .unwrap()
+}
+
+fn completed_ends(events: &[Value]) -> usize {
+    events
+        .iter()
+        .filter(|e| kind(e) == "run_ended" && e["kind"]["reason"] == "completed")
+        .count()
+}
+
+impl Ui {
+    async fn wait_ends(&self, session: &str, n: usize) -> Vec<Value> {
+        for _ in 0..200 {
+            let events = self.events(session).await;
+            if completed_ends(&events) >= n && self.summary(session).await["state"] == "completed" {
+                return events;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("session {session} never completed {n} runs");
+    }
+}
+
+#[tokio::test]
+async fn follow_up_continues_completed_session() {
+    let ui = start(SandboxChoice::None).await;
+    ui.fake.push(tool(
+        "w1",
+        "write_file",
+        json!({"path": "a.txt", "content": "v1"}),
+    ));
+    ui.fake.push(done("first"));
+    let session = ui.run("write a.txt").await;
+    ui.wait_state(&session, "completed").await;
+    let (st, _) = ui
+        .post(
+            &format!("/api/sessions/{session}/message"),
+            json!({"text": " "}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    ui.fake.push(done("second"));
+    let (st, v) = ui
+        .post(
+            &format!("/api/sessions/{session}/message"),
+            json!({"text": "and now?"}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{v}");
+    let events = ui.wait_ends(&session, 2).await;
+    assert_eq!(completed_ends(&events), 2);
+    let msg = events.iter().find(|e| kind(e) == "user_message").unwrap();
+    assert_eq!(msg["kind"]["text"], "and now?");
+    assert_eq!(ui.summary(&session).await["state"], "completed");
+    let (st, _) = ui
+        .post(&format!("/api/sessions/{session}/resume"), json!({}))
+        .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn message_refused_while_running() {
+    let ui = start(SandboxChoice::None).await;
+    ui.fake
+        .push(tool("b1", "bash", json!({"command": "curl x"})));
+    let session = ui.run("run bash").await;
+    ui.wait_approvals().await;
+    let (st, _) = ui
+        .post(
+            &format!("/api/sessions/{session}/message"),
+            json!({"text": "hi"}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    let (st, _) = ui
+        .post(&format!("/api/sessions/{session}/stop"), json!({}))
+        .await;
+    assert_eq!(st, StatusCode::ACCEPTED);
+    ui.wait_state(&session, "cancelled").await;
+}
+
+#[tokio::test]
+async fn rollback_to_turn_boundary_without_checkpoint_event_at_that_seq() {
+    let ui = start(SandboxChoice::None).await;
+    ui.fake.push(tool(
+        "w1",
+        "write_file",
+        json!({"path": "a.txt", "content": "v1"}),
+    ));
+    ui.fake
+        .push(tool("r1", "read_file", json!({"path": "a.txt"})));
+    ui.fake.push(tool(
+        "w2",
+        "write_file",
+        json!({"path": "a.txt", "content": "v2"}),
+    ));
+    ui.fake.push(done("done"));
+    let parent = ui.run("write twice").await;
+    ui.wait_state(&parent, "completed").await;
+    assert_eq!(read(ui.work.path(), "a.txt"), "v2");
+    let events = ui.events(&parent).await;
+    let r1_started = seq_of(&events, |e| {
+        kind(e) == "tool_started" && e["kind"]["call_id"] == "r1"
+    });
+    let r1_done = seq_of(&events, |e| {
+        kind(e) == "tool_finished" && e["kind"]["call_id"] == "r1"
+    });
+    assert!(
+        !events
+            .iter()
+            .any(|e| kind(e) == "checkpoint" && e["kind"]["after_seq"] == r1_done)
+    );
+
+    let (st, _) = ui
+        .post(
+            &format!("/api/sessions/{parent}/rollback"),
+            json!({"at_seq": r1_started}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    let (st, v) = ui
+        .post(
+            &format!("/api/sessions/{parent}/rollback"),
+            json!({"at_seq": r1_done}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    assert_eq!(v["started"], false);
+    assert_eq!(read(ui.work.path(), "a.txt"), "v1");
+    let child = v["session"].as_str().unwrap().to_owned();
+    assert_eq!(ui.events(&child).await.len() as u64, r1_done + 2);
+
+    ui.fake.push(done("resumed"));
+    let (st, v) = ui
+        .post(&format!("/api/sessions/{child}/resume"), json!({}))
+        .await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{v}");
+    ui.wait_state(&child, "completed").await;
+}
+
+#[tokio::test]
+async fn rollback_with_text_starts_fork() {
+    let ui = start(SandboxChoice::None).await;
+    ui.fake.push(tool(
+        "w1",
+        "write_file",
+        json!({"path": "a.txt", "content": "v1"}),
+    ));
+    ui.fake.push(done("first"));
+    let parent = ui.run("write a.txt").await;
+    ui.wait_state(&parent, "completed").await;
+    ui.fake.push(tool(
+        "w2",
+        "write_file",
+        json!({"path": "b.txt", "content": "b"}),
+    ));
+    ui.fake.push(done("second"));
+    let (st, _) = ui
+        .post(
+            &format!("/api/sessions/{parent}/message"),
+            json!({"text": "change it"}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::ACCEPTED);
+    let before = ui.wait_ends(&parent, 2).await;
+    assert_eq!(read(ui.work.path(), "b.txt"), "b");
+    let first_end = seq_of(&before, |e| {
+        kind(e) == "model_responded" && e["kind"]["stop"] == "end_turn"
+    });
+
+    let (st, points) = ui
+        .get(&format!("/api/sessions/{parent}/rollback-points"))
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    let point = points
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["seq"] == first_end)
+        .unwrap();
+    assert_eq!(point["needs_message"], true);
+    assert!(point["checkpoint"].is_string());
+
+    ui.fake.push(done("third"));
+    let (st, v) = ui
+        .post(
+            &format!("/api/sessions/{parent}/rollback"),
+            json!({"at_seq": first_end, "text": "do something else"}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    assert_eq!(v["started"], true);
+    assert!(!ui.work.path().join("b.txt").exists());
+    let child = v["session"].as_str().unwrap().to_owned();
+    let forked = ui.wait_ends(&child, 1).await;
+    assert!(forked.iter().any(|e| kind(e) == "forked"));
+    assert_eq!(
+        forked.iter().find(|e| kind(e) == "user_message").unwrap()["kind"]["text"],
+        "do something else"
+    );
+    assert_eq!(ui.events(&parent).await, before);
+    assert_eq!(read(ui.work.path(), "a.txt"), "v1");
+}
+
+#[tokio::test]
+async fn rollback_plan_matches_rollback() {
+    let ui = start(SandboxChoice::None).await;
+    ui.fake.push(tool(
+        "w1",
+        "write_file",
+        json!({"path": "a.txt", "content": "v1"}),
+    ));
+    ui.fake.push(tool(
+        "w2",
+        "write_file",
+        json!({"path": "b.txt", "content": "b"}),
+    ));
+    ui.fake.push(done("done"));
+    let parent = ui.run("write two files").await;
+    ui.wait_state(&parent, "completed").await;
+    let events = ui.events(&parent).await;
+    let w1_done = seq_of(&events, |e| {
+        kind(e) == "tool_finished" && e["kind"]["call_id"] == "w1"
+    });
+    let (st, _) = ui
+        .get(&format!(
+            "/api/sessions/{parent}/rollback-plan?at_seq={}",
+            w1_done - 1
+        ))
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, plan) = ui
+        .get(&format!(
+            "/api/sessions/{parent}/rollback-plan?at_seq={w1_done}"
+        ))
+        .await;
+    assert_eq!(st, StatusCode::OK, "{plan}");
+    assert!(ui.work.path().join("b.txt").exists());
+    assert!(
+        plan["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["path"] == "b.txt")
+    );
+    let (st, v) = ui
+        .post(
+            &format!("/api/sessions/{parent}/rollback"),
+            json!({"at_seq": w1_done}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    assert_eq!(v["changes"], plan["changes"]);
+    assert!(!ui.work.path().join("b.txt").exists());
+    assert_eq!(read(ui.work.path(), "a.txt"), "v1");
 }

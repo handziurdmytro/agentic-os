@@ -15,7 +15,7 @@ use serde::de::DeserializeOwned;
 use serde_json::json;
 use tokio::net::TcpListener;
 
-use super::{ResumeRequest, RollbackRequest, RunRequest, UiError, UiState};
+use super::{MessageRequest, ResumeRequest, RollbackRequest, RunRequest, UiError, UiState};
 use crate::app::AppError;
 
 const PAGE: &str = include_str!("../../../../ui/viewer.html");
@@ -60,8 +60,6 @@ fn same_bytes(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-/// Host must name 127.0.0.1 or localhost at our port, a present Origin must be that origin, and
-/// every /api/ path needs the token (test: tests/ui.rs::api_requires_token_and_local_host).
 async fn guard(State(st): State<Arc<UiState>>, req: Request, next: Next) -> Response {
     let port = st.port();
     let headers = req.headers();
@@ -183,8 +181,45 @@ async fn rollback(
 ) -> ApiResult {
     let id = path(id)?;
     let req: RollbackRequest = body(&bytes)?;
-    let out = st.rollback(&id, req.at_seq).await?;
+    let out = st.rollback(&id, req).await?;
     Ok(json_with(StatusCode::CREATED, out))
+}
+
+async fn message(
+    State(st): State<Arc<UiState>>,
+    id: Result<Path<String>, PathRejection>,
+    bytes: Bytes,
+) -> ApiResult {
+    let id = path(id)?;
+    let req: MessageRequest = body(&bytes)?;
+    st.message(&id, req).await?;
+    Ok(json_with(StatusCode::ACCEPTED, json!({ "session": id })))
+}
+
+async fn rollback_points(
+    State(st): State<Arc<UiState>>,
+    id: Result<Path<String>, PathRejection>,
+) -> ApiResult {
+    let id = path(id)?;
+    Ok(json_with(StatusCode::OK, st.rollback_points(&id).await?))
+}
+
+#[derive(Deserialize)]
+struct AtSeq {
+    at_seq: u64,
+}
+
+async fn rollback_plan(
+    State(st): State<Arc<UiState>>,
+    id: Result<Path<String>, PathRejection>,
+    q: Result<Query<AtSeq>, QueryRejection>,
+) -> ApiResult {
+    let id = path(id)?;
+    let Query(q) = q.map_err(|e| UiError::BadRequest(e.body_text()))?;
+    Ok(json_with(
+        StatusCode::OK,
+        st.rollback_plan(&id, q.at_seq).await?,
+    ))
 }
 
 async fn not_found() -> Response {
@@ -200,6 +235,9 @@ pub fn router(state: Arc<UiState>) -> Router {
         .route("/api/sessions/{id}/stop", post(stop))
         .route("/api/sessions/{id}/resume", post(resume))
         .route("/api/sessions/{id}/rollback", post(rollback))
+        .route("/api/sessions/{id}/message", post(message))
+        .route("/api/sessions/{id}/rollback-points", get(rollback_points))
+        .route("/api/sessions/{id}/rollback-plan", get(rollback_plan))
         .route("/api/runs", post(start_run))
         .route("/api/approvals", get(approvals))
         .route("/api/approvals/{session}/{call_id}", post(decide))
@@ -209,7 +247,6 @@ pub fn router(state: Arc<UiState>) -> Router {
         .with_state(state)
 }
 
-/// When `shutdown` resolves: cancels live runs, waits up to 5 s for them, then stops serving (unchecked).
 pub async fn serve(
     listener: TcpListener,
     state: Arc<UiState>,

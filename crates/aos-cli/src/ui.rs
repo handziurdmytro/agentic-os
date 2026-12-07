@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use aos_core::{BoxFuture, Effort, Event, EventKind, RunEndReason, SessionId};
+use aos_harness::rollback::{RollbackPoint, rollback_points};
 use aos_harness::{CancelToken, Checkpointer, RunOutcome};
 use aos_model::ModelProvider;
 use aos_model::spend::SpendLedger;
@@ -27,7 +28,6 @@ pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// `ledger` is the one `provider` charges; a fresh pair per run (unchecked).
 pub struct ProviderDeps {
     pub provider: Arc<dyn ModelProvider>,
     pub ledger: Arc<SpendLedger>,
@@ -94,13 +94,28 @@ pub struct ResumeRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MessageRequest {
+    pub text: String,
+    #[serde(default)]
+    pub max_turns: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RollbackRequest {
     pub at_seq: u64,
+    #[serde(default)]
+    pub text: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RollbackResult {
     pub session: String,
+    pub changes: Vec<FileChange>,
+    pub started: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RollbackPlan {
     pub changes: Vec<FileChange>,
 }
 
@@ -112,8 +127,6 @@ pub struct UiConfig {
     pub db: String,
 }
 
-/// `state` is one of running, awaiting_approval, completed, turn_limit, budget_exceeded,
-/// rate_limited, model_stopped, error, cancelled, interrupted (test: tests/ui.rs::run_completes_with_checkpoints).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionSummary {
     pub session: String,
@@ -140,7 +153,6 @@ struct Live {
 
 type LiveMap = Arc<Mutex<HashMap<String, Live>>>;
 
-/// Removes the session from the live map when the run task ends, however it ends (unchecked).
 struct LiveGuard {
     live: LiveMap,
     session: String,
@@ -165,7 +177,6 @@ impl Checkpointer for GitCheckpointer {
     }
 }
 
-/// One `GitCheckpoints` per canonical workdir, shared by all runs on it (unchecked).
 pub struct UiState {
     token: String,
     port: u16,
@@ -264,39 +275,29 @@ fn summarize(events: &[Event], last_seq: u64) -> Cached {
     }
 }
 
-/// The commit of the `Checkpoint` at `at_seq`, if no call before it lacks its `ToolFinished`
-/// (test: tests/ui.rs::rollback_restores_file_and_fork_resumes).
-fn fork_point(events: &[Event], at_seq: u64) -> Result<String, UiError> {
-    let Some(ev) = events.iter().find(|e| e.seq == at_seq) else {
-        return Err(UiError::BadRequest(format!("no event at seq {at_seq}")));
-    };
-    let EventKind::Checkpoint { commit, .. } = &ev.kind else {
+fn fork_point(events: &[Event], at_seq: u64) -> Result<(RollbackPoint, String), UiError> {
+    let Some(point) = rollback_points(events)
+        .into_iter()
+        .find(|p| p.seq == at_seq)
+    else {
         return Err(UiError::BadRequest(format!(
-            "seq {at_seq} is not a checkpoint"
+            "seq {at_seq} is not a rollback point (a tool call is pending there or no such event)"
         )));
     };
-    let mut open: HashSet<&str> = HashSet::new();
-    for e in events.iter().take_while(|e| e.seq <= at_seq) {
-        match &e.kind {
-            EventKind::ToolStarted { call_id, .. } => {
-                open.insert(call_id);
-            }
-            EventKind::ToolFinished { call_id, .. } => {
-                open.remove(call_id.as_str());
-            }
-            _ => {}
-        }
-    }
-    if !open.is_empty() {
+    let Some(commit) = point.checkpoint.clone() else {
         return Err(UiError::BadRequest(format!(
-            "a tool call is still pending at seq {at_seq}"
+            "no file checkpoint at or before seq {at_seq}; this log predates checkpoints"
         )));
-    }
-    Ok(commit.clone())
+    };
+    Ok((point, commit))
+}
+
+fn needs_message(state: &aos_harness::state::SessionState) -> bool {
+    state.pending.is_empty()
+        && matches!(state.messages.last(), Some(m) if m.role == aos_model::Role::Assistant)
 }
 
 impl UiState {
-    /// Calls `factory` once, so a missing API key fails at launch (unchecked).
     pub async fn new(
         db: PathBuf,
         sandbox: SandboxConfig,
@@ -378,7 +379,6 @@ impl UiState {
         self.log.read(&id, from).await.map_err(internal)
     }
 
-    /// Newest first: by seq-0 time, or by the `Forked` time for a fork (unchecked).
     pub async fn sessions(&self) -> Result<Vec<SessionSummary>, UiError> {
         let infos = self.log.sessions().await.map_err(internal)?;
         let mut stale = Vec::new();
@@ -478,7 +478,6 @@ impl UiState {
         });
     }
 
-    /// Validates like `aos run` before spawning; returns the new session id (test: tests/ui.rs::run_completes_with_checkpoints).
     pub async fn start_run(&self, req: RunRequest) -> Result<String, UiError> {
         if req.task.trim().is_empty() {
             return Err(UiError::BadRequest("task is empty".to_owned()));
@@ -528,7 +527,6 @@ impl UiState {
         }
     }
 
-    /// 409 while the session runs or when it already completed (unchecked).
     pub async fn resume(&self, session: &str, req: ResumeRequest) -> Result<(), UiError> {
         let max_turns = req.max_turns.unwrap_or(DEFAULT_MAX_TURNS);
         if max_turns == 0 {
@@ -545,6 +543,11 @@ impl UiState {
                 "session {session} already completed"
             )));
         }
+        if needs_message(&check.state) {
+            return Err(UiError::Conflict(format!(
+                "session {session} waits for a user message"
+            )));
+        }
         let cancel = CancelToken::default();
         let hooks = self.hooks(&check.workdir, &cancel)?;
         let agent = app::build_loop(&deps, check.log, &check.workdir, &self.sandbox, hooks).await?;
@@ -556,9 +559,40 @@ impl UiState {
         Ok(())
     }
 
-    /// Restores the files of the checkpoint at `at_seq` and copies events `0..=at_seq` into a new
-    /// session that ends with `Forked` (test: tests/ui.rs::rollback_restores_file_and_fork_resumes).
-    pub async fn rollback(&self, session: &str, at_seq: u64) -> Result<RollbackResult, UiError> {
+    pub async fn message(&self, session: &str, req: MessageRequest) -> Result<(), UiError> {
+        let max_turns = req.max_turns.unwrap_or(DEFAULT_MAX_TURNS);
+        if max_turns == 0 {
+            return Err(UiError::BadRequest("max_turns must be > 0".to_owned()));
+        }
+        if req.text.trim().is_empty() {
+            return Err(UiError::BadRequest("text is empty".to_owned()));
+        }
+        session_id(session)?;
+        if lock(&self.live).contains_key(session) {
+            return Err(UiError::Conflict(format!("session {session} is running")));
+        }
+        let deps = self.deps(session)?;
+        let check = app::resume_check(session, &deps, &self.db).await?;
+        if !needs_message(&check.state) {
+            return Err(UiError::BadRequest(format!(
+                "session {session} cannot take a message now: a tool call is pending or the last message is not from the assistant"
+            )));
+        }
+        let cancel = CancelToken::default();
+        let hooks = self.hooks(&check.workdir, &cancel)?;
+        let agent = app::build_loop(&deps, check.log, &check.workdir, &self.sandbox, hooks).await?;
+        let guard = self.register(session, check.workdir, cancel)?;
+        let id = check.session;
+        let text = req.text;
+        Self::spawn(guard, async move {
+            agent
+                .continue_with(&id, text, max_turns, &|_: &Event| {})
+                .await
+        });
+        Ok(())
+    }
+
+    async fn parent_log(&self, session: &str) -> Result<(Vec<Event>, PathBuf), UiError> {
         let parent = session_id(session)?;
         let events = self.log.read(&parent, 0).await.map_err(internal)?;
         let Some(EventKind::SessionStarted { workdir, .. }) = events.first().map(|e| &e.kind)
@@ -566,12 +600,42 @@ impl UiState {
             return Err(UiError::NotFound(format!("session {session} not found")));
         };
         let workdir = app::canonical_workdir(Path::new(workdir))?;
+        Ok((events, workdir))
+    }
+
+    pub async fn rollback_points(&self, session: &str) -> Result<Vec<RollbackPoint>, UiError> {
+        let (events, _) = self.parent_log(session).await?;
+        Ok(rollback_points(&events))
+    }
+
+    pub async fn rollback_plan(&self, session: &str, at_seq: u64) -> Result<RollbackPlan, UiError> {
+        let (events, workdir) = self.parent_log(session).await?;
+        let (_, commit) = fork_point(&events, at_seq)?;
+        let cp = self.checkpoints_for(&workdir)?;
+        let changes = cp.plan_restore(&commit).await.map_err(internal)?;
+        Ok(RollbackPlan { changes })
+    }
+
+    pub async fn rollback(
+        &self,
+        session: &str,
+        req: RollbackRequest,
+    ) -> Result<RollbackResult, UiError> {
+        let at_seq = req.at_seq;
+        let parent = session_id(session)?;
+        let (events, workdir) = self.parent_log(session).await?;
         if lock(&self.live).values().any(|l| l.workdir == workdir) {
             return Err(UiError::Conflict(
                 "a run on this workdir is live; stop it first".to_owned(),
             ));
         }
-        let commit = fork_point(&events, at_seq)?;
+        let (point, commit) = fork_point(&events, at_seq)?;
+        let text = req.text.filter(|t| !t.trim().is_empty());
+        if text.is_some() && !point.needs_message {
+            return Err(UiError::BadRequest(format!(
+                "seq {at_seq} does not end with an assistant message; roll back without text and resume"
+            )));
+        }
         let cp = self.checkpoints_for(&workdir)?;
         let outcome = cp.restore(&commit).await.map_err(internal)?;
         let child = session_id(&app::new_session_id())?;
@@ -596,13 +660,27 @@ impl UiState {
             },
         });
         self.log.append(batch).await.map_err(internal)?;
+        let started = match text {
+            Some(text) => {
+                self.message(
+                    child.as_str(),
+                    MessageRequest {
+                        text,
+                        max_turns: None,
+                    },
+                )
+                .await?;
+                true
+            }
+            None => false,
+        };
         Ok(RollbackResult {
             session: child.to_string(),
             changes: outcome.changes,
+            started,
         })
     }
 
-    /// Cancels every live run and waits up to `wait` for them to end (unchecked).
     pub async fn shutdown(&self, wait: Duration) {
         for l in lock(&self.live).values() {
             l.cancel.cancel();

@@ -1,21 +1,15 @@
 use crate::{Effort, MicroUsd, ModelChoice, ModelRef, NodeId, RequestId, SessionId, Spend};
 use serde::{Deserialize, Serialize};
 
-/// Within a session `seq` starts at 0 and increases by exactly 1, across invocations
-/// (test: crates/aos-harness/tests/resume.rs::resume_after_turn_limit_completes).
-/// Appended events are never modified or deleted. (unchecked)
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Event {
     pub session: SessionId,
     pub seq: u64,
-    /// Milliseconds since the Unix epoch, supplied by the writer.
     pub at_unix_ms: i64,
     pub node: Option<NodeId>,
     pub kind: EventKind,
 }
 
-/// Unknown kinds from newer versions become `Unknown` and lose their payload.
-/// (test: src/event.rs::tests::unknown_event_kind_deserializes)
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[non_exhaustive]
@@ -25,7 +19,6 @@ pub enum EventKind {
         text: String,
     },
     NodeRouted {
-        /// `None` for a no-LLM rung.
         choice: Option<ModelChoice>,
     },
     ModelCalled {
@@ -34,91 +27,49 @@ pub enum EventKind {
     },
     Verified {
         passed: bool,
-        /// Failure reason carried into the next attempt.
         reason: Option<String>,
     },
-    /// Written once, when the session is created. (unchecked)
-    /// Resume takes model, effort and `max_output_tokens` from this event
-    /// (test: crates/aos-harness/tests/resume.rs::resumed_request_equals_live_next_request).
-    /// A resume with a different tool set is refused
-    /// (test: crates/aos-harness/tests/resume.rs::resume_refuses_changed_tool_set).
     SessionStarted {
         task: String,
         model: ModelRef,
-        /// `None` when the model runs without an effort setting.
         effort: Option<Effort>,
-        /// Absolute path.
         workdir: String,
-        /// In the order sent to the model.
         tools: Vec<String>,
         max_output_tokens: u32,
     },
-    /// One per invocation (first run and every resume). (unchecked)
-    /// `resumed` is false only for the first run
-    /// (test: crates/aos-harness/tests/resume.rs::resume_after_turn_limit_completes).
     RunStarted {
-        /// Turn ceiling of this invocation only, not of the session. (unchecked)
         max_turns: u32,
         resumed: bool,
     },
-    /// Recorded before any of its tool calls run
-    /// (test: crates/aos-harness/tests/agent.rs::runs_tool_then_completes).
-    /// `turn` is 1-based and counts across the whole session. (unchecked)
     ModelResponded {
         turn: u32,
-        /// Verbatim assistant `aos_model::ChatMessage` as raw JSON (aos-core cannot depend on
-        /// aos-model); opaque parts such as thinking blocks are replayed unchanged. (unchecked)
         message: serde_json::Value,
-        /// Snake_case `aos_model::StopReason`.
         stop: String,
-        /// This response only, as reported by the provider; not cumulative.
-        /// (test: crates/aos-harness/tests/agent.rs::per_turn_spend_logged)
         spend: Spend,
-        /// False when the provider reported `Cost::Unknown`; `spend.cost` is then not a price.
-        /// (test: crates/aos-harness/tests/agent.rs::per_turn_spend_logged)
         cost_known: bool,
     },
-    /// Appended before the tool has any effect, so a started call without a `ToolFinished` is
-    /// never re-run on resume (test: crates/aos-harness/tests/resume.rs::resume_never_reexecutes_started_call).
-    /// `call_id` is unique within the session. (unchecked)
     ToolStarted {
         call_id: String,
         name: String,
-        /// Exactly as the model sent it.
         input: serde_json::Value,
     },
-    /// Irreversible tools only, ordered `ToolStarted -> ToolApproval -> ToolFinished`
-    /// (test: crates/aos-harness/tests/resume.rs::resume_runs_unstarted_calls, crates/aos-harness/tests/agent.rs::irreversible_approved_logs_started_approval_finished, crates/aos-harness/tests/agent.rs::irreversible_denied_logs_started_approval_finished).
-    /// Appended before the tool has any effect (unchecked); only `approved: true` runs the tool
-    /// (test: crates/aos-harness/tests/agent.rs::irreversible_denied_by_default, crates/aos-harness/tests/agent.rs::irreversible_runs_when_approved).
     ToolApproval {
         call_id: String,
         approved: bool,
     },
-    /// Exactly one per `call_id`. (unchecked)
-    /// A failed tool sets `is_error: true`; it never ends the run
-    /// (test: crates/aos-harness/tests/agent.rs::tool_error_becomes_error_result).
     ToolFinished {
         call_id: String,
-        /// Text the model receives as the tool result.
         content: String,
         is_error: bool,
     },
-    /// The last event of its invocation (test: crates/aos-harness/tests/agent.rs::turn_limit_stops_run).
-    /// At most once per invocation. (unchecked)
     RunEnded {
         reason: RunEndReason,
-        /// Never contains secrets.
         detail: Option<String>,
     },
-    /// A workdir snapshot taken right after the event with seq `after_seq`
-    /// (test: crates/aos-harness/tests/checkpoints.rs::checkpoint_after_run_started_and_mutating_tools).
     Checkpoint {
         after_seq: u64,
-        /// Hex git object id.
         commit: String,
     },
-    /// Appended after the prefix copied from `parent` up to `at_seq`. (unchecked)
     Forked {
         parent: SessionId,
         at_seq: u64,
@@ -127,29 +78,47 @@ pub enum EventKind {
         #[serde(default)]
         undo: Option<String>,
     },
+    UserMessage {
+        text: String,
+    },
+    ShellExecuted {
+        call_id: String,
+        record: ShellRecord,
+    },
     #[serde(other)]
     Unknown,
 }
 
-/// Unknown reasons from newer versions deserialize as `Unknown`.
-/// (test: src/event.rs::tests::run_end_reason_unknown_deserializes)
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ShellRecord {
+    pub command: String,
+    #[serde(default)]
+    pub cwd: String,
+    #[serde(default)]
+    pub exit_code: Option<i32>,
+    #[serde(default)]
+    pub stdout: String,
+    #[serde(default)]
+    pub stderr: String,
+    #[serde(default)]
+    pub duration_ms: u64,
+    #[serde(default)]
+    pub timed_out: bool,
+    #[serde(default)]
+    pub risk: String,
+    #[serde(default)]
+    pub reason: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RunEndReason {
-    /// The model ended with an end-of-turn stop.
     Completed,
-    /// The invocation's `max_turns` was reached.
     TurnLimit,
-    /// The spend ledger refused the next model call.
     BudgetExceeded,
-    /// The session can be resumed later.
     RateLimited,
-    /// A stop the harness does not continue from, e.g. a refusal.
     ModelStopped,
-    /// `detail` describes the failure.
     Error,
-    /// The user cancelled; the session can be resumed
-    /// (test: crates/aos-harness/tests/cancel.rs::cancelled_session_resumes).
     Cancelled,
     #[serde(other)]
     Unknown,
@@ -230,6 +199,23 @@ mod tests {
                 checkpoint: Some("0123abcd".into()),
                 undo: Some("4567ef01".into()),
             },
+            EventKind::UserMessage {
+                text: "now add tests".into(),
+            },
+            EventKind::ShellExecuted {
+                call_id: "toolu_2".into(),
+                record: ShellRecord {
+                    command: "echo hi > a.txt".into(),
+                    cwd: ".".into(),
+                    exit_code: Some(0),
+                    stdout: String::new(),
+                    stderr: String::new(),
+                    duration_ms: 12,
+                    timed_out: false,
+                    risk: "reversible".into(),
+                    reason: "writes inside the workdir".into(),
+                },
+            },
         ]
     }
 
@@ -263,6 +249,8 @@ mod tests {
                 "run_ended",
                 "checkpoint",
                 "forked",
+                "user_message",
+                "shell_executed",
             ]
         );
     }
@@ -286,6 +274,22 @@ mod tests {
                 at_seq: 7,
                 checkpoint: None,
                 undo: None,
+            }
+        );
+    }
+
+    #[test]
+    fn shell_record_defaults_missing_fields() {
+        let raw = r#"{"type":"shell_executed","call_id":"c","record":{"command":"ls"}}"#;
+        let kind: EventKind = serde_json::from_str(raw).unwrap();
+        assert_eq!(
+            kind,
+            EventKind::ShellExecuted {
+                call_id: "c".into(),
+                record: ShellRecord {
+                    command: "ls".into(),
+                    ..ShellRecord::default()
+                },
             }
         );
     }
