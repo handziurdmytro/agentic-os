@@ -1,0 +1,91 @@
+@use "../../styles/tokens" as *;
+@use "../../styles/mixins" as *;
+
+.backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  background: rgb(0 0 0 / 60%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: $space-4;
+}
+
+.dialog {
+  width: 100%;
+  max-width: 520px;
+  border: 1px solid $border-strong;
+  border-radius: $radius-lg;
+  background: $bg-surface;
+  padding: $space-5;
+  display: flex;
+  flex-direction: column;
+  gap: $space-3;
+}
+
+.title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.note {
+  margin: 0;
+  font-size: 12px;
+  color: $text-secondary;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: $space-1;
+  font-size: 12px;
+  color: $text-secondary;
+}
+
+.row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: $space-3;
+}
+
+.textarea {
+  min-height: 88px;
+  resize: vertical;
+}
+
+.input,
+.select,
+.textarea {
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px solid $border-strong;
+  border-radius: $radius-md;
+  background: $bg-canvas;
+  color: $text-primary;
+
+  &:focus {
+    outline: none;
+    border-color: $accent-blue;
+  }
+}
+
+.actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: $space-2;
+  margin-top: $space-2;
+}
+
+.btn {
+  @include button-base;
+}
+
+.primary {
+  @include button-base;
+
+  border-color: $accent-blue;
+  background: $accent-blue-soft;
+  color: $accent-blue;
+}

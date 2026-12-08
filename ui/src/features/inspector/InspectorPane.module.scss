@@ -1,0 +1,79 @@
+@use "../../styles/tokens" as *;
+@use "../../styles/mixins" as *;
+
+.pane {
+  flex: 1;
+  padding: $space-3 $space-4;
+  display: flex;
+  flex-direction: column;
+  gap: $space-3;
+
+  @include panel-scroll;
+}
+
+.empty {
+  color: $text-muted;
+  padding: $space-4 0;
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: $space-2;
+}
+
+.title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.btn {
+  @include button-base;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 4px $space-3;
+  margin: 0;
+  font-size: 12px;
+
+  dt {
+    color: $text-muted;
+  }
+
+  dd {
+    margin: 0;
+    font-family: $font-mono;
+    overflow-wrap: anywhere;
+  }
+}
+
+.block {
+  display: flex;
+  flex-direction: column;
+  gap: $space-1;
+}
+
+.blockTitle {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: $text-muted;
+}
+
+.pre {
+  margin: 0;
+  padding: $space-2 $space-3;
+  border: 1px solid $border-subtle;
+  border-radius: $radius-md;
+  background: $bg-canvas;
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 280px;
+  overflow: auto;
+}

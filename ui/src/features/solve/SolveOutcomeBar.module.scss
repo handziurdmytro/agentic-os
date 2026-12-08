@@ -1,0 +1,53 @@
+@use "../../styles/tokens" as *;
+
+.panel {
+  padding: $space-2 $space-4;
+  border-bottom: 1px solid $border-subtle;
+  background: $bg-surface;
+  display: flex;
+  flex-direction: column;
+  gap: $space-2;
+}
+
+.summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: $space-3;
+}
+
+.nodes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: $space-2;
+}
+
+.node {
+  display: inline-flex;
+  align-items: center;
+  gap: $space-1;
+  padding: 3px 8px;
+  border: 1px solid $border-subtle;
+  border-radius: $radius-md;
+  background: $bg-elevated;
+  font-size: 12px;
+}
+
+.replaced {
+  opacity: 0.45;
+  text-decoration: line-through;
+}
+
+.attemptBtn {
+  border: none;
+  background: transparent;
+  color: $accent-blue;
+  font-family: $font-mono;
+  font-size: 11px;
+  cursor: pointer;
+  padding: 0 2px;
+
+  &:hover {
+    text-decoration: underline;
+  }
+}

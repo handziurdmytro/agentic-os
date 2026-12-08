@@ -1,0 +1,31 @@
+@use "../../styles/tokens" as *;
+@use "../../styles/mixins" as *;
+
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 200px;
+  padding: $space-2;
+  border: 1px solid $border-subtle;
+  border-radius: $radius-md;
+  background: $bg-canvas;
+  font-family: $font-mono;
+  font-size: 11px;
+
+  @include panel-scroll;
+}
+
+.change {
+  display: flex;
+  justify-content: space-between;
+  gap: $space-2;
+}
+
+.added {
+  color: $accent-green;
+}
+
+.removed {
+  color: $accent-red;
+}

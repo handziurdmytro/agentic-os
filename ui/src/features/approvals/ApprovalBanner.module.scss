@@ -1,0 +1,71 @@
+@use "../../styles/tokens" as *;
+@use "../../styles/mixins" as *;
+
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: $space-2;
+  padding: $space-3 $space-4;
+  border-bottom: 1px solid $accent-amber;
+  background: $accent-amber-soft;
+}
+
+.card {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: $space-3;
+  padding: $space-2 $space-3;
+  border: 1px solid $border-strong;
+  border-radius: $radius-md;
+  background: $bg-surface;
+}
+
+.info {
+  min-width: 0;
+  flex: 1;
+}
+
+.title {
+  font-weight: 600;
+  color: $accent-amber;
+  margin-bottom: 2px;
+}
+
+.reason {
+  color: $text-secondary;
+  font-size: 12px;
+  margin-bottom: $space-1;
+}
+
+.payload {
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: $radius-sm;
+  background: $bg-canvas;
+  font-size: 11px;
+  max-height: 120px;
+  overflow: auto;
+}
+
+.actions {
+  display: flex;
+  gap: $space-2;
+  flex-shrink: 0;
+}
+
+.allow {
+  @include button-base;
+
+  border-color: $accent-green;
+  background: $accent-green-soft;
+  color: $accent-green;
+}
+
+.deny {
+  @include button-base;
+
+  border-color: $accent-red;
+  background: $accent-red-soft;
+  color: $accent-red;
+}

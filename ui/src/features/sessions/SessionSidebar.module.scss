@@ -1,0 +1,84 @@
+@use "../../styles/tokens" as *;
+@use "../../styles/mixins" as *;
+
+.sidebar {
+  width: 280px;
+  min-width: 240px;
+  border-right: 1px solid $border-subtle;
+  background: $bg-surface;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.heading {
+  padding: 10px $space-3;
+  border-bottom: 1px solid $border-subtle;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: $text-muted;
+}
+
+.list {
+  flex: 1;
+  padding: $space-2;
+  display: flex;
+  flex-direction: column;
+  gap: $space-1;
+
+  @include panel-scroll;
+}
+
+.empty {
+  padding: $space-4;
+  color: $text-muted;
+  text-align: center;
+  font-size: 12px;
+}
+
+.item {
+  width: 100%;
+  text-align: left;
+  padding: $space-2 $space-3;
+  border: 1px solid transparent;
+  border-radius: $radius-md;
+  background: transparent;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+
+  &:hover {
+    background: $bg-hover;
+  }
+}
+
+.selected {
+  background: $bg-selected;
+  border-color: $border-strong;
+}
+
+.top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: $space-2;
+}
+
+.task {
+  font-weight: 500;
+  color: $text-primary;
+
+  @include truncate;
+}
+
+.meta {
+  display: flex;
+  justify-content: space-between;
+  gap: $space-2;
+  font-size: 11px;
+  color: $text-muted;
+  font-family: $font-mono;
+}

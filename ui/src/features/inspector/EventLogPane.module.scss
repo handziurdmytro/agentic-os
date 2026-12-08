@@ -1,0 +1,42 @@
+@use "../../styles/tokens" as *;
+@use "../../styles/mixins" as *;
+
+.pane {
+  flex: 1;
+  padding: $space-2;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+
+  @include panel-scroll;
+}
+
+.row {
+  display: grid;
+  grid-template-columns: 44px 128px 1fr;
+  gap: $space-2;
+  padding: 4px 8px;
+  border-radius: $radius-sm;
+  font-family: $font-mono;
+  font-size: 11px;
+
+  &:hover {
+    background: $bg-hover;
+  }
+}
+
+.seq {
+  color: $text-muted;
+}
+
+.type {
+  color: $accent-blue;
+
+  @include truncate;
+}
+
+.summary {
+  color: $text-secondary;
+
+  @include truncate;
+}

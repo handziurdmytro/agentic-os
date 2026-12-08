@@ -1,0 +1,37 @@
+@use "../../styles/tokens" as *;
+
+.tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: $radius-pill;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.ok {
+  background: $accent-green-soft;
+  color: $accent-green;
+}
+
+.info {
+  background: $accent-blue-soft;
+  color: $accent-blue;
+}
+
+.warn {
+  background: $accent-amber-soft;
+  color: $accent-amber;
+}
+
+.err {
+  background: $accent-red-soft;
+  color: $accent-red;
+}
+
+.muted {
+  background: $bg-elevated;
+  color: $text-secondary;
+}

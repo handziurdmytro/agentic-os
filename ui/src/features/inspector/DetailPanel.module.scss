@@ -1,0 +1,35 @@
+@use "../../styles/tokens" as *;
+
+.panel {
+  display: flex;
+  flex-direction: column;
+  background: $bg-surface;
+  min-height: 0;
+}
+
+.tabs {
+  display: flex;
+  gap: 2px;
+  padding: 6px $space-3;
+  border-bottom: 1px solid $border-subtle;
+}
+
+.tab {
+  padding: 4px 10px;
+  border: 1px solid transparent;
+  border-radius: $radius-md;
+  background: transparent;
+  color: $text-secondary;
+  font-size: 12px;
+  cursor: pointer;
+
+  &:hover {
+    color: $text-primary;
+  }
+}
+
+.active {
+  background: $bg-elevated;
+  border-color: $border-strong;
+  color: $text-primary;
+}

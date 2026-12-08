@@ -1,0 +1,28 @@
+@use "../../styles/tokens" as *;
+@use "../../styles/mixins" as *;
+
+.bar {
+  display: flex;
+  align-items: center;
+  gap: $space-3;
+  padding: $space-2 $space-4;
+  border-top: 1px solid $border-subtle;
+  background: $bg-surface;
+}
+
+.btn {
+  @include button-base;
+}
+
+.slider {
+  flex: 1;
+  accent-color: $accent-blue;
+}
+
+.pos {
+  font-family: $font-mono;
+  font-size: 11px;
+  color: $text-secondary;
+  min-width: 72px;
+  text-align: right;
+}

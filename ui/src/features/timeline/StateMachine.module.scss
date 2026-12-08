@@ -1,0 +1,43 @@
+@use "../../styles/tokens" as *;
+
+.box {
+  padding: $space-2 $space-3;
+  border-bottom: 1px solid $border-subtle;
+  background: $bg-surface;
+}
+
+.caption {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: $text-muted;
+  margin-bottom: $space-2;
+}
+
+.track {
+  display: flex;
+  align-items: center;
+  gap: $space-2;
+  flex-wrap: wrap;
+}
+
+.step {
+  padding: 4px 10px;
+  border: 1px solid $border-subtle;
+  border-radius: $radius-pill;
+  font-size: 11px;
+  color: $text-muted;
+  background: $bg-canvas;
+}
+
+.active {
+  border-color: $accent-blue;
+  background: $accent-blue-soft;
+  color: $accent-blue;
+  font-weight: 600;
+}
+
+.arrow {
+  color: $border-strong;
+  font-size: 11px;
+}

@@ -1,0 +1,32 @@
+@use "../../styles/tokens" as *;
+
+.bar {
+  display: flex;
+  align-items: center;
+  gap: $space-5;
+  padding: 7px $space-4;
+  border-bottom: 1px solid $border-subtle;
+  background: $bg-canvas;
+  font-size: 12px;
+  overflow-x: auto;
+}
+
+.metric {
+  display: flex;
+  align-items: baseline;
+  gap: $space-1;
+  white-space: nowrap;
+}
+
+.label {
+  color: $text-muted;
+}
+
+.value {
+  font-family: $font-mono;
+  color: $text-primary;
+}
+
+.err {
+  color: $accent-red;
+}

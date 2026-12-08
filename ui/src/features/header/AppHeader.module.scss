@@ -1,0 +1,60 @@
+@use "../../styles/tokens" as *;
+@use "../../styles/mixins" as *;
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: $space-3;
+  padding: 10px $space-4;
+  border-bottom: 1px solid $border-subtle;
+  background: $bg-surface;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: $space-2;
+  min-width: 0;
+}
+
+.title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.meta {
+  color: $text-muted;
+  font-size: 11px;
+
+  @include truncate;
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  gap: $space-2;
+  flex-wrap: wrap;
+}
+
+.btn {
+  @include button-base;
+}
+
+.primary {
+  @include button-base;
+
+  border-color: $accent-blue;
+  background: $accent-blue-soft;
+  color: $accent-blue;
+}
+
+.danger {
+  @include button-base;
+
+  border-color: $accent-red;
+  background: $accent-red-soft;
+  color: $accent-red;
+}

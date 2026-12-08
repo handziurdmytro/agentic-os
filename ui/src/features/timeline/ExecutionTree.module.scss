@@ -1,0 +1,101 @@
+@use "../../styles/tokens" as *;
+@use "../../styles/mixins" as *;
+
+.tree {
+  flex: 1;
+  padding: $space-2;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+
+  @include panel-scroll;
+}
+
+.empty {
+  padding: $space-6;
+  color: $text-muted;
+  text-align: center;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: $space-2;
+  padding: 6px 10px;
+  border: 1px solid transparent;
+  border-radius: $radius-md;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+
+  &:hover {
+    background: $bg-hover;
+  }
+}
+
+.indent {
+  margin-left: 18px;
+}
+
+.selected {
+  background: $bg-selected;
+  border-color: $border-strong;
+}
+
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.ok {
+  background: $accent-green;
+}
+
+.running {
+  background: $accent-blue;
+}
+
+.warn {
+  background: $accent-amber;
+}
+
+.err {
+  background: $accent-red;
+}
+
+.muted {
+  background: $text-muted;
+}
+
+.main {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  align-items: baseline;
+  gap: $space-2;
+}
+
+.title {
+  font-weight: 500;
+  color: $text-primary;
+  white-space: nowrap;
+}
+
+.sub {
+  color: $text-secondary;
+  font-size: 12px;
+
+  @include truncate;
+}
+
+.right {
+  display: flex;
+  align-items: center;
+  gap: $space-2;
+  flex-shrink: 0;
+  font-family: $font-mono;
+  font-size: 11px;
+  color: $text-muted;
+}
