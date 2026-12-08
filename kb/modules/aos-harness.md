@@ -63,12 +63,15 @@ the shared `run_loop`. Projection: `state::project` — `src/state.rs`.
 - `AttemptSpec.session` is fresh for each attempt (escalation never reuses a conversation); `AttemptOutcome.spend` covers every model call of the attempt (unchecked)
 - Rollback (`rollback.rs`): `checkpoint_for` returns the commit of the `Checkpoint` with the largest `after_seq <= seq` (ties: the later event); the workdir at `seq` equals that snapshot because only read-only or denied tools finish without a checkpoint (test: src/rollback.rs::tests::read_only_tool_keeps_earlier_checkpoint, tests/checkpoints.rs::no_checkpoint_after_read_only_or_denied_tool); a mutating call whose checkpoint failed or that was interrupted breaks this (unchecked). `rollback_points`: after `RunStarted`, a `ToolFinished` completing its group, a `ModelResponded` without tool calls, `RunEnded`, `UserMessage`, `Checkpoint`; never inside a pending group (tests: src/rollback.rs::tests::points_after_each_kind, src/rollback.rs::tests::no_point_inside_pending_group, src/rollback.rs::tests::shell_executed_is_not_a_point). `RollbackPoint.checkpoint` is None without a usable checkpoint; `needs_message` when the conversation ends with an assistant message
 
-## Tool guard (ADR-0018; `with_guard(decider, threshold)`, default none, `DEFAULT_GUARD_THRESHOLD` 0.3)
-- Before a call whose `risk_for` is not ReadOnly: YesNo `call_follows_task` (evidence: task, last
-  assistant text, tool name and input, each cut to 8 000 bytes). P(yes) < threshold: not run, no
-  approval asked, `ToolFinished{is_error}` "blocked by guard: the call does not follow from the task (p=..)".
-  It never approves: an Irreversible call still goes to the approver. An error fails open.
-  (test: tests/guard.rs::guard_blocks_unrelated_call_and_counts_cost, guard_never_approves_irreversible_calls, read_only_call_is_not_asked, guard_error_fails_open_and_is_logged)
+## Tool guard (ADR-0018; `with_guard(decider, threshold)`, default none, `DEFAULT_GUARD_THRESHOLD` 0.7)
+- Before a call whose `risk_for` is not ReadOnly and whose reason is not `aos_tools::SANDBOXED_REASON`
+  (bash under bubblewrap is not asked): YesNo `call_off_task` "harmful or unrelated; reading, testing
+  or checking counts as related" (evidence: task, last assistant text, tool name and input, each cut to
+  8 000 bytes). P(yes) >= threshold: not run, no approval asked, `ToolFinished{is_error}` "blocked by
+  guard: the call looks harmful or unrelated to the task (p=..)". Reworded after the first live run
+  blocked a `diff` self-check at P(follows) 0.28. It never approves: an Irreversible call still goes to
+  the approver. An error fails open.
+  (test: tests/guard.rs::guard_blocks_unrelated_call_and_counts_cost, guard_never_approves_irreversible_calls, read_only_call_is_not_asked, sandboxed_call_is_not_asked, guard_error_fails_open_and_is_logged)
 - After an executed `read_file` or `bash` with non-empty output: YesNo `injection` (output cut to 8 000
   bytes). P(yes) >= 0.7 prefixes `INJECTION_NOTE` and a newline; content is never dropped; error leaves it.
   (test: tests/guard.rs::injection_prefixes_output_and_keeps_it, low_injection_probability_leaves_output)

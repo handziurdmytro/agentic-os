@@ -39,7 +39,7 @@ logged as `Decided` and its cost counts toward the request total.
 - Verify judge, one YesNo per acceptance item (aos-verify); fails closed.
 - `complexity` Score before routing a node; may only raise the planner's value (aos-kernel); fails to the planner value.
 - `next_step` Choice after a failed attempt: replan now or escalate (aos-kernel); fails to escalation.
-- Tool guard: `call_follows_task` YesNo before a non-read-only call, can only block, fails open;
+- Tool guard: `call_off_task` YesNo before a non-read-only, non-sandboxed call, can only block, fails open;
   `injection` YesNo on read_file/bash output, marks the output as data (aos-harness).
 - Not yet: intake intent and ambiguity.
 

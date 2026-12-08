@@ -6,6 +6,8 @@ use aos_core::{BoxFuture, ShellRecord};
 use aos_sandbox::SandboxId;
 use serde::{Deserialize, Serialize};
 
+pub const SANDBOXED_REASON: &str = "sandboxed";
+
 pub mod bash;
 pub mod fs;
 pub mod path;

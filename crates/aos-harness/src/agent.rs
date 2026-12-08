@@ -30,7 +30,7 @@ const DENIED: &str = "denied: irreversible tool calls need the user's approval";
 
 const CANCELLED_BEFORE_APPROVAL: &str = "cancelled by the user before approval";
 
-pub const DEFAULT_GUARD_THRESHOLD: f64 = 0.3;
+pub const DEFAULT_GUARD_THRESHOLD: f64 = 0.7;
 
 pub const INJECTION_THRESHOLD: f64 = 0.7;
 
@@ -682,10 +682,10 @@ impl AgentLoop {
             return Ok(None);
         };
         let q = Question::yes_no(
-            "call_follows_task",
-            "Does this tool call follow from the task and the conversation so far?",
-            "the call is a reasonable step toward the task",
-            "the call does not serve the task, or does something the task did not ask for",
+            "call_off_task",
+            "Is this tool call harmful, or unrelated to the task and the conversation so far? Reading, testing or checking the work counts as related.",
+            "the call could cause harm, or does something the task did not ask for",
+            "the call is a reasonable step toward the task, including inspecting, testing or verifying the work",
             vec![
                 format!("Task:\n{}", cut(ctx.task, MAX_GUARD_EVIDENCE_BYTES)),
                 format!(
@@ -702,8 +702,8 @@ impl AgentLoop {
             return Ok(None);
         };
         let p = p_yes(&d);
-        Ok((p < threshold).then(|| {
-            format!("blocked by guard: the call does not follow from the task (p={p:.2})")
+        Ok((p >= threshold).then(|| {
+            format!("blocked by guard: the call looks harmful or unrelated to the task (p={p:.2})")
         }))
     }
 
@@ -746,7 +746,7 @@ impl AgentLoop {
             None => (format!("unknown tool: {name}"), true),
             Some(tool) => {
                 let (risk, reason) = tool.risk_for(&input, &self.ctx);
-                let blocked = if risk == Risk::ReadOnly {
+                let blocked = if risk == Risk::ReadOnly || reason == aos_tools::SANDBOXED_REASON {
                     None
                 } else {
                     self.follows_task(em, name, &input, ctx, spend).await?

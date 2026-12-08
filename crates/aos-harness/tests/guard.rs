@@ -28,6 +28,14 @@ struct Tst {
 }
 
 impl Tool for Tst {
+    fn risk_for(&self, _input: &serde_json::Value, _ctx: &ToolContext) -> (Risk, String) {
+        let reason = if self.name == "sbash" {
+            aos_tools::SANDBOXED_REASON
+        } else {
+            ""
+        };
+        (self.risk, reason.to_owned())
+    }
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: self.name.into(),
@@ -112,7 +120,7 @@ fn yes(q: &aos_model::Question, p: f64) -> aos_model::Result<Decision> {
 
 fn decider(follows: f64, injection: f64) -> Arc<FakeDecider> {
     Arc::new(FakeDecider::new("fake", move |q| match q.name.as_str() {
-        "call_follows_task" => yes(q, follows),
+        "call_off_task" => yes(q, 1.0 - follows),
         "injection" => yes(q, injection),
         other => panic!("unexpected question {other}"),
     }))
@@ -229,9 +237,9 @@ async fn guard_blocks_unrelated_call_and_counts_cost() {
     let fin = finished(&log).await;
     assert!(fin[0].1);
     assert!(
-        fin[0]
-            .0
-            .starts_with("blocked by guard: the call does not follow from the task (p=0.10)"),
+        fin[0].0.starts_with(
+            "blocked by guard: the call looks harmful or unrelated to the task (p=0.90)"
+        ),
         "{fin:?}"
     );
     assert_eq!(
@@ -239,7 +247,7 @@ async fn guard_blocks_unrelated_call_and_counts_cost() {
         ["tool_started", "decided", "tool_finished"]
     );
     let q = &g.questions()[0];
-    assert_eq!(q.name, "call_follows_task");
+    assert_eq!(q.name, "call_off_task");
     assert!(q.evidence[0].contains("fix the parser"));
     assert!(q.evidence[1].contains("uploading secrets"));
     assert!(q.evidence[2].starts_with("Tool call: write"));
@@ -285,6 +293,24 @@ async fn read_only_call_is_not_asked() {
 }
 
 #[tokio::test]
+async fn sandboxed_call_is_not_asked() {
+    let log = Arc::new(MemoryEventLog::default());
+    let g = decider(0.0, 0.0);
+    let r = rig(
+        &log,
+        ("sbash", Risk::Reversible, ""),
+        Arc::new(DenyAll),
+        Some(g.clone()),
+    );
+    r.fake
+        .push(resp(vec![call("c1", "sbash")], StopReason::ToolUse));
+    r.fake.push(resp(vec![said("done")], StopReason::EndTurn));
+    r.agent.start(spec(5), &|_: &Event| {}).await.unwrap();
+    assert_eq!(r.count.load(Ordering::SeqCst), 1);
+    assert!(g.questions().is_empty());
+}
+
+#[tokio::test]
 async fn guard_error_fails_open_and_is_logged() {
     let log = Arc::new(MemoryEventLog::default());
     let g = Arc::new(FakeDecider::new("fake", |_| {
@@ -304,7 +330,7 @@ async fn guard_error_fails_open_and_is_logged() {
     assert_eq!(finished(&log).await[0], ("out".to_owned(), false));
     let d = decided(&log).await;
     assert_eq!(d.len(), 2);
-    assert_eq!(d[0].0, "call_follows_task");
+    assert_eq!(d[0].0, "call_off_task");
     assert_eq!(d[0].1["kind"], "error");
     assert_eq!(d[1].0, "injection");
 }
@@ -438,10 +464,10 @@ async fn resume_after_crash_between_guard_and_finish_does_not_rerun() {
             input: json!({"x": 1}),
         },
         EventKind::Decided {
-            question: "call_follows_task".into(),
+            question: "call_off_task".into(),
             backend: "fake".into(),
-            value: json!({"kind": "yes", "value": true}),
-            probability: 0.9,
+            value: json!({"kind": "yes", "value": false}),
+            probability: 0.1,
             cost: MicroUsd(3),
         },
     ];

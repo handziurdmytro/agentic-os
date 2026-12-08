@@ -108,7 +108,7 @@ impl Tool for Bash {
 
     fn risk_for(&self, input: &Value, ctx: &ToolContext) -> (Risk, String) {
         if self.confined {
-            return (Risk::Reversible, "sandboxed".to_owned());
+            return (Risk::Reversible, crate::SANDBOXED_REASON.to_owned());
         }
         match input.get("command").and_then(Value::as_str) {
             Some(command) => crate::shell_policy::classify(command, &ctx.root, &self.allow),
