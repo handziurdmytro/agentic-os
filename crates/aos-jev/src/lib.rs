@@ -157,7 +157,7 @@ impl JevDecider {
         q.validate().map_err(|e| Error::Question(e.to_string()))?;
         let body = wire::encode(q)?;
         let reservation = match &self.ledger {
-            Some(l) => Some(l.reserve(cost_of(body.len() as u64))?),
+            Some(l) => Some(l.reserve_unmetered(cost_of(body.len() as u64))?),
             None => None,
         };
         let mut posted = self.post(&body).await?;

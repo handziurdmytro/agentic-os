@@ -37,6 +37,7 @@ Responsibility: answer an `aos_model::Question` with Jev. Seam: implements `aos_
   test: src/lib.rs::tests::cost_rounds_up_to_whole_micro_usd, tests/http.rs::sends_bearer_key_and_settles_cost
 
 ## Decisions (cheap to reverse)
+- 2026-12-08: reserves with `reserve_unmetered`: the ledger's requests-per-minute limit is for Anthropic, and a burst of acceptance-item questions tripped it in the eval (evals/results/2026-12-08-*-rescored.jsonl). Money is still reserved and settled. (test: tests/http.rs::many_concurrent_questions_ignore_the_anthropic_rate_limit)
 - 2026-12-08: Score value is the most likely level index, not Jev's expected `score`.
 - 2026-12-08: a failed call leaves its reservation charged (ledger rule), conservative.
 

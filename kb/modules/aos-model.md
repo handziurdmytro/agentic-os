@@ -43,6 +43,8 @@ Responsibility: one shared per-run cap and request rate limit that every adapter
 - Concurrent reservations never exceed the cap. test: spend::tests::concurrent_reservations_never_exceed_cap
 - Rate limit: at most `max_requests_per_minute` admitted reservations in any sliding 60 s window; a rejected call records no timestamp. Counts logical calls, not HTTP retries. test: spend::tests::rate_limit_trips_and_recovers
 - `SpendLimit` has no unlimited value (cap > 0, rpm > 0). USD is parsed with integer arithmetic only (ASCII digits, optional dot and 1 to 6 fractional digits); a rejected value is never echoed in the error. Defaults: `AOS_MAX_SPEND_USD` 5.00, `AOS_MAX_REQUESTS_PER_MINUTE` 30. tests: spend::tests::env_defaults_to_five_dollars_and_30_rpm, env_parses_decimal_usd, env_rejects_invalid_and_zero
+- `reserve_unmetered(worst_case)` applies the cap and tracks the charge like `reserve` but records no rate-limit timestamp and is never refused for rate; used by aos-jev. test: spend::tests::unmetered_reservation_skips_rate_limit_but_not_cap
+- `Reservation` hazard: dropped without `settle` keeps the full amount charged (see test above). `reserve` checks the cap before the rate limit; a refusal changes no state. `Reservation::settle` with an actual above the amount charges it in full. `SpendLedger::charged` is settled plus outstanding.
 - Lock poisoning is recovered with `into_inner`; no unwrap or expect outside tests. `SpendError` Display shows micro-USD numbers only. test: spend::tests::spend_error_display_shows_amounts_only
 - Enforced by aos-llm `MessagesClient` and `AnthropicProvider` since T-0032 (every Messages path reserves before the POST), and by `BatchClient` since T-0033 (one reservation for the whole batch, never settled). Stream settlement since T-0034 (see [aos-llm-messages](aos-llm-messages.md)); the batch reservation is still never settled.
 
@@ -50,6 +52,7 @@ Responsibility: one shared per-run cap and request rate limit that every adapter
 Seam: `Decider` (`crates/aos-model/src/decide.rs::Decider`), `decide(&Question) -> BoxFuture<Result<Decision>>`.
 - `Question` (`YesNo { yes, no }`, `Choice { options }` 1..=255 unique names, `Score { levels }` 2..=10 unique) is validated before any I/O; unknown variants deserialize to `Unknown` and fail `validate`. (test: src/decide.rs::tests::validate_checks_kinds, unknown_variants_deserialize_and_decision_round_trips, fake_tests::invalid_question_sends_nothing)
 - `ModelDecider` wraps any `ModelProvider` with `structured_output`, asks via `output_schema` (ADR-0006) with evidence wrapped as `<evidence>` data, retries once on bad JSON/cutoff, sums cost across rounds, else `Error::Unusable`. (test: src/decide.rs::fake_tests::model_decider_retries_once_and_sums_cost, model_decider_unusable_after_two_bad_replies)
+- - `ModelDecider` on `SpendError::RateLimited` sleeps the reported `retry_after_ms` (capped at `MAX_RATE_LIMIT_WAIT_MS` = 60 000), then sends once more; a second rate limit is returned. Callers race `decide` against their `CancelToken`, so dropping the future cancels the wait. (test: src/decide.rs::fake_tests::model_decider_waits_and_retries_after_rate_limit, model_decider_caps_rate_limit_wait_and_retries_once)
 - `FakeDecider` sits behind `--features fake`. `Error::Busy` and `Error::Unusable` cover decider failures.
 
 ## Decisions (cheap to reverse)
@@ -61,6 +64,8 @@ Seam: `Decider` (`crates/aos-model/src/decide.rs::Decider`), `decide(&Question) 
 - 2026-11-30: `retry_after_ms` is at least 1; a reservation exactly 60 s old is no longer counted.
 - 2026-11-30: the fake keeps recording a request that reaches an exhausted script (current behaviour, unpinned by tests); changing it is an open decision for the owner.
 - 2026-11-30: ADR-0011 (per-run spend ledger, $5 default cap) accepted by the owner; its advisor limits (max_uses 3, max_tokens 2048) are set in aos-llm, not here.
+
+- 2026-12-08: Jev reservations skip the Anthropic requests-per-minute limit and ModelDecider waits and retries once on rate limit, because the eval (evals/results/2026-12-08-*-rescored.jsonl) failed a judge with "rate limit of 30 requests per minute reached". aos-model now depends on tokio (time).
 
 ## Status
 T-0016 (2026-11-29): seam trait, chat types, capabilities, `FakeProvider` and five seam tests are real. T-0014 (2026-11-30, working tree) added the first adapter in aos-llm; this crate still has no adapter code. T-0029 (2026-11-30, review): SpendLedger, SpendLimit, Reservation and SpendError with nine `spend::tests`; `cargo test -p aos-model` passes. T-0026 (2026-11-30, review): three `fake::tests` cover the FakeProvider contract; these run only with `--features fake`, which scripts/check.sh now runs as a separate step (see [feature-gated-tests-skipped-by-workspace](../gotchas/feature-gated-tests-skipped-by-workspace.md)). Mapping ladder rungs to `ModelRef` is M2 (ADR-0009). T-0056 (blocked after attempts 1-3, passed on attempt 4 via T-0067, 2026-12-01): comment policy applied to the crate; the `Reservation` drop hazard is kept.

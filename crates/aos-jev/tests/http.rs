@@ -57,6 +57,32 @@ async fn sends_bearer_key_and_settles_cost() {
 }
 
 #[tokio::test]
+async fn many_concurrent_questions_ignore_the_anthropic_rate_limit() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(noul(0.9, 1000))
+        .mount(&server)
+        .await;
+    let ledger = Arc::new(SpendLedger::new(SpendLimit {
+        cap: MicroUsd(1_000_000),
+        max_requests_per_minute: 2,
+    }));
+    let d = Arc::new(decider(&server).with_ledger(ledger.clone()));
+    let mut tasks = Vec::new();
+    for _ in 0..12 {
+        let d = d.clone();
+        tasks.push(tokio::spawn(async move { d.decide(&yes_no()).await }));
+    }
+    for t in tasks {
+        assert_eq!(t.await.unwrap().unwrap().value, DecisionValue::Yes(true));
+    }
+    assert_eq!(ledger.charged(), MicroUsd(12 * 42));
+    assert!(ledger.reserve(MicroUsd(1)).is_ok());
+    assert!(ledger.reserve(MicroUsd(1)).is_ok());
+    assert!(ledger.reserve(MicroUsd(1)).is_err());
+}
+
+#[tokio::test]
 async fn busy_is_retried_once() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))

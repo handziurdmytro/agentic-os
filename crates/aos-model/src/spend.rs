@@ -11,8 +11,6 @@ const DEFAULT_RPM: u32 = 30;
 const VAR_SPEND: &str = "AOS_MAX_SPEND_USD";
 const VAR_RPM: &str = "AOS_MAX_REQUESTS_PER_MINUTE";
 
-/// Display shows micro-USD numbers only
-/// (test: src/spend.rs::tests::spend_error_display_shows_amounts_only).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum SpendError {
@@ -22,8 +20,6 @@ pub enum SpendError {
         spent: MicroUsd,
         requested: MicroUsd,
     },
-    /// Sliding 60 s window (test: src/spend.rs::tests::rate_limit_trips_and_recovers);
-    /// `retry_after_ms` is at least 1 (unchecked).
     #[error(
         "rate limit of {max_per_minute} requests per minute reached; retry in {retry_after_ms} ms"
     )]
@@ -31,7 +27,6 @@ pub enum SpendError {
         max_per_minute: u32,
         retry_after_ms: u64,
     },
-    /// Unparsable, zero or overflowing (test: src/spend.rs::tests::env_rejects_invalid_and_zero).
     #[error("invalid limit {var}: {reason}")]
     InvalidLimit {
         var: &'static str,
@@ -39,8 +34,6 @@ pub enum SpendError {
     },
 }
 
-/// `cap > 0` and `max_requests_per_minute > 0`; there is no unlimited value
-/// (test: src/spend.rs::tests::env_rejects_invalid_and_zero).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpendLimit {
     pub cap: MicroUsd,
@@ -52,8 +45,6 @@ impl SpendLimit {
         Self::from_lookup(|name| std::env::var(name).ok())
     }
 
-    /// Absent settings default to $5.00 and 30 requests/minute
-    /// (test: src/spend.rs::tests::env_defaults_to_five_dollars_and_30_rpm).
     pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<Self, SpendError> {
         let cap = match lookup(VAR_SPEND) {
             None => DEFAULT_CAP,
@@ -111,17 +102,10 @@ fn parse_usd(s: &str) -> Result<MicroUsd, SpendError> {
 
 #[derive(Debug)]
 struct State {
-    /// Settled spend plus every outstanding reservation.
     charged: u64,
     admitted: VecDeque<Instant>,
 }
 
-/// Used as `Arc<SpendLedger>`. `reserve` never admits a reservation that would take `charged` past
-/// the cap
-/// (test: src/spend.rs::tests::over_cap_reservation_rejected, src/spend.rs::tests::concurrent_reservations_never_exceed_cap);
-/// only `settle` with an actual
-/// above its reservation can exceed it, because that money is already spent
-/// (test: src/spend.rs::tests::settle_lowers_charge_to_actual).
 #[derive(Debug)]
 pub struct SpendLedger {
     limit: SpendLimit,
@@ -143,17 +127,22 @@ impl SpendLedger {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// A refused call changes no state
-    /// (test: src/spend.rs::tests::over_cap_reservation_rejected, src/spend.rs::tests::rate_limit_trips_and_recovers).
-    /// The cap is checked before the rate limit, so a budget refusal consumes no rate slot (unchecked).
     pub fn reserve(self: &Arc<Self>, worst_case: MicroUsd) -> Result<Reservation, SpendError> {
-        self.reserve_at(worst_case, Instant::now())
+        self.reserve_at(worst_case, Instant::now(), true)
+    }
+
+    pub fn reserve_unmetered(
+        self: &Arc<Self>,
+        worst_case: MicroUsd,
+    ) -> Result<Reservation, SpendError> {
+        self.reserve_at(worst_case, Instant::now(), false)
     }
 
     fn reserve_at(
         self: &Arc<Self>,
         worst_case: MicroUsd,
         now: Instant,
+        rate_counted: bool,
     ) -> Result<Reservation, SpendError> {
         let mut st = self.lock();
         let fits = st
@@ -165,6 +154,14 @@ impl SpendLedger {
                 cap: self.limit.cap,
                 spent: MicroUsd(st.charged),
                 requested: worst_case,
+            });
+        }
+        if !rate_counted {
+            st.charged += worst_case.0;
+            drop(st);
+            return Ok(Reservation {
+                ledger: Arc::clone(self),
+                amount: worst_case,
             });
         }
         while let Some(&oldest) = st.admitted.front() {
@@ -194,13 +191,10 @@ impl SpendLedger {
         })
     }
 
-    /// Settled spend plus every outstanding reservation
-    /// (test: src/spend.rs::tests::over_cap_reservation_rejected, src/spend.rs::tests::settle_lowers_charge_to_actual).
     pub fn charged(&self) -> MicroUsd {
         MicroUsd(self.lock().charged)
     }
 
-    /// Saturates at zero (test: src/spend.rs::tests::settle_lowers_charge_to_actual).
     pub fn remaining(&self) -> MicroUsd {
         MicroUsd(self.limit.cap.0.saturating_sub(self.lock().charged))
     }
@@ -210,8 +204,6 @@ impl SpendLedger {
     }
 }
 
-/// Hazard: dropping a `Reservation` without `settle` keeps the full reserved amount charged
-/// (test: src/spend.rs::tests::dropped_reservation_stays_charged).
 #[derive(Debug)]
 pub struct Reservation {
     ledger: Arc<SpendLedger>,
@@ -223,8 +215,6 @@ impl Reservation {
         self.amount
     }
 
-    /// An `actual` above the reservation is charged in full, even past the cap
-    /// (test: src/spend.rs::tests::settle_lowers_charge_to_actual).
     pub fn settle(self, actual: MicroUsd) {
         let mut st = self.ledger.lock();
         st.charged = st
@@ -321,11 +311,11 @@ mod tests {
     fn rate_limit_trips_and_recovers() {
         let l = ledger(1_000_000, 2);
         let t0 = Instant::now();
-        l.reserve_at(MicroUsd(1), t0).unwrap();
-        l.reserve_at(MicroUsd(1), t0 + Duration::from_secs(10))
+        l.reserve_at(MicroUsd(1), t0, true).unwrap();
+        l.reserve_at(MicroUsd(1), t0 + Duration::from_secs(10), true)
             .unwrap();
         let err = l
-            .reserve_at(MicroUsd(1), t0 + Duration::from_secs(20))
+            .reserve_at(MicroUsd(1), t0 + Duration::from_secs(20), true)
             .unwrap_err();
         assert_eq!(
             err,
@@ -335,8 +325,25 @@ mod tests {
             }
         );
         assert_eq!(l.charged(), MicroUsd(2));
-        l.reserve_at(MicroUsd(1), t0 + Duration::from_secs(60))
+        l.reserve_at(MicroUsd(1), t0 + Duration::from_secs(60), true)
             .unwrap();
+    }
+
+    #[test]
+    fn unmetered_reservation_skips_rate_limit_but_not_cap() {
+        let l = ledger(10, 1);
+        l.reserve(MicroUsd(1)).unwrap();
+        assert!(l.reserve(MicroUsd(1)).is_err());
+        for _ in 0..5 {
+            l.reserve_unmetered(MicroUsd(1))
+                .unwrap()
+                .settle(MicroUsd(1));
+        }
+        assert_eq!(l.charged(), MicroUsd(6));
+        assert!(matches!(
+            l.reserve_unmetered(MicroUsd(5)),
+            Err(SpendError::BudgetExceeded { .. })
+        ));
     }
 
     #[test]

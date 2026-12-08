@@ -1,18 +1,21 @@
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
+use std::time::Duration;
 
 use aos_core::{BoxFuture, Effort, MicroUsd, ModelRef};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::chat::{ChatMessage, ChatRequest, Cost, Part, Role, StopReason};
+use crate::chat::{ChatMessage, ChatRequest, ChatResponse, Cost, Part, Role, StopReason};
 use crate::error::{Error, Result};
 use crate::provider::ModelProvider;
+use crate::spend::SpendError;
 
 pub const MAX_OPTIONS: usize = 255;
 pub const MIN_LEVELS: usize = 2;
 pub const MAX_LEVELS: usize = 10;
 const MODEL_DECIDER_MAX_OUTPUT: u32 = 2048;
+pub const MAX_RATE_LIMIT_WAIT_MS: u64 = 60_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChoiceOption {
@@ -225,6 +228,17 @@ impl ModelDecider {
         }
     }
 
+    async fn send_waiting(&self, request: ChatRequest) -> Result<ChatResponse> {
+        match self.provider.send(request.clone()).await {
+            Err(Error::Spend(SpendError::RateLimited { retry_after_ms, .. })) => {
+                let wait = retry_after_ms.min(MAX_RATE_LIMIT_WAIT_MS);
+                tokio::time::sleep(Duration::from_millis(wait)).await;
+                self.provider.send(request).await
+            }
+            other => other,
+        }
+    }
+
     async fn ask(&self, q: &Question) -> Result<Decision> {
         q.validate()?;
         let mut messages = vec![user(prompt_text(q))];
@@ -236,10 +250,7 @@ impl ModelDecider {
                     "The reply was rejected: {problem}. Return only the JSON object."
                 )));
             }
-            let resp = self
-                .provider
-                .send(self.request(q, messages.clone()))
-                .await?;
+            let resp = self.send_waiting(self.request(q, messages.clone())).await?;
             if let Cost::Priced(c) = resp.cost {
                 cost = cost.saturating_add(c);
             }
@@ -700,5 +711,43 @@ mod fake_tests {
         ));
         assert!(fake.requests().is_empty());
         assert!(ModelDecider::new(fake, "other", None).is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn model_decider_waits_and_retries_after_rate_limit() {
+        let fake = Arc::new(
+            FakeProvider::new(ProviderId::new("fake").unwrap(), 0).with_model("m", caps(false)),
+        );
+        fake.push(Err(Error::Spend(SpendError::RateLimited {
+            max_per_minute: 30,
+            retry_after_ms: 18_000,
+        })));
+        fake.push(reply(r#"{"answer":true,"confidence":0.9}"#, 3));
+        let d = ModelDecider::new(fake.clone(), "m", None).unwrap();
+        let start = tokio::time::Instant::now();
+        let decision = d.decide(&yes_no()).await.unwrap();
+        assert_eq!(decision.value, DecisionValue::Yes(true));
+        assert_eq!(start.elapsed(), Duration::from_millis(18_000));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn model_decider_caps_rate_limit_wait_and_retries_once() {
+        let fake = Arc::new(
+            FakeProvider::new(ProviderId::new("fake").unwrap(), 0).with_model("m", caps(false)),
+        );
+        for _ in 0..2 {
+            fake.push(Err(Error::Spend(SpendError::RateLimited {
+                max_per_minute: 30,
+                retry_after_ms: 500_000,
+            })));
+        }
+        let d = ModelDecider::new(fake.clone(), "m", None).unwrap();
+        let start = tokio::time::Instant::now();
+        let err = d.decide(&yes_no()).await.unwrap_err();
+        assert!(matches!(err, Error::Spend(SpendError::RateLimited { .. })));
+        assert_eq!(
+            start.elapsed(),
+            Duration::from_millis(MAX_RATE_LIMIT_WAIT_MS)
+        );
     }
 }
