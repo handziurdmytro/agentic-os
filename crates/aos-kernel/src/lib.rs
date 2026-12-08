@@ -365,13 +365,23 @@ impl Run<'_> {
         Ok(())
     }
 
-    async fn ask(&mut self, q: &Question) -> Option<aos_model::Result<Decision>> {
-        let decider = self.decider.clone()?;
-        let decided = decider.decide(q).await;
+    async fn ask(
+        &mut self,
+        q: &Question,
+    ) -> std::result::Result<Option<aos_model::Result<Decision>>, Stop> {
+        let Some(decider) = self.decider.clone() else {
+            return Ok(None);
+        };
+        let cancel = self.opts.cancel.clone();
+        let decided = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(Stop::Cancelled),
+            d = decider.decide(q) => d,
+        };
         if let Ok(d) = &decided {
             self.outcome.cost = self.outcome.cost.saturating_add(d.cost);
         }
-        Some(decided)
+        Ok(Some(decided))
     }
 
     async fn log_decision(
@@ -416,13 +426,16 @@ impl Run<'_> {
         .await
     }
 
-    async fn checked_complexity(&mut self, node: &TaskNode) -> Result<Complexity> {
+    async fn checked_complexity(
+        &mut self,
+        node: &TaskNode,
+    ) -> std::result::Result<Complexity, Stop> {
         let planner = node.complexity;
         if planner.get() >= 4 {
             return Ok(planner);
         }
         let q = complexity_question(node);
-        let Some(decided) = self.ask(&q).await else {
+        let Some(decided) = self.ask(&q).await? else {
             return Ok(planner);
         };
         let routed = routed_complexity(planner, &decided);
@@ -442,9 +455,13 @@ impl Run<'_> {
         Ok(routed)
     }
 
-    async fn wants_replan(&mut self, node: &TaskNode, tried: &Tried) -> Result<bool> {
+    async fn wants_replan(
+        &mut self,
+        node: &TaskNode,
+        tried: &Tried,
+    ) -> std::result::Result<bool, Stop> {
         let q = next_step_question(node, &tried.reason, &tried.checks);
-        let Some(decided) = self.ask(&q).await else {
+        let Some(decided) = self.ask(&q).await? else {
             return Ok(false);
         };
         let replan = decided

@@ -502,3 +502,67 @@ async fn resume_after_crash_between_guard_and_finish_does_not_rerun() {
     assert_eq!(out.spend.cost, MicroUsd(10));
     assert!(finished(&log).await[0].0.starts_with("interrupted"));
 }
+
+struct Pending;
+impl aos_model::Decider for Pending {
+    fn decide<'a>(
+        &'a self,
+        _q: &'a aos_model::Question,
+    ) -> BoxFuture<'a, aos_model::Result<Decision>> {
+        Box::pin(std::future::pending())
+    }
+    fn name(&self) -> &str {
+        "pending"
+    }
+}
+
+#[tokio::test]
+async fn cancel_during_guard_question_ends_cancelled_and_resumes() {
+    let log = Arc::new(MemoryEventLog::default());
+    let r = rig(
+        &log,
+        ("write", Risk::Reversible, "ok"),
+        Arc::new(Approve),
+        None,
+    );
+    let token = aos_harness::CancelToken::default();
+    let agent = r
+        .agent
+        .with_guard(Arc::new(Pending), DEFAULT_GUARD_THRESHOLD)
+        .with_cancel(token.clone());
+    r.fake.push(resp(
+        vec![said("go"), call("c1", "write")],
+        StopReason::ToolUse,
+    ));
+    let t = token.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        t.cancel();
+    });
+    let out = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        agent.start(spec(5), &|_: &Event| {}),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(out.reason, RunEndReason::Cancelled);
+    assert_eq!(r.count.load(Ordering::SeqCst), 0);
+    assert!(decided(&log).await.is_empty());
+    let ks = kinds(&log).await;
+    assert!(ks.contains(&"tool_started".to_owned()), "{ks:?}");
+
+    let r2 = rig(
+        &log,
+        ("write", Risk::Reversible, "ok"),
+        Arc::new(Approve),
+        None,
+    );
+    r2.fake.push(resp(vec![said("done")], StopReason::EndTurn));
+    let out = r2
+        .agent
+        .resume(&SessionId::new("g").unwrap(), 5, &|_: &Event| {})
+        .await
+        .unwrap();
+    assert_eq!(out.reason, RunEndReason::Completed);
+}

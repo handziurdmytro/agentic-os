@@ -100,6 +100,7 @@ the shared `run_loop`. Projection: `state::project` — `src/state.rs`.
 - Denied or unapproved irreversible calls are logged as started, so resume sees them as interrupted and never re-runs them. This follows from the current order and is safe, but the log is noisier than necessary.
 - Resume of a log whose last message is an assistant message with no tool calls (last end `ModelStopped`) sends a request ending in an assistant message. Policy undecided (T-0048 follow-up).
 - Consider `project` taking the session id so the placeholder id disappears (T-0042 follow-up; `resume` works around it).
+- Guard questions race the run's `CancelToken`: on cancel no `Decided` is logged, the call finishes as an error result, the next loop check ends the run `Cancelled`, and resume works (tests/guard.rs::cancel_during_guard_question_ends_cancelled_and_resumes).
 
 ## Status
 M0: trait + AttemptSpec/AttemptOutcome. M2: state projection and message helpers (T-0042, 8 unit tests). Live loop `AgentLoop::start`, approval seam and limits (T-0046): 9 named tests in tests/agent.rs plus 8 unit tests pass. Resume `AgentLoop::resume` (T-0048): 6 named tests in tests/resume.rs pass; tests/agent.rs still passes after the shared-loop extraction.

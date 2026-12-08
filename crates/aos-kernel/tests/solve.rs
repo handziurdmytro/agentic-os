@@ -640,3 +640,39 @@ async fn next_step_not_asked_once_replan_is_used() {
         .count();
     assert_eq!(asked, 1);
 }
+
+struct PendingDecider;
+impl aos_model::Decider for PendingDecider {
+    fn decide<'a>(
+        &'a self,
+        _q: &'a aos_model::Question,
+    ) -> BoxFuture<'a, aos_model::Result<aos_model::Decision>> {
+        Box::pin(std::future::pending())
+    }
+    fn name(&self) -> &str {
+        "pending"
+    }
+}
+
+#[tokio::test]
+async fn cancel_during_complexity_question_returns_cancelled() {
+    let f = fake();
+    f.push(text(&plan(vec![node("a", &[], 1, "true")]), 0));
+    let h = harness_decider(f.clone(), ledger(5_000_000), Arc::new(PendingDecider)).await;
+    let opts = SolveOpts::new(RequestId::new("req-cx-cancel").unwrap());
+    let token = opts.cancel.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        token.cancel();
+    });
+    let out = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        h.kernel
+            .solve("build the thing", &h.workdir, opts, &|_: Progress<'_>| {}),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(out.status, SolveStatus::Cancelled);
+    assert!(!out.verified);
+}

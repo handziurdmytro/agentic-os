@@ -59,6 +59,7 @@ removed on 2026-12-07; it had no implementation or user.
   `replan`. (test: tests/solve.rs::replan_decision_replans_before_escalating, retry_higher_or_weak_replan_escalates, decider_error_keeps_todays_behaviour, next_step_not_asked_once_replan_is_used)
 - Both log `decided` (node set) in the request session; an error logs `{kind: error}` with p 0 and
   cost 0. Decision cost goes to `SolveOutcome.cost`, not to an attempt.
+- Decider calls (complexity, next_step) race `SolveOpts.cancel` and end the solve `Cancelled` (tests/solve.rs::cancel_during_complexity_question_returns_cancelled); the verifier judge already races it in the verify step.
 
 ## Not done (M3 gaps)
 - No parallelism (`max_concurrency`), no worktrees or integrator; all nodes share one workdir.

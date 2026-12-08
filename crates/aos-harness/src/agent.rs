@@ -28,6 +28,7 @@ const INTERRUPTED: &str = "interrupted before completion; it may or may not have
 
 const DENIED: &str = "denied: irreversible tool calls need the user's approval";
 
+const CANCELLED_DURING_GUARD: &str = "cancelled by the user during the guard check";
 const CANCELLED_BEFORE_APPROVAL: &str = "cancelled by the user before approval";
 
 pub const DEFAULT_GUARD_THRESHOLD: f64 = 0.7;
@@ -305,7 +306,11 @@ impl AgentLoop {
         let Some(guard) = &self.guard else {
             return Ok(None);
         };
-        let decided = guard.decider.decide(&q).await;
+        let decided = tokio::select! {
+            biased;
+            () = self.cancel.cancelled() => return Ok(None),
+            d = guard.decider.decide(&q) => d,
+        };
         em.emit(decided_event(&q.name, guard.decider.name(), &decided))
             .await?;
         let decision = decided.ok();
@@ -699,7 +704,10 @@ impl AgentLoop {
             ],
         );
         let Some(d) = self.ask(em, q, spend).await? else {
-            return Ok(None);
+            return Ok(self
+                .cancel
+                .is_cancelled()
+                .then(|| CANCELLED_DURING_GUARD.to_owned()));
         };
         let p = p_yes(&d);
         Ok((p >= threshold).then(|| {
