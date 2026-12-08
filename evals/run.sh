@@ -42,6 +42,10 @@ arm_cmd() {
   esac
 }
 
+if [ "$arm" = "aos" ] && awk -v c="$cap" 'BEGIN { exit !(c < 0.50) }'; then
+  echo "warning: \$$cap per run is below \$0.50; aos reserves the worst case of each call (16000 output tokens, about \$0.35 on opus, \$0.18 on sonnet) before sending, so escalated attempts stop with budget_exceeded. Unused reservation is not spent." >&2
+fi
+
 if [ "$live" -eq 0 ] && [ "$arm" != "reference" ]; then
   echo "plan (dry run, nothing is called; add --live to spend money)"
   echo "arm:            $arm"
@@ -77,7 +81,7 @@ run_one() {
   dir="$tmp/$date_s-$arm-$id-$k"
   rm -rf "$dir" "$dir.db"
   mkdir -p "$dir"
-  rsync -a --exclude check --exclude solution.patch --exclude target "$fx/" "$dir/"
+  rsync -a --exclude check --exclude prompt.md --exclude solution.patch --exclude target "$fx/" "$dir/"
   git -C "$dir" init -q
   git -C "$dir" add -A
   git -C "$dir" -c user.name=eval -c user.email=eval@localhost commit -qm base

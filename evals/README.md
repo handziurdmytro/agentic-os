@@ -13,15 +13,19 @@ applies `solution.patch`, to test the checks). E03, E05-E10 and the summary scri
 ```
 cargo build -p aos-cli
 evals/run.sh --arm reference                                   # free end-to-end test, expect 3/3 verified
-evals/run.sh --arm aos --tasks E01,E02,E04 --n 1 --budget-usd 0.50            # dry run: prints the plan
-evals/run.sh --arm aos --tasks E01,E02,E04 --n 1 --budget-usd 0.50 --live     # spends money
-evals/run.sh --arm baseline-opus --tasks E01,E02,E04 --n 1 --budget-usd 0.50 --live
+evals/run.sh --arm aos --tasks E01,E02,E04 --n 1 --budget-usd 1.50            # dry run: prints the plan
+evals/run.sh --arm aos --tasks E01,E02,E04 --n 1 --budget-usd 1.50 --live     # spends money
+evals/run.sh --arm baseline-opus --tasks E01,E02,E04 --n 1 --budget-usd 1.50 --live
 ```
 
 Default budget is $0.50 per invocation, split evenly per run (`AOS_MAX_SPEND_USD` for `aos`,
 `--max-budget-usd` for `claude`); the loop stops once summed cost reaches the budget. Rows go to
 `results/<date>-<arm>.jsonl`, temp dirs to `.tmp/` (ignored). Hidden checks live in
 `fixtures/<id>/check/` and are never copied into the agent's directory.
+
+Keep at least $0.50 per run for `aos`: every call reserves its worst case (16000 output tokens,
+about $0.35 on opus) before it is sent, so a smaller cap stops escalated attempts with
+`budget_exceeded` even though the real spend is cents. `run.sh` warns when the cap is lower.
 
 ## Metric
 
