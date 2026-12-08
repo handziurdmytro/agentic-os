@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use aos_core::{Effort, RequestId};
+use aos_core::{Effort, EventKind, MicroUsd, RequestId};
 use aos_harness::agent::DEFAULT_GUARD_THRESHOLD;
 use aos_harness::approval::Approver;
 use aos_kernel::{
@@ -18,7 +18,7 @@ use aos_verify::{CommandVerifier, DEFAULT_JUDGE_THRESHOLD, Unconfined};
 use serde::{Deserialize, Serialize};
 
 use crate::app::{self, AppError, Deps, RunHooks, SandboxConfig};
-use crate::render::format_usd;
+use crate::render::{format_usd, render_event};
 
 pub const JUDGE_MODEL: &str = "claude-haiku-5-5";
 pub const HIGH_RISK_JUDGE_MODEL: &str = "claude-sonnet-5-5";
@@ -84,6 +84,7 @@ pub struct Prepared {
     pub kernel: LocalKernel,
     pub workdir: String,
     pub request: RequestId,
+    pub judge: String,
 }
 
 pub fn new_request_id() -> String {
@@ -163,6 +164,9 @@ pub async fn prepare(
         provider: deps.provider.provider().clone(),
         agents,
     });
+    let judge = decider
+        .as_ref()
+        .map_or_else(|| "none".to_owned(), |d| d.name().to_owned());
     let kernel = match decider {
         Some(d) => kernel.with_decider(d),
         None => kernel,
@@ -171,6 +175,7 @@ pub async fn prepare(
         kernel,
         workdir: workdir.to_string_lossy().into_owned(),
         request,
+        judge,
     })
 }
 
@@ -251,8 +256,9 @@ pub async fn solve_with(
     let prepared = prepare(opts.clone(), cfg, &deps, db, RunHooks::default()).await?;
     writeln!(
         out,
-        "request {}, budget {}, db {}",
+        "request {}, judge {}, budget {}, db {}",
         prepared.request,
+        prepared.judge,
         format_usd(deps.ledger.limit().cap),
         db.display()
     )
@@ -262,11 +268,19 @@ pub async fn solve_with(
     })?;
     let shared = Mutex::new((&mut *out, 0usize, false));
     let observer = |p: Progress<'_>| {
-        let Progress::Outcome(o) = p else {
-            return;
-        };
         let Ok(mut guard) = shared.lock() else {
             return;
+        };
+        let o = match p {
+            Progress::Outcome(o) => o,
+            Progress::Event(ev) => {
+                if matches!(ev.kind, EventKind::Decided { .. })
+                    && let Some(line) = render_event(ev, MicroUsd(0))
+                {
+                    let _ = writeln!(guard.0, "{line}");
+                }
+                return;
+            }
         };
         let (w, printed, planned) = &mut *guard;
         if !*planned && !o.nodes.is_empty() {

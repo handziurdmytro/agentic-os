@@ -66,7 +66,7 @@ pub fn render_event(ev: &Event, remaining: MicroUsd) -> Option<String> {
             probability,
             cost,
         } => Some(format!(
-            "  judge {question} via {backend}: {} (p {probability:.2}), cost {}",
+            "  decide {question} via {backend}: {} (p {probability:.2}), cost {}",
             value.get("value").unwrap_or(value),
             format_usd(*cost)
         )),

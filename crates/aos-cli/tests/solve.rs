@@ -146,6 +146,8 @@ async fn model_judge_runs_after_commands_and_is_priced() {
         "{out}"
     );
     assert!(out.contains("total cost $0.001017"), "{out}");
+    assert!(out.contains("judge model:"), "{out}");
+    assert!(out.contains("  decide accept-1 via model:"), "{out}");
     let sized = &fake.requests()[1];
     assert_eq!(sized.model.model, "claude-haiku-5-5");
     assert!(sized.output_schema.is_some());
@@ -195,7 +197,7 @@ async fn model_decider_guards_attempt_tool_calls() {
         usage: Usage::default(),
         cost: Cost::Priced(MicroUsd(0)),
     }));
-    fake.push(reply(r#"{"answer":false,"confidence":0.95}"#, 4));
+    fake.push(reply(r#"{"answer":true,"confidence":0.95}"#, 4));
     fake.push(reply("done", 0));
     fake.push(reply(r#"{"answer":true,"confidence":0.9}"#, 0));
     let (code, out) = solve(fake.clone(), JudgeChoice::Model).await;
@@ -204,7 +206,7 @@ async fn model_decider_guards_attempt_tool_calls() {
     let Part::Text { text } = &requests[3].messages[0].parts[0] else {
         panic!("expected text");
     };
-    assert!(text.contains("follow from the task"), "{text}");
+    assert!(text.contains("unrelated to the task"), "{text}");
     let result = requests[4].messages.last().unwrap();
     let Part::ToolResult {
         content, is_error, ..
