@@ -162,7 +162,8 @@ in a shadow repo under `<db dir>/checkpoints/`; the workdir's own `.git` is neve
 | GET | `/api/sessions/{id}/rollback-plan?at_seq=N` | 200 `{changes}` (no side effects); 400 when `N` is not a point or has no checkpoint |
 | POST | `/api/sessions/{id}/rollback` | `{at_seq, text?}` → 201 `{session, changes, started}`; 400 when not a point, no checkpoint, or `text` at a point that does not need a message; 409 when a run is live on the workdir |
 | POST | `/api/solve` | `{text, workdir, planner_model?, judge?}` (`judge`: `jev`, `model` or `none`, default as `aos solve`) → 201 `{request}`; runs like `aos solve` in the background; stop it with `POST /api/sessions/{request}/stop`; approvals appear under the request id |
-| GET | `/api/requests/{id}` | The solve outcome so far: `{request, status, nodes: [{id, title, passed, replaced, attempts: [{session, model, effort, passed, cost, reason}]}], verified, cost, detail}`; `status` is `planning`, `running`, `verified`, `failed`, `budget_exceeded` or `cancelled`; 404 for unknown ids and after a restart (outcomes are kept in memory only) |
+| GET | `/api/requests` | `[{id, text, status, verified, cost, started_at_unix_ms}]`, newest first, request sessions only |
+| GET | `/api/requests/{id}` | The solve outcome so far: `{request, status, nodes: [{id, title, passed, replaced, attempts: [{session, model, effort, passed, cost, reason}]}], verified, cost, detail}`; `status` is `planning`, `running`, `verified`, `failed`, `budget_exceeded` or `cancelled`; rebuilt from the event log when the request is not live, so it survives a restart; 404 for unknown ids and non-request sessions |
 
 `state` is one of `running`, `awaiting_approval`, `completed`, `turn_limit`, `budget_exceeded`,
 `rate_limited`, `model_stopped`, `error`, `cancelled`, `interrupted`.

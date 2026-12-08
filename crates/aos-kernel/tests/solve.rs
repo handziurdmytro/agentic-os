@@ -326,14 +326,21 @@ async fn request_log_records_received_routed_verified_in_order() {
             EventKind::RequestReceived { .. } => "received",
             EventKind::NodeRouted { .. } => "routed",
             EventKind::Verified { passed: true, .. } => "verified",
+            EventKind::Planned { .. } => "planned",
+            EventKind::AttemptRecorded { .. } => "recorded",
             EventKind::RunEnded { .. } => "ended",
             _ => "other",
         })
         .collect();
-    assert_eq!(kinds, ["received", "routed", "verified", "ended"]);
+    assert_eq!(
+        kinds,
+        [
+            "received", "planned", "routed", "verified", "recorded", "ended"
+        ]
+    );
     assert!(events[0].node.is_none());
-    assert_eq!(events[1].node.as_ref().map(|n| n.as_str()), Some("a"));
     assert_eq!(events[2].node.as_ref().map(|n| n.as_str()), Some("a"));
+    assert_eq!(events[3].node.as_ref().map(|n| n.as_str()), Some("a"));
     let attempt = aos_core::SessionId::new("req-4-a-1").unwrap();
     assert!(!h.log.read(&attempt, 0).await.unwrap().is_empty());
 }
@@ -675,4 +682,119 @@ async fn cancel_during_complexity_question_returns_cancelled() {
     .unwrap();
     assert_eq!(out.status, SolveStatus::Cancelled);
     assert!(!out.verified);
+}
+
+async fn request_events(h: &Harness, request: &str) -> Vec<aos_core::Event> {
+    let session = aos_core::SessionId::new(request).unwrap();
+    h.log.read(&session, 0).await.unwrap()
+}
+
+#[tokio::test]
+async fn rebuilt_outcome_equals_live_for_a_verified_run() {
+    let f = fake();
+    f.push(text(
+        &plan(vec![
+            node("a", &[], 1, "true"),
+            node("b", &["a"], 3, "true"),
+        ]),
+        100,
+    ));
+    f.push(text("done a", 10));
+    f.push(text("done b", 20));
+    let judge = Arc::new(FakeDecider::yes_with("jev:test", 0.9, MicroUsd(7)));
+    let h = harness_with(f, ledger(5_000_000), Some(judge)).await;
+    let (out, _) = solve(&h, "req-rb1").await;
+    assert!(out.verified, "{out:?}");
+    let events = request_events(&h, "req-rb1").await;
+    assert_eq!(
+        aos_kernel::outcome_from_events(&RequestId::new("req-rb1").unwrap(), &events),
+        out
+    );
+}
+
+#[tokio::test]
+async fn rebuilt_outcome_equals_live_for_an_escalated_run() {
+    let f = fake();
+    f.push(text(
+        &plan(vec![node(
+            "a",
+            &[],
+            2,
+            "test -f marker || { touch marker; exit 1; }",
+        )]),
+        30,
+    ));
+    f.push(text("first try", 11));
+    f.push(text("second try", 12));
+    let h = harness(f, ledger(5_000_000)).await;
+    let (out, _) = solve(&h, "req-rb2").await;
+    assert!(out.verified && out.nodes[0].attempts.len() == 2, "{out:?}");
+    let events = request_events(&h, "req-rb2").await;
+    assert_eq!(
+        aos_kernel::outcome_from_events(&RequestId::new("req-rb2").unwrap(), &events),
+        out
+    );
+}
+
+#[tokio::test]
+async fn rebuilt_outcome_equals_live_for_a_failed_replanned_run() {
+    let f = fake();
+    f.push(text(&plan(vec![node("a", &[], 4, "false")]), 5));
+    for _ in 0..3 {
+        f.push(text("tried", 3));
+    }
+    f.push(text(&plan(vec![node("a2", &[], 5, "false")]), 9));
+    for _ in 0..2 {
+        f.push(text("tried again", 4));
+    }
+    let h = harness(f, ledger(5_000_000)).await;
+    let (out, _) = solve(&h, "req-rb3").await;
+    assert_eq!(out.status, SolveStatus::Failed, "{out:?}");
+    assert!(out.nodes[0].replaced && out.cost.0 > 0);
+    let events = request_events(&h, "req-rb3").await;
+    assert_eq!(
+        aos_kernel::outcome_from_events(&RequestId::new("req-rb3").unwrap(), &events),
+        out
+    );
+}
+
+#[tokio::test]
+async fn rebuilt_outcome_equals_live_with_kernel_decisions() {
+    let f = fake();
+    f.push(text(&plan(vec![node("a", &[], 1, "false")]), 100));
+    for _ in 0..3 {
+        f.push(text("tried", 10));
+    }
+    f.push(text(&plan(vec![node("a2", &[], 1, "true")]), 50));
+    f.push(text("ok", 10));
+    let d = decider(("retry_higher", 0.9), 1, 0.9);
+    let h = harness_decider(f, ledger(5_000_000), d).await;
+    let (out, _) = solve(&h, "req-rb4").await;
+    let events = request_events(&h, "req-rb4").await;
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e.kind, EventKind::Decided { .. }))
+    );
+    assert_eq!(
+        aos_kernel::outcome_from_events(&RequestId::new("req-rb4").unwrap(), &events),
+        out
+    );
+}
+
+#[tokio::test]
+async fn rebuilt_outcome_without_run_ended_is_interrupted() {
+    let f = fake();
+    f.push(text(&plan(vec![node("a", &[], 1, "true")]), 100));
+    f.push(text("ok", 10));
+    let h = harness(f, ledger(5_000_000)).await;
+    let (out, _) = solve(&h, "req-rb5").await;
+    let mut events = request_events(&h, "req-rb5").await;
+    events.pop();
+    let rebuilt = aos_kernel::outcome_from_events(&RequestId::new("req-rb5").unwrap(), &events);
+    assert_eq!(rebuilt.status, SolveStatus::Failed);
+    assert_eq!(rebuilt.detail.as_deref(), Some("interrupted"));
+    assert!(!rebuilt.verified);
+    assert_eq!(rebuilt.nodes, out.nodes);
+    assert_eq!(rebuilt.cost, out.cost);
 }

@@ -2,13 +2,13 @@
 id: aos-ui
 type: module
 title: aos-ui (the aos ui page and its JSON API)
-summary: Frontend contract for `aos ui`: token in the URL fragment, Host/Origin guard, 15 routes incl. solve, session states, EventKind JSON, rollback points, approvals. Rewrite the page from this card alone.
+summary: Frontend contract for `aos ui`: token in the URL fragment, Host/Origin guard, 16 routes incl. solve, session states, EventKind JSON, rollback points, approvals. Rewrite the page from this card alone.
 tags: [module, ui, frontend, api, cli, approval, rollback]
 related: [aos-cli, aos-harness, aos-core, aos-store, aos-sandbox, aos-tools, aos-model, adr-0002-event-log-source-of-truth, adr-0013-event-vocabulary-tool-call-protocol, adr-0014-irreversible-tool-approval-and-sandbox-policy, adr-0015-spend-carried-across-resume, adr-0017-per-call-shell-risk-classification]
-sources: [crates/aos-cli/src/ui.rs, crates/aos-cli/src/ui/http.rs, crates/aos-cli/src/ui/approvals.rs, crates/aos-cli/src/main.rs, crates/aos-cli/README.md, crates/aos-core/src/event.rs::EventKind, crates/aos-harness/src/rollback.rs::rollback_points, crates/aos-sandbox/src/checkpoint.rs::FileChange, crates/aos-model/src/chat.rs::Part, ui/viewer.html, crates/aos-cli/tests/ui.rs, crates/aos-cli/tests/ui.rs::api_requires_token_and_local_host]
+sources: [crates/aos-cli/src/ui.rs, crates/aos-kernel/src/lib.rs::outcome_from_events, crates/aos-cli/src/ui/http.rs, crates/aos-cli/src/ui/approvals.rs, crates/aos-cli/src/main.rs, crates/aos-cli/README.md, crates/aos-core/src/event.rs::EventKind, crates/aos-harness/src/rollback.rs::rollback_points, crates/aos-sandbox/src/checkpoint.rs::FileChange, crates/aos-model/src/chat.rs::Part, ui/viewer.html, crates/aos-cli/tests/ui.rs, crates/aos-cli/tests/ui.rs::api_requires_token_and_local_host]
 status: active
 confidence: verified
-last_verified: 2026-12-07@a49fb38
+last_verified: 2026-12-08@3006a4a
 ---
 # aos-ui
 
@@ -41,7 +41,8 @@ by `include_str!`: rebuild with `cargo build -p aos-cli` after editing it.
 | GET `/api/sessions/{id}/rollback-plan?at_seq=N` | - | 200 `{changes: FileChange[]}`, no side effects | 400 not a point or no checkpoint |
 | POST `/api/sessions/{id}/rollback` | `{at_seq, text?}` | 201 `{session, changes, started}` | 400 not a point, no checkpoint, or `text` at a point without `needs_message`; 409 a live run on the same workdir |
 | POST `/api/solve` | `{text, workdir, planner_model?, judge?}` (`judge`: `jev`\|`model`\|`none`; default `jev` with `JEV_API_KEY`, else `model`) | 201 `{request}`; runs `aos_kernel::LocalKernel::solve` in the background; stop via `/api/sessions/{request}/stop`; approvals carry the request id as `session`; unconfined verify commands that are not provably reversible appear as tool `verify`, input `{command}` (`aos-verify` card) | 400 empty text, bad workdir, db inside workdir, unknown planner model |
-| GET `/api/requests/{id}` | - | 200 `aos_kernel::SolveOutcome` so far: `{request, status, nodes: [{id, title, passed, replaced, attempts: [{session, model, effort, passed, cost, reason}]}], verified, cost, detail}` | 404 unknown id or after a restart (in-memory map only) |
+| GET `/api/requests` | - | 200 `[{id, text, status, verified, cost, started_at_unix_ms}]`, newest first, request sessions only (`status` as in the outcome; `cost` integer micro-USD); a request live in this process shows its in-memory status | 500 on log error |
+| GET `/api/requests/{id}` | - | 200 `aos_kernel::SolveOutcome`: `{request, status, nodes: [{id, title, passed, replaced, attempts: [{session, model, effort, passed, cost, reason}]}], verified, cost, detail}`; in-memory while the request is live in this process, else rebuilt from the event log, so it survives a restart (`aos_kernel::outcome_from_events`); a request without `run_ended` that is not live reads `failed` with detail `interrupted` | 404 unknown id, or a session whose first event is not `request_received` |
 
 Defaults: `max_turns` 30, `max_output_tokens` 16000, `model` = first served of `ui.rs::MODELS` (sonnet, opus, haiku). `effort`: `low|medium|high|xhigh|max` or absent. Whitespace-only text is empty.
 
@@ -83,7 +84,7 @@ shapes from the serde derive; ids and numbers are illustrative.
 - `user_message`: `{"type":"user_message","text":"also add a test"}`.
 - `forked`: `{"type":"forked","parent":"<session id>","at_seq":12,"checkpoint":"<hex>","undo":"<hex>"}`. Last event of a rollback's new session (`seq = at_seq + 1`). `checkpoint` and `undo` may be null.
 - `run_ended`: `{"type":"run_ended","reason":"turn_limit","detail":null}`. Last event of an invocation. `reason`: `completed` (end-of-turn stop), `turn_limit`, `budget_exceeded`, `rate_limited` (resumable), `model_stopped` (e.g. refusal), `error` (`detail` says why), `cancelled` (resumable), or unknown. `detail` is never cut and never holds secrets.
-- Solve request sessions (id = request id) hold `request_received {request, text}`, then per attempt `node_routed {choice}` and `verified {passed, reason}` (both with `node` set), then `run_ended`; attempt sessions are `<request>-<node>-<n>`. `model_called` is never written.
+- Solve request sessions (id = request id) hold `request_received {request, text}`, `planned {nodes: [{id, title}], cost, replan, accepted}` (after each plan and re-plan), then per attempt `node_routed {choice}`, `decided`, `verified {passed, reason}` and `attempt_recorded {session, model, effort, passed, cost, reason}` (all with `node` set), then `run_ended`; attempt sessions are `<request>-<node>-<n>`. `model_called` is never written.
 - Unknown `type` deserializes to `Unknown` and loses its payload (`event.rs::tests::unknown_event_kind_deserializes`); render it by its `type` string (API output inferred as `{"type":"unknown"}`).
 
 ## Rollback points and rollback

@@ -9,15 +9,11 @@ use crate::{Error, EventLog, Result, SessionInfo, check_batch};
 
 const SCHEMA_VERSION: i64 = 1;
 
-/// SQLite-backed [`EventLog`] (WAL, synchronous FULL). Rows are only inserted, never updated or
-/// deleted (unchecked). A second writer at the same seq gets [`Error::SeqConflict`]
-/// (test: tests/sqlite.rs::concurrent_writers_one_wins).
 #[derive(Debug, Clone)]
 pub struct SqliteEventLog {
     pool: SqlitePool,
 }
 
-/// Hazard: sqlx database errors carry SQLite's message only, never bound values (unchecked).
 fn backend(err: &sqlx::Error) -> Error {
     Error::Backend(err.to_string())
 }
@@ -31,9 +27,6 @@ fn to_u64(value: i64) -> Result<u64> {
 }
 
 impl SqliteEventLog {
-    /// Creates schema v1 on a version-0 file (test: tests/sqlite.rs::round_trip_survives_reopen).
-    /// Refuses a newer schema with [`Error::UnsupportedSchema`]
-    /// (test: tests/sqlite.rs::newer_schema_refused).
     pub async fn open(path: &Path) -> Result<Self> {
         let options = SqliteConnectOptions::new()
             .filename(path)
@@ -75,13 +68,37 @@ impl SqliteEventLog {
         Ok(Self { pool })
     }
 
-    /// Every session with at least one event, ordered by session id
-    /// (test: tests/sqlite.rs::sessions_lists_each_session_once).
     pub async fn sessions(&self) -> Result<Vec<SessionInfo>> {
         let rows = sqlx::query(
             "SELECT session, MAX(seq) AS last_seq, \
              COALESCE(MIN(CASE WHEN seq = 0 THEN at_unix_ms END), 0) AS started \
              FROM events GROUP BY session ORDER BY session",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| backend(&e))?;
+        rows.iter()
+            .map(|row| {
+                let id: String = row.try_get("session").map_err(|e| backend(&e))?;
+                let last: i64 = row.try_get("last_seq").map_err(|e| backend(&e))?;
+                let started: i64 = row.try_get("started").map_err(|e| backend(&e))?;
+                let session = SessionId::new(id)
+                    .map_err(|_| Error::Backend("invalid session id in store".to_owned()))?;
+                Ok(SessionInfo {
+                    session,
+                    last_seq: to_u64(last)?,
+                    started_at_unix_ms: started,
+                })
+            })
+            .collect()
+    }
+
+    pub async fn request_sessions(&self) -> Result<Vec<SessionInfo>> {
+        let rows = sqlx::query(
+            "SELECT e.session AS session, e.at_unix_ms AS started, \
+             (SELECT MAX(seq) FROM events WHERE session = e.session) AS last_seq \
+             FROM events e WHERE e.seq = 0 AND e.kind = 'request_received' \
+             ORDER BY e.at_unix_ms DESC, e.session",
         )
         .fetch_all(&self.pool)
         .await

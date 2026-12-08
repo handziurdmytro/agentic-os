@@ -8,7 +8,7 @@ related: [aos-kernel, aos-api, aos-ui, aos-harness, aos-tools, aos-store, aos-mo
 sources: [crates/aos-cli/src/lib.rs, crates/aos-cli/src/main.rs, crates/aos-cli/src/app.rs, crates/aos-cli/src/args.rs, crates/aos-cli/src/approve.rs, crates/aos-cli/src/render.rs, crates/aos-cli/src/solve.rs, crates/aos-cli/src/ui.rs, crates/aos-cli/README.md, crates/aos-cli/Cargo.toml, crates/aos-cli/tests/e2e.rs, crates/aos-cli/tests/solve.rs, crates/aos-cli/tests/fixtures, tasks/T-0050.json, tasks/T-0051.json, tasks/T-0052.json]
 status: active
 confidence: verified
-last_verified: 2026-12-08@a4a887b
+last_verified: 2026-12-08@3006a4a
 ---
 # aos-cli
 
@@ -65,6 +65,10 @@ the network.
 - Money renders as integer micro-USD only, `$D.DDDDDD`; `render.rs` contains no f32/f64 (I10;
   tests `render::tests::usd_formats_with_integer_math`, `model_turn_line_shows_spend_and_remaining`,
   `unpriced_turn_says_unpriced`; T-0049).
+
+## Request outcomes across restarts
+- `GET /api/requests/{id}`: in-memory outcome only while live in this process (`ui.rs::UiState::live_outcome`), else `aos_kernel::outcome_from_events`; 404 if the first event is not `request_received`. Test: `crates/aos-cli/tests/ui.rs::request_outcome_survives_a_restart`, `unknown_request_is_404_and_list_needs_token`.
+- `GET /api/requests`: newest first via `SqliteEventLog::request_sessions`; plain runs and attempt sessions excluded. Test: `crates/aos-cli/tests/ui.rs::requests_list_newest_first_and_skips_plain_sessions`.
 
 ## Known gaps (open)
 - The sandbox choice (`--sandbox`, `--ro-path`, `--network`) is not written to the event log. `resume`

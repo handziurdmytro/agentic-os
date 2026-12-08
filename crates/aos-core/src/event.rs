@@ -92,8 +92,29 @@ pub enum EventKind {
         probability: f64,
         cost: MicroUsd,
     },
+    Planned {
+        nodes: Vec<PlannedNode>,
+        cost: MicroUsd,
+        replan: bool,
+        accepted: bool,
+    },
+    AttemptRecorded {
+        session: SessionId,
+        model: String,
+        effort: Option<Effort>,
+        passed: bool,
+        cost: MicroUsd,
+        #[serde(default)]
+        reason: String,
+    },
     #[serde(other)]
     Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlannedNode {
+    pub id: NodeId,
+    pub title: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -134,7 +155,7 @@ pub enum RunEndReason {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Effort, ModelRef, ProviderId, RunEndReason, Spend};
+    use crate::{Effort, ModelRef, NodeId, ProviderId, RunEndReason, Spend};
 
     #[test]
     fn unknown_event_kind_deserializes() {
@@ -230,6 +251,23 @@ mod tests {
                 probability: 0.875,
                 cost: MicroUsd(3),
             },
+            EventKind::Planned {
+                nodes: vec![PlannedNode {
+                    id: NodeId::new("a").unwrap(),
+                    title: "make a".into(),
+                }],
+                cost: MicroUsd(40),
+                replan: true,
+                accepted: false,
+            },
+            EventKind::AttemptRecorded {
+                session: SessionId::new("req-a-1").unwrap(),
+                model: "claude-haiku-5-5".into(),
+                effort: Some(Effort::Low),
+                passed: true,
+                cost: MicroUsd(17),
+                reason: "all checks passed".into(),
+            },
         ]
     }
 
@@ -266,7 +304,26 @@ mod tests {
                 "user_message",
                 "shell_executed",
                 "decided",
+                "planned",
+                "attempt_recorded",
             ]
+        );
+    }
+
+    #[test]
+    fn attempt_recorded_without_reason_deserializes() {
+        let raw = r#"{"type":"attempt_recorded","session":"s","model":"m","effort":null,"passed":false,"cost":5}"#;
+        let kind: EventKind = serde_json::from_str(raw).unwrap();
+        assert_eq!(
+            kind,
+            EventKind::AttemptRecorded {
+                session: SessionId::new("s").unwrap(),
+                model: "m".into(),
+                effort: None,
+                passed: false,
+                cost: MicroUsd(5),
+                reason: String::new(),
+            }
         );
     }
 

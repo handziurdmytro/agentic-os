@@ -8,7 +8,7 @@ related: [adr-0002-event-log-source-of-truth, adr-0004-routing-ladder, adr-0007-
 sources: [crates/aos-core/src/lib.rs, crates/aos-core/Cargo.toml, crates/aos-core/src/event.rs::EventKind, crates/aos-core/src/event.rs::RunEndReason, crates/aos-core/src/capability.rs::Capability, tasks/T-0037.json, tasks/T-0055.json]
 status: active
 confidence: verified
-last_verified: 2026-12-04@4ab355f
+last_verified: 2026-12-08@3006a4a
 ---
 # aos-core
 
@@ -35,6 +35,7 @@ Seam: none (types only); `BoxFuture` is the async return type of every seam — 
 - `UserMessage` is valid only when no tool call is pending and the conversation ends with an assistant message (test: crates/aos-harness/src/state.rs::tests::user_message_needs_assistant_last)
 - `ShellExecuted{call_id, record}` is one per shell tool run, appended right before its `ToolFinished` with the same `call_id`; the projection ignores it (test: crates/aos-harness/tests/shell.rs::bash_call_logs_shell_executed_before_finished). `ShellRecord`: missing fields other than `command` default (test: src/event.rs::tests::shell_record_defaults_missing_fields); `cwd` is relative to the sandbox root; `exit_code` is None on timeout or signal; output is capped by the sandbox with a `[truncated N bytes]` marker; `duration_ms` is wall clock around the sandbox exec; `risk` is the snake_case risk the call was classified with (unchecked)
 - `Decided{question, backend, value, probability, cost}`: `value` is the raw JSON of `aos_model::DecisionValue` (aos-core cannot depend on aos-model); written by aos-kernel (test: src/event.rs::tests::m2_kinds_round_trip)
+- `Planned{nodes: [PlannedNode{id, title}], cost, replan, accepted}` and `AttemptRecorded{session, model, effort, passed, cost, reason}` are additive kinds written by aos-kernel so a `SolveOutcome` can be rebuilt from the request session; `reason` defaults to empty when absent (test: src/event.rs::tests::m2_kinds_round_trip, src/event.rs::tests::attempt_recorded_without_reason_deserializes)
 - ModelResponded.message is raw JSON, not a typed ChatMessage: aos-core cannot depend on aos-model (I6); the harness owns the typed projection (verified: src/event.rs::EventKind)
 - TaskGraph::ready returns nodes whose deps are all done (test: src/task.rs::tests::ready_respects_deps)
 - Money is integer micro-USD; Budget::allows checks only max_cost in M0 (unchecked beyond types)

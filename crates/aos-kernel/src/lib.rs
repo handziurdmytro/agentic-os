@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use aos_core::{
     Budget, Complexity, Effort, Event, EventKind, MicroUsd, ModelChoice, ModelRef, NodeId,
-    ProviderId, RequestId, Risk, RunEndReason, Rung, SessionId, TaskGraph, TaskNode,
+    PlannedNode, ProviderId, RequestId, Risk, RunEndReason, Rung, SessionId, TaskGraph, TaskNode,
 };
 use aos_harness::{AgentLoop, CancelToken, RunSpec};
 use aos_model::{
@@ -322,6 +322,114 @@ fn routed_complexity(planner: Complexity, decided: &aos_model::Result<Decision>)
     }
 }
 
+fn planned_event(graph: &TaskGraph, cost: MicroUsd, replan: bool, accepted: bool) -> EventKind {
+    EventKind::Planned {
+        nodes: graph
+            .nodes
+            .iter()
+            .map(|n| PlannedNode {
+                id: n.id.clone(),
+                title: n.title.clone(),
+            })
+            .collect(),
+        cost,
+        replan,
+        accepted,
+    }
+}
+
+pub fn outcome_from_events(request: &RequestId, events: &[Event]) -> SolveOutcome {
+    let mut outcome = SolveOutcome::new(request.clone());
+    let mut in_attempt = false;
+    let mut attempt_decided = MicroUsd(0);
+    let mut ended = false;
+    for e in events {
+        match &e.kind {
+            EventKind::Planned {
+                nodes,
+                cost,
+                replan,
+                accepted,
+            } => {
+                outcome.cost = outcome.cost.saturating_add(*cost);
+                if *accepted {
+                    if *replan {
+                        for n in &mut outcome.nodes {
+                            if !n.passed {
+                                n.replaced = true;
+                            }
+                        }
+                    }
+                    for n in nodes {
+                        outcome.nodes.push(NodeResult {
+                            id: n.id.clone(),
+                            title: n.title.clone(),
+                            attempts: Vec::new(),
+                            passed: false,
+                            replaced: false,
+                        });
+                    }
+                    outcome.status = SolveStatus::Running;
+                }
+            }
+            EventKind::NodeRouted { .. } => {
+                in_attempt = true;
+                attempt_decided = MicroUsd(0);
+            }
+            EventKind::Decided { cost, .. } => {
+                if in_attempt {
+                    attempt_decided = attempt_decided.saturating_add(*cost);
+                } else {
+                    outcome.cost = outcome.cost.saturating_add(*cost);
+                }
+            }
+            EventKind::AttemptRecorded {
+                session,
+                model,
+                effort,
+                passed,
+                cost,
+                reason,
+            } => {
+                in_attempt = false;
+                outcome.cost = outcome.cost.saturating_add(*cost);
+                if let Some(n) = e.node.as_ref().and_then(|id| outcome.node_mut(id)) {
+                    n.attempts.push(AttemptResult {
+                        session: session.clone(),
+                        model: model.clone(),
+                        effort: *effort,
+                        passed: *passed,
+                        cost: *cost,
+                        reason: reason.clone(),
+                    });
+                    n.passed = *passed;
+                }
+            }
+            EventKind::RunEnded { reason, detail } => {
+                ended = true;
+                outcome.detail = detail.clone();
+                outcome.status = match reason {
+                    RunEndReason::Completed => SolveStatus::Verified,
+                    RunEndReason::Cancelled => SolveStatus::Cancelled,
+                    RunEndReason::BudgetExceeded => SolveStatus::BudgetExceeded,
+                    _ => SolveStatus::Failed,
+                };
+            }
+            _ => {}
+        }
+    }
+    if in_attempt {
+        outcome.cost = outcome.cost.saturating_add(attempt_decided);
+    }
+    if !ended {
+        outcome.status = SolveStatus::Failed;
+        outcome.detail = Some("interrupted".to_owned());
+    }
+    outcome.verified =
+        outcome.status == SolveStatus::Verified && outcome.counted().all(|n| n.passed);
+    outcome
+}
+
 fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -504,7 +612,13 @@ impl Run<'_> {
         };
         self.outcome.cost = self.outcome.cost.saturating_add(planned.cost);
         let mut graph = planned.graph;
-        aos_planner::validate(&graph).map_err(|errors| {
+        let valid = aos_planner::validate(&graph);
+        self.emit(
+            None,
+            planned_event(&graph, planned.cost, false, valid.is_ok()),
+        )
+        .await?;
+        valid.map_err(|errors| {
             let text: Vec<String> = errors.iter().map(ToString::to_string).collect();
             Stop::Failed(format!("invalid plan: {}", text.join("; ")))
         })?;
@@ -540,7 +654,13 @@ impl Run<'_> {
                         p = self.deps.planner.replan(request) => p.map_err(Error::from)?,
                     };
                     self.outcome.cost = self.outcome.cost.saturating_add(plan.cost);
-                    aos_planner::validate_against(&plan.graph, &done).map_err(|errors| {
+                    let valid = aos_planner::validate_against(&plan.graph, &done);
+                    self.emit(
+                        None,
+                        planned_event(&plan.graph, plan.cost, true, valid.is_ok()),
+                    )
+                    .await?;
+                    valid.map_err(|errors| {
                         let text: Vec<String> = errors.iter().map(ToString::to_string).collect();
                         Stop::Failed(format!("invalid re-plan: {}", text.join("; ")))
                     })?;
@@ -673,7 +793,7 @@ impl Run<'_> {
                 Stop::Cancelled => "cancelled".to_owned(),
                 Stop::Budget(r) | Stop::Failed(r) => r.clone(),
             };
-            self.record(&node.id, result);
+            self.record(&node.id, result).await?;
             return Err(stop);
         }
         let mut checks = Vec::new();
@@ -683,7 +803,7 @@ impl Run<'_> {
                 biased;
                 () = cancel.cancelled() => {
                     result.reason = "cancelled".to_owned();
-                    self.record(&node.id, result);
+                    self.record(&node.id, result).await?;
                     return Err(Stop::Cancelled);
                 }
                 v = self.deps.verifier.verify(node, &self.deps.sandbox) => v.map_err(Error::from)?,
@@ -719,7 +839,7 @@ impl Run<'_> {
         )
         .await?;
         let reason = result.reason.clone();
-        self.record(&node.id, result);
+        self.record(&node.id, result).await?;
         Ok(Tried {
             passed: verdict,
             reason,
@@ -727,13 +847,26 @@ impl Run<'_> {
         })
     }
 
-    fn record(&mut self, id: &NodeId, result: AttemptResult) {
+    async fn record(&mut self, id: &NodeId, result: AttemptResult) -> Result<()> {
+        self.emit(
+            Some(id.clone()),
+            EventKind::AttemptRecorded {
+                session: result.session.clone(),
+                model: result.model.clone(),
+                effort: result.effort,
+                passed: result.passed,
+                cost: result.cost,
+                reason: result.reason.clone(),
+            },
+        )
+        .await?;
         let passed = result.passed;
         if let Some(n) = self.outcome.node_mut(id) {
             n.attempts.push(result);
             n.passed = passed;
         }
         self.publish();
+        Ok(())
     }
 }
 

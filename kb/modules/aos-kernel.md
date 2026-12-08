@@ -5,10 +5,10 @@ title: aos-kernel
 summary: LocalKernel::solve - plan, complexity check, route, attempt, verify, escalate-or-replan decision, escalate (max 2), one re-plan - sequentially under one spend ledger, logging a request session.
 tags: [module, kernel]
 related: [adr-0002-event-log-source-of-truth, adr-0004-routing-ladder, adr-0018-jev-first-for-typed-judgments, aos-planner, aos-router, aos-verify, aos-harness]
-sources: [crates/aos-kernel/src/lib.rs, crates/aos-kernel/Cargo.toml, crates/aos-kernel/tests/solve.rs]
+sources: [crates/aos-kernel/src/lib.rs::outcome_from_events, crates/aos-kernel/src/lib.rs, crates/aos-kernel/Cargo.toml, crates/aos-kernel/tests/solve.rs]
 status: active
 confidence: verified
-last_verified: 2026-12-08@831145e
+last_verified: 2026-12-08@3006a4a
 ---
 # aos-kernel
 
@@ -24,6 +24,8 @@ removed on 2026-12-07; it had no implementation or user.
 
 ## Flow
 1. Request session id = request id; must be empty (`Error::RequestExists`). Log `request_received`.
+   Every plan and re-plan logs `planned` (node ids and titles, plan cost, `replan`, `accepted`; a rejected plan still costs).
+   Every attempt ends with `attempt_recorded` (session, model, effort, passed, cost incl. judge decisions, reason), also on cancel or budget stops.
 2. Plan (cancellable), re-validate, publish the outcome (`status: running`).
 3. Loop over `graph.ready(done).first()` (sequential): route, log `node_routed` (event `node`
    set), start session `<request>-<node>-<n>` with task text = request, goal, acceptance, verify
@@ -47,6 +49,16 @@ removed on 2026-12-07; it had no implementation or user.
 - Only the request-session `run_ended` append failure turns into `Err`; other errors end the
   request as `failed` with `detail`.
 - Observer gets `Progress::Event` for request and attempt events and `Progress::Outcome` snapshots.
+
+## Rebuilding an outcome (`outcome_from_events(request, events)`, pure)
+- Equals the live `SolveOutcome` for the same request session: nodes and titles from `planned`, a
+  re-plan marks unpassed nodes `replaced`, attempts from `attempt_recorded`, cost = planner costs +
+  attempt costs + `decided` costs outside an attempt (complexity, next_step), status and detail from
+  `run_ended`, `verified` as in `solve`.
+  (test: tests/solve.rs::rebuilt_outcome_equals_live_for_a_verified_run, rebuilt_outcome_equals_live_for_an_escalated_run, rebuilt_outcome_equals_live_for_a_failed_replanned_run, rebuilt_outcome_equals_live_with_kernel_decisions)
+- No `run_ended` means interrupted: status `failed`, detail `interrupted` (no existing status fits a
+  crashed run; `running` would lie), `verified` false. (test: tests/solve.rs::rebuilt_outcome_without_run_ended_is_interrupted)
+- Logs written before `planned` existed rebuild with no nodes; the caller treats them as best effort.
 
 ## Decision points (ADR-0018; `LocalKernel::with_decider`, default none)
 - Complexity (Score `complexity`, 5 levels `COMPLEXITY_LEVELS`, evidence title/goal/acceptance), asked

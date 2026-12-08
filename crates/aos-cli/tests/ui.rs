@@ -71,8 +71,11 @@ struct Ui {
 }
 
 async fn start(choice: SandboxChoice) -> Ui {
+    start_in(choice, tempfile::tempdir().unwrap()).await
+}
+
+async fn start_in(choice: SandboxChoice, state: TempDir) -> Ui {
     let work = tempfile::tempdir().unwrap();
-    let state = tempfile::tempdir().unwrap();
     let fake = Arc::new(
         FakeProvider::new(ProviderId::new("anthropic").unwrap(), 1).with_model(MODEL, caps()),
     );
@@ -754,10 +757,109 @@ async fn solve_plans_runs_verifies_and_reports() {
         .collect();
     assert_eq!(
         kinds,
-        ["request_received", "node_routed", "verified", "run_ended"]
+        [
+            "request_received",
+            "planned",
+            "node_routed",
+            "verified",
+            "attempt_recorded",
+            "run_ended"
+        ]
     );
     let s = ui.wait_state(&id, "completed").await;
     assert_eq!(s["task"], "make a.txt");
     let (st, _) = ui.get("/api/requests/nope").await;
     assert_eq!(st, StatusCode::NOT_FOUND);
+}
+
+impl Ui {
+    async fn solve_file(&self, name: &str) -> (String, Value) {
+        let plan = json!({"nodes": [{
+            "id": "a", "title": "make file", "goal": "write it", "acceptance": ["file exists"],
+            "verify": [format!("test -f {name}")], "complexity": 1, "risk": "low", "deps": []
+        }]});
+        self.fake.push(done(&plan.to_string()));
+        self.fake.push(tool(
+            "w1",
+            "write_file",
+            json!({"path": name, "content": "x"}),
+        ));
+        self.fake.push(done("written"));
+        let (st, v) = self
+            .post(
+                "/api/solve",
+                json!({"text": format!("make {name}"), "workdir": self.work.path(), "planner_model": MODEL, "judge": "none"}),
+            )
+            .await;
+        assert_eq!(st, StatusCode::CREATED, "{v}");
+        let id = v["request"].as_str().unwrap().to_owned();
+        for _ in 0..400 {
+            let (st, o) = self.get(&format!("/api/requests/{id}")).await;
+            assert_eq!(st, StatusCode::OK, "{o}");
+            if o["status"] != "planning" && o["status"] != "running" {
+                self.wait_state(&id, "completed").await;
+                return (id, o);
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("request {id} never finished");
+    }
+
+    fn restart(self) -> impl std::future::Future<Output = Ui> {
+        start_in(SandboxChoice::None, self._state)
+    }
+}
+
+#[tokio::test]
+async fn request_outcome_survives_a_restart() {
+    let ui = start(SandboxChoice::None).await;
+    let (id, live) = ui.solve_file("a.txt").await;
+    assert_eq!(live["verified"], true, "{live}");
+    let ui = ui.restart().await;
+    let (st, rebuilt) = ui.get(&format!("/api/requests/{id}")).await;
+    assert_eq!(st, StatusCode::OK, "{rebuilt}");
+    assert_eq!(rebuilt, live);
+}
+
+#[tokio::test]
+async fn requests_list_newest_first_and_skips_plain_sessions() {
+    let ui = start(SandboxChoice::None).await;
+    ui.fake.push(done("ok"));
+    let plain = ui.run("just a run").await;
+    ui.wait_state(&plain, "completed").await;
+    let (first, _) = ui.solve_file("a.txt").await;
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let (second, outcome) = ui.solve_file("b.txt").await;
+    let ui = ui.restart().await;
+    let (st, list) = ui.get("/api/requests").await;
+    assert_eq!(st, StatusCode::OK, "{list}");
+    let list = list.as_array().unwrap();
+    let ids: Vec<&str> = list.iter().map(|r| r["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, [second.as_str(), first.as_str()]);
+    assert_eq!(list[0]["text"], "make b.txt");
+    assert_eq!(list[0]["status"], "verified");
+    assert_eq!(list[0]["verified"], true);
+    assert_eq!(list[0]["cost"], outcome["cost"]);
+    assert!(
+        list[0]["started_at_unix_ms"].as_i64().unwrap()
+            >= list[1]["started_at_unix_ms"].as_i64().unwrap()
+    );
+    let (st, _) = ui.get(&format!("/api/requests/{plain}")).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn unknown_request_is_404_and_list_needs_token() {
+    let ui = start(SandboxChoice::None).await;
+    let (st, list) = ui.get("/api/requests").await;
+    assert_eq!((st, list), (StatusCode::OK, json!([])));
+    let (st, _) = ui.get("/api/requests/missing").await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let r = ui
+        .client
+        .get(format!("{}/api/requests", ui.base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
 }

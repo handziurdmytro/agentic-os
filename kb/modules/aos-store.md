@@ -8,7 +8,7 @@ related: [adr-0002-event-log-source-of-truth, trait-seam, adr-0012-sqlite-event-
 sources: [crates/aos-store/src/lib.rs, crates/aos-store/src/memory.rs, crates/aos-store/src/sqlite.rs, crates/aos-store/tests/sqlite.rs, crates/aos-store/Cargo.toml, tasks/T-0038.json, tasks/T-0039.json]
 status: active
 confidence: verified
-last_verified: 2026-12-04@4ab355f
+last_verified: 2026-12-08@3006a4a
 ---
 # aos-store
 
@@ -69,6 +69,13 @@ failures; `UnsupportedSchema` by `SqliteEventLog::open`. `MemoryEventLog` return
   round_trip_survives_reopen, concurrent_writers_one_wins, wrong_first_seq_conflicts,
   future_kind_row_reads_as_unknown, newer_schema_refused, corrupt_row_is_typed_error.
 - Queries are sqlx runtime API only. Verified: `rg -n 'query!|query_as!' crates/aos-store` is empty.
+
+## Queries on `SqliteEventLog` (docs moved from the code on 2026-12-08)
+- Rows are only inserted, never updated or deleted (unchecked). A second writer at the same seq gets `Error::SeqConflict` (test: tests/sqlite.rs::concurrent_writers_one_wins).
+- Hazard: sqlx database errors carry SQLite's message only, never bound values (unchecked).
+- `open` creates schema v1 on a version-0 file (test: tests/sqlite.rs::round_trip_survives_reopen) and refuses a newer schema with `UnsupportedSchema` (test: tests/sqlite.rs::newer_schema_refused).
+- `sessions()`: every session with at least one event, ordered by session id (test: tests/sqlite.rs::sessions_lists_each_session_once).
+- `request_sessions()`: sessions whose seq 0 has kind `request_received`, newest first by seq 0 time, ties by id; `SessionInfo.last_seq` is the session's last seq (test: tests/sqlite.rs::request_sessions_lists_only_request_roots_newest_first).
 
 ## Invariants
 - Append is atomic per batch and rejects a wrong first seq (optimistic concurrency) (check: `memory::tests`, `tests/sqlite.rs::wrong_first_seq_conflicts`)

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use aos_core::{BoxFuture, Effort, Event, EventKind, RunEndReason, SessionId};
+use aos_core::{BoxFuture, Effort, Event, EventKind, MicroUsd, RunEndReason, SessionId};
 use aos_harness::rollback::{RollbackPoint, rollback_points};
 use aos_harness::{CancelToken, Checkpointer, RunOutcome};
 use aos_model::ModelProvider;
@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use crate::app::{self, AppError, Deps, RunHooks, RunOpts, SandboxConfig};
 use crate::args::SandboxChoice;
 use crate::solve::{self, SolveRunOpts};
-use aos_kernel::{Progress, SolveOpts, SolveOutcome, SolveStatus};
+use aos_kernel::{Progress, SolveOpts, SolveOutcome, SolveStatus, outcome_from_events};
 use approvals::{Approvals, PendingApproval};
 
 pub const MODELS: [&str; 3] = ["claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5"];
@@ -150,6 +150,16 @@ pub struct SessionSummary {
     pub cost_micro_usd: u64,
     pub state: String,
     pub parent: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RequestSummary {
+    pub id: String,
+    pub text: String,
+    pub status: SolveStatus,
+    pub verified: bool,
+    pub cost: MicroUsd,
+    pub started_at_unix_ms: i64,
 }
 
 struct Cached {
@@ -582,11 +592,49 @@ impl UiState {
         Ok(request)
     }
 
-    pub fn request(&self, id: &str) -> Result<SolveOutcome, UiError> {
-        lock(&self.requests)
-            .get(id)
-            .cloned()
-            .ok_or_else(|| UiError::NotFound(format!("request {id} not found")))
+    fn live_outcome(&self, id: &str) -> Option<SolveOutcome> {
+        if !lock(&self.live).contains_key(id) {
+            return None;
+        }
+        lock(&self.requests).get(id).cloned()
+    }
+
+    async fn stored_request(&self, id: &str) -> Result<(String, SolveOutcome), UiError> {
+        let session = session_id(id)?;
+        let events = self.log.read(&session, 0).await.map_err(internal)?;
+        let not_found = || UiError::NotFound(format!("request {id} not found"));
+        let Some(EventKind::RequestReceived { request, text }) = events.first().map(|e| &e.kind)
+        else {
+            return Err(not_found());
+        };
+        let outcome = outcome_from_events(request, &events);
+        Ok((text.clone(), outcome))
+    }
+
+    pub async fn request(&self, id: &str) -> Result<SolveOutcome, UiError> {
+        if let Some(outcome) = self.live_outcome(id) {
+            return Ok(outcome);
+        }
+        self.stored_request(id).await.map(|(_, outcome)| outcome)
+    }
+
+    pub async fn requests(&self) -> Result<Vec<RequestSummary>, UiError> {
+        let infos = self.log.request_sessions().await.map_err(internal)?;
+        let mut out = Vec::with_capacity(infos.len());
+        for info in infos {
+            let id = info.session.to_string();
+            let (text, stored) = self.stored_request(&id).await?;
+            let outcome = self.live_outcome(&id).unwrap_or(stored);
+            out.push(RequestSummary {
+                id,
+                text,
+                status: outcome.status,
+                verified: outcome.verified,
+                cost: outcome.cost,
+                started_at_unix_ms: info.started_at_unix_ms,
+            });
+        }
+        Ok(out)
     }
 
     pub fn stop(&self, session: &str) -> Result<(), UiError> {

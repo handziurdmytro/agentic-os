@@ -160,3 +160,29 @@ async fn sessions_lists_each_session_once() {
     assert_eq!(list[1].session, session());
     assert_eq!((list[1].last_seq, list[1].started_at_unix_ms), (2, 7));
 }
+
+#[tokio::test]
+async fn request_sessions_lists_only_request_roots_newest_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = SqliteEventLog::open(&dir.path().join("log.db"))
+        .await
+        .unwrap();
+    let mut old = event(0);
+    old.session = SessionId::new("old").unwrap();
+    old.at_unix_ms = 5;
+    let mut new = event(0);
+    new.session = SessionId::new("new").unwrap();
+    new.at_unix_ms = 50;
+    let mut new1 = event(1);
+    new1.session = SessionId::new("new").unwrap();
+    let mut attempt = event(0);
+    attempt.session = SessionId::new("new-a-1").unwrap();
+    attempt.kind = EventKind::UserMessage { text: "x".into() };
+    log.append(vec![old]).await.unwrap();
+    log.append(vec![new, new1]).await.unwrap();
+    log.append(vec![attempt]).await.unwrap();
+    let list = log.request_sessions().await.unwrap();
+    let ids: Vec<&str> = list.iter().map(|i| i.session.as_str()).collect();
+    assert_eq!(ids, ["new", "old"]);
+    assert_eq!((list[0].last_seq, list[0].started_at_unix_ms), (1, 50));
+}
