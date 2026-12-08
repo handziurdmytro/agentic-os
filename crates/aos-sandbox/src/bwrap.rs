@@ -4,31 +4,23 @@ use std::process::Stdio;
 use std::time::Duration;
 use tokio::process::Command;
 
-/// PATH inside and around the sandbox; also used to resolve the bwrap program itself.
 pub(crate) const CHILD_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
-/// System directories bound read-only when present (merged-usr hosts make some of them symlinks
-/// into /usr; the bind follows the link, so the dynamic loader under /lib64 resolves).
 const SYSTEM_RO_TRY: [&str; 5] = ["/etc", "/bin", "/sbin", "/lib", "/lib64"];
-/// Upper bound on the probe's wall-clock time; a slower host fails closed.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
-/// Longest probe stderr carried into an `Unavailable` reason.
 const PROBE_REASON_CAP: usize = 512;
+pub(crate) const SANDBOX_CARGO_HOME: &str = "/tmp/cargo-home";
 
 fn s(p: &Path) -> String {
     p.to_string_lossy().into_owned()
 }
 
-/// Pure. Only `root` is bound read-write; `/usr`, the system dirs and `extra_ro` are read-only (test: src/bwrap.rs::tests::argv_binds_root_rw_and_system_ro).
-/// The environment is exactly PATH, HOME=`root`, LANG, TERM (test: src/bwrap.rs::tests::argv_clears_env).
-/// All namespaces are unshared; the network is shared only when `network` is true (test: src/bwrap.rs::tests::argv_unshares_net_unless_network).
-/// An `extra_ro` entry equal to `/` is dropped, so `/` is never bound (test: src/bwrap.rs::tests::argv_never_binds_home_or_slash).
-/// Callers pass absolute UTF-8 paths and a `cwd` inside `root` (unchecked).
 pub(crate) fn bwrap_argv(
     program: &Path,
     root: &Path,
     cwd: &Path,
     network: bool,
     extra_ro: &[PathBuf],
+    cargo_home: Option<&Path>,
     inner: &[String],
 ) -> Vec<String> {
     let mut a: Vec<String> = vec![
@@ -49,6 +41,16 @@ pub(crate) fn bwrap_argv(
     ] {
         a.extend(["--setenv".into(), k.into(), v]);
     }
+    if cargo_home.is_some() {
+        a.extend([
+            "--setenv".into(),
+            "CARGO_HOME".into(),
+            SANDBOX_CARGO_HOME.into(),
+        ]);
+        if !network {
+            a.extend(["--setenv".into(), "CARGO_NET_OFFLINE".into(), "true".into()]);
+        }
+    }
     a.extend(["--ro-bind".into(), "/usr".into(), "/usr".into()]);
     for d in SYSTEM_RO_TRY {
         a.extend(["--ro-bind-try".into(), d.into(), d.into()]);
@@ -64,15 +66,21 @@ pub(crate) fn bwrap_argv(
     for p in extra_ro.iter().filter(|p| p.as_path() != Path::new("/")) {
         a.extend(["--ro-bind-try".into(), s(p), s(p)]);
     }
+    if let Some(home) = cargo_home {
+        for sub in ["registry", "git"] {
+            a.extend([
+                "--ro-bind-try".into(),
+                s(&home.join(sub)),
+                format!("{SANDBOX_CARGO_HOME}/{sub}"),
+            ]);
+        }
+    }
     a.extend(["--bind".into(), s(root), s(root)]);
     a.extend(["--chdir".into(), s(cwd), "--".into()]);
     a.extend(inner.iter().cloned());
     a
 }
 
-/// Waits at most 5 s. A missing program is `Error::Unavailable` (test: tests/bwrap.rs::missing_bwrap_is_unavailable_not_fallback).
-/// A non-zero exit or a timeout is `Error::Unavailable` too (unchecked).
-/// The optional system dirs are bound because a merged-usr host cannot load `true` without them (unchecked).
 pub(crate) async fn probe(program: &Path) -> Result<()> {
     let mut cmd = Command::new(program);
     cmd.args(["--unshare-all", "--ro-bind", "/usr", "/usr"]);
@@ -110,18 +118,23 @@ mod tests {
     use super::*;
 
     fn argv(network: bool, extra: &[&str]) -> Vec<String> {
+        argv_with_cargo(network, extra, None)
+    }
+
+    fn argv_with_cargo(network: bool, extra: &[&str], cargo_home: Option<&str>) -> Vec<String> {
         let extra: Vec<PathBuf> = extra.iter().map(PathBuf::from).collect();
+        let cargo_home = cargo_home.map(PathBuf::from);
         bwrap_argv(
             Path::new("bwrap"),
             Path::new("/tmp/work"),
             Path::new("/tmp/work/sub"),
             network,
             &extra,
+            cargo_home.as_deref(),
             &["sh".to_owned(), "-c".to_owned(), "echo hi".to_owned()],
         )
     }
 
-    /// (flag, src, dest) for every bind-like option in `a`.
     fn binds(a: &[String]) -> Vec<(String, String, String)> {
         a.windows(3)
             .filter(|w| w[0].ends_with("bind") || w[0].ends_with("bind-try"))
@@ -225,5 +238,84 @@ mod tests {
             .collect();
         names.sort_unstable();
         assert_eq!(names, vec!["HOME", "LANG", "PATH", "TERM"]);
+    }
+
+    fn setenv_names(a: &[String]) -> Vec<&str> {
+        let mut names: Vec<&str> = a
+            .windows(2)
+            .filter(|w| w[0] == "--setenv")
+            .map(|w| w[1].as_str())
+            .collect();
+        names.sort_unstable();
+        names
+    }
+
+    #[test]
+    fn argv_binds_cargo_registry_and_git_ro_under_tmp() {
+        let a = argv_with_cargo(false, &[], Some("/opt/cargo"));
+        let b = binds(&a);
+        for sub in ["registry", "git"] {
+            assert!(
+                b.contains(&(
+                    "--ro-bind-try".into(),
+                    format!("/opt/cargo/{sub}"),
+                    format!("/tmp/cargo-home/{sub}")
+                )),
+                "{sub} missing: {a:?}"
+            );
+        }
+        let tmpfs = a
+            .windows(2)
+            .position(|w| w[0] == "--tmpfs" && w[1] == "/tmp")
+            .unwrap_or(usize::MAX);
+        let reg = a
+            .iter()
+            .position(|v| v == "/tmp/cargo-home/registry")
+            .unwrap_or(0);
+        assert!(tmpfs < reg, "cargo binds must follow the /tmp tmpfs");
+        assert!(reg < pos(&a, "--bind"));
+        assert!(
+            a.windows(3).any(|w| {
+                w[0] == "--setenv" && w[1] == "CARGO_HOME" && w[2] == "/tmp/cargo-home"
+            })
+        );
+    }
+
+    #[test]
+    fn argv_never_binds_cargo_home_itself() {
+        let a = argv_with_cargo(true, &[], Some("/opt/cargo"));
+        for (flag, src, _) in binds(&a) {
+            assert_ne!(src, "/opt/cargo", "{flag} binds the cargo home: {a:?}");
+        }
+        assert!(
+            binds(&a)
+                .iter()
+                .all(|(_, _, dest)| dest != "/tmp/cargo-home")
+        );
+    }
+
+    #[test]
+    fn argv_cargo_offline_only_without_network() {
+        let off = argv_with_cargo(false, &[], Some("/opt/cargo"));
+        assert!(
+            off.windows(3)
+                .any(|w| { w[0] == "--setenv" && w[1] == "CARGO_NET_OFFLINE" && w[2] == "true" })
+        );
+        let on = argv_with_cargo(true, &[], Some("/opt/cargo"));
+        assert_eq!(
+            setenv_names(&on),
+            vec!["CARGO_HOME", "HOME", "LANG", "PATH", "TERM"]
+        );
+    }
+
+    #[test]
+    fn argv_without_cargo_home_adds_nothing() {
+        let with_none = argv_with_cargo(false, &[], None);
+        assert_eq!(with_none, argv(false, &[]));
+        assert_eq!(
+            setenv_names(&with_none),
+            vec!["HOME", "LANG", "PATH", "TERM"]
+        );
+        assert!(with_none.iter().all(|v| !v.contains("cargo-home")));
     }
 }

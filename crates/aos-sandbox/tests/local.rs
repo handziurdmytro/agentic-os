@@ -132,3 +132,22 @@ async fn worktree_spec_unsupported() {
         Error::Unsupported("git worktree sandboxes")
     ));
 }
+
+#[tokio::test]
+async fn exec_env_gets_cargo_home_when_configured() {
+    let dir = tempfile::tempdir().unwrap();
+    let cargo = tempfile::tempdir().unwrap();
+    let sb = LocalSandbox::default().with_cargo_home(Some(cargo.path().to_path_buf()));
+    let id = sb.create(spec(dir.path())).await.unwrap();
+    let out = sb.exec(&id, req(&["env"], 10)).await.unwrap();
+    let mut vars: Vec<(&str, &str)> = out
+        .stdout
+        .lines()
+        .filter_map(|l| l.split_once('='))
+        .collect();
+    vars.sort_unstable();
+    let names: Vec<&str> = vars.iter().map(|(k, _)| *k).collect();
+    assert_eq!(names, vec!["CARGO_HOME", "HOME", "LANG", "PATH", "TERM"]);
+    let expected = cargo.path().canonicalize().unwrap();
+    assert_eq!(vars[0].1, expected.to_str().unwrap());
+}

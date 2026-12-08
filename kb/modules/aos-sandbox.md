@@ -8,7 +8,7 @@ related: [invariants, negative-rg-check-matches-required-attribute, aos-tools, a
 sources: [crates/aos-sandbox/src/lib.rs, crates/aos-sandbox/src/local.rs, crates/aos-sandbox/src/bwrap.rs, crates/aos-sandbox/tests/local.rs, crates/aos-sandbox/tests/bwrap.rs, crates/aos-sandbox/Cargo.toml, crates/aos-tools/tests/bash.rs, T-0041, T-0045, T-0047]
 status: active
 confidence: verified
-last_verified: 2026-12-04@4ab355f
+last_verified: 2026-12-08@4aef4f9
 ---
 # aos-sandbox
 
@@ -21,7 +21,7 @@ profile and probe — `crates/aos-sandbox/src/bwrap.rs` (T-0047), used for `Conf
 - nix (killpg), tokio (process, timeout)
 
 ## Invariants
-- No secrets enter a sandbox: the child env is cleared and rebuilt from four names only (PATH, HOME, LANG, TERM); test: crates/aos-sandbox/tests/local.rs::exec_env_is_allowlisted
+- No secrets enter a sandbox: the child env is cleared and rebuilt from four names only (PATH, HOME, LANG, TERM), plus CARGO_HOME (and CARGO_NET_OFFLINE under bwrap without network) only when `with_cargo_home` is set; test: crates/aos-sandbox/tests/local.rs::exec_env_is_allowlisted
 - A timeout kills the whole process group, including background children; test: tests/local.rs::exec_timeout_kills_process_group
 - Captured stdout is capped at 64 KiB with a `[truncated N bytes]` marker; test: tests/local.rs::exec_output_is_capped. Stderr is capped the same way in `local.rs` (the capture path), but no test checks the stderr cap (unchecked).
 - Command cwd resolves inside the sandbox root; lexical `..` escape or an outside absolute path is InvalidRequest; test: tests/local.rs::cwd_outside_root_rejected
@@ -32,7 +32,11 @@ profile and probe — `crates/aos-sandbox/src/bwrap.rs` (T-0047), used for `Conf
 - Neither `/` nor the user's home is bound: `bwrap_argv` drops an extra `/`, and `create` rejects `/`, the home (from `$HOME`) and its ancestors as bind sources with InvalidRequest. Tests: unit bwrap::tests::argv_never_binds_home_or_slash, tests/bwrap.rs::bwrap_rejects_binding_slash_or_home.
 - The home is not visible inside the sandbox; test: tests/bwrap.rs::bwrap_cannot_see_home.
 - Network off means an empty network namespace: a connect to a host listener fails there and succeeds with `network: true` (control); test: tests/bwrap.rs::bwrap_has_no_network. Argv: unit bwrap::tests::argv_unshares_net_unless_network.
-- Bubblewrap env is exactly PATH, HOME (= the root), LANG, TERM, plus PWD that bwrap's `--chdir` sets; nothing from the host. Test: tests/bwrap.rs::bwrap_env_is_allowlisted_and_home_is_root.
+- Bubblewrap env is exactly PATH, HOME (= the root), LANG, TERM, plus PWD that bwrap's `--chdir` sets; nothing from the host. With a cargo home configured it adds CARGO_HOME=/tmp/cargo-home, and CARGO_NET_OFFLINE=true when network is off (unit bwrap::tests::argv_cargo_offline_only_without_network, bwrap::tests::argv_without_cargo_home_adds_nothing). Test: tests/bwrap.rs::bwrap_env_is_allowlisted_and_home_is_root.
+- With a cargo home configured, only `<cargo_home>/registry` and `<cargo_home>/git` are bound read-only (`--ro-bind-try`) at `/tmp/cargo-home/{registry,git}` after the `/tmp` tmpfs; the cargo home itself is never a bind source, so `credentials.toml` stays invisible. Tests: unit bwrap::tests::argv_binds_cargo_registry_and_git_ro_under_tmp, bwrap::tests::argv_never_binds_cargo_home_itself, tests/bwrap.rs::bwrap_cargo_registry_is_visible_read_only.
+- Unconfined with a cargo home configured: the child env gets CARGO_HOME=<host cargo home>, no offline flag; test: tests/local.rs::exec_env_gets_cargo_home_when_configured.
+- The cargo home is validated in `create` like extra paths: absolute, canonical, UTF-8, not `/` or the user's home or its ancestors (InvalidRequest); a missing directory means no cargo home (unchecked).
+- Facts from former doc comments: `CHILD_PATH` is `/usr/local/bin:/usr/bin:/bin` and also resolves the bwrap program; system dirs are bound with `--ro-bind-try` and merged-usr symlinks resolve through the bind; the probe waits at most 5 s and carries at most 512 bytes of stderr into `Unavailable` (unchecked); `bwrap_argv` is pure, callers pass absolute UTF-8 paths and a cwd inside the root, and an extra path equal to `/` is dropped (unchecked); output caps are 64 KiB per stream and the pipe drain grace after exit is 2 s; `LocalSandbox::with_bwrap_program` and `with_cargo_home` affect later `create` calls only (unchecked); `resolve_cwd` is lexical and rejects escapes (test: tests/local.rs::cwd_outside_root_rejected); `check_bind` rejects `/`, non-UTF-8 and the home or its ancestors (test: tests/bwrap.rs::bwrap_rejects_binding_slash_or_home); a bwrap sandbox is never unconfined (test: tests/bwrap.rs::missing_bwrap_is_unavailable_not_fallback).
 - Under bwrap a timeout kills inner processes too: `--die-with-parent` and the pid namespace take them down, and `--new-session` keeps the group kill on bwrap's own group. Test: tests/bwrap.rs::bwrap_timeout_kills_inner_processes.
 - Unsafe code is forbidden: `#![forbid(unsafe_code)]` stays in lib.rs; kill goes through nix's safe wrapper (check: review)
 
@@ -41,6 +45,7 @@ profile and probe — `crates/aos-sandbox/src/bwrap.rs` (T-0047), used for `Conf
 - M2 T-0041 (2026-11-30): LocalSandbox, in-place only. `base_rev: Some(_)` returns Unsupported.
 - M2 T-0047 (2026-11-30): `Confinement::Bubblewrap` implemented: `bwrap_argv` wraps every command, `probe` runs in `create`, `LocalSandbox::with_bwrap_program` sets the program (default `bwrap`). Public shapes are final for M2.
 - M2 T-0052 (2026-12-01): aos-cli defaults to `Confinement::Bubblewrap` and passes `extra_ro_paths` and network from the flags; no change in this crate. The sandbox choice is not logged, so resume can change confinement (aos-cli Known gaps).
+- M2 (2026-12-08): `LocalSandbox::with_cargo_home(Option<PathBuf>)` (default None) gives cargo an offline registry under bwrap and CARGO_HOME unconfined.
 - Landlock, memory limits: later (T-0047 why). Git worktrees: M3.
 
 ## Decisions (cheap to reverse)
@@ -53,6 +58,8 @@ profile and probe — `crates/aos-sandbox/src/bwrap.rs` (T-0047), used for `Conf
 - 2026-11-30 (T-0047): probe and bwrap run with `env_clear` and PATH=`CHILD_PATH` (`/usr/local/bin:/usr/bin:/bin`), so no parent env reaches bwrap.
 - 2026-11-30 (T-0047): the home is taken from `$HOME` (canonicalized). passwd lookup (getpwuid) is not used; the `nix` user feature is not enabled.
 - 2026-11-30 (T-0047): bind paths become argv strings with `to_string_lossy`, safe because `create` rejects non-UTF-8 roots and extra paths.
+
+- 2026-12-08: CARGO_HOME is `/tmp/cargo-home` on the tmpfs, so cargo writes nothing into the workdir except target/ and Cargo.lock; registry and git are mounted read-only, so crates missing from the host cache cannot be fetched offline.
 
 ## Known gaps
 - Normal exit with a background child that keeps the pipes open costs the 2 s drain grace and leaves the child running. Idea: killpg after leader exit (T-0041 follow-up, not scheduled).

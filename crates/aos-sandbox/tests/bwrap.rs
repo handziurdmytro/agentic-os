@@ -222,3 +222,29 @@ async fn bwrap_timeout_kills_inner_processes() {
         "background child survived the timeout"
     );
 }
+
+#[tokio::test]
+async fn bwrap_cargo_registry_is_visible_read_only() {
+    let cargo = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(cargo.path().join("registry")).unwrap();
+    std::fs::write(cargo.path().join("registry/marker"), "m").unwrap();
+    std::fs::write(cargo.path().join("credentials.toml"), "secret").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let sb = LocalSandbox::default().with_cargo_home(Some(cargo.path().to_path_buf()));
+    let id = match sb.create(spec(dir.path(), false)).await {
+        Ok(id) => id,
+        Err(Error::Unavailable(reason)) => {
+            eprintln!("skipping: bwrap unavailable: {reason}");
+            return;
+        }
+        Err(e) => panic!("create failed: {e:?}"),
+    };
+    let script = "cat /tmp/cargo-home/registry/marker; echo; echo $CARGO_HOME; \
+                  echo $CARGO_NET_OFFLINE; touch /tmp/cargo-home/registry/new 2>/dev/null \
+                  && echo writable; test -e /tmp/cargo-home/credentials.toml && echo leaked; true";
+    let out = sb.exec(&id, req(&["sh", "-c", script], 10)).await.unwrap();
+    assert_eq!(out.exit_code, Some(0), "{out:?}");
+    let lines: Vec<&str> = out.stdout.lines().collect();
+    assert_eq!(lines, vec!["m", "/tmp/cargo-home", "true"], "{out:?}");
+    assert!(!cargo.path().join("registry/new").exists());
+}

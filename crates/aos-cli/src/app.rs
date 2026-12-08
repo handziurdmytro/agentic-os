@@ -239,6 +239,15 @@ pub(crate) async fn build_loop(
     loop_in(deps, log, workdir, cfg, sandbox, id, hooks)
 }
 
+fn host_cargo_home() -> Option<PathBuf> {
+    let from_env = std::env::var_os("CARGO_HOME").filter(|v| !v.is_empty());
+    let dir = match from_env {
+        Some(v) => PathBuf::from(v),
+        None => PathBuf::from(std::env::var_os("HOME").filter(|v| !v.is_empty())?).join(".cargo"),
+    };
+    (dir.is_absolute() && dir.is_dir()).then_some(dir)
+}
+
 pub(crate) async fn create_sandbox(
     workdir: &Path,
     cfg: &SandboxConfig,
@@ -249,7 +258,7 @@ pub(crate) async fn create_sandbox(
             extra_ro_paths: cfg.ro_paths.clone(),
         },
     };
-    let sandbox = Arc::new(LocalSandbox::default());
+    let sandbox = Arc::new(LocalSandbox::default().with_cargo_home(host_cargo_home()));
     let id = sandbox
         .create(SandboxSpec {
             repo: workdir.to_path_buf(),

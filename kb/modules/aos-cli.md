@@ -24,7 +24,8 @@ the network.
 - aos-model — `SpendLedger`, `SpendLimit::from_env`, `ModelProvider::capabilities`.
 - aos-tools — the six model tools; `Bash` gets the sandbox and a confinement flag.
 - aos-sandbox — `LocalSandbox` with `Confinement::Bubblewrap { extra_ro_paths }` (default) or
-  `Confinement::None`; network flag from `--network`.
+  `Confinement::None`; network flag from `--network`; `app::create_sandbox` passes the host cargo home
+  (`$CARGO_HOME` else `$HOME/.cargo`, only if it exists) via `with_cargo_home` (2026-12-08).
 - aos-llm-provider (via `aos_llm`) — named only in `main.rs`, never in `app.rs` or `args.rs`.
 
 ## Invariants

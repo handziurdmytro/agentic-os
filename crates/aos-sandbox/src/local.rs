@@ -12,9 +12,7 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 
-/// Bytes per stream (test: tests/local.rs::exec_output_is_capped).
 const OUTPUT_CAP: usize = 64 * 1024;
-/// Time allowed to drain pipes after the process is gone.
 const DRAIN_GRACE: Duration = Duration::from_secs(2);
 const DEFAULT_BWRAP: &str = "bwrap";
 
@@ -22,25 +20,22 @@ const DEFAULT_BWRAP: &str = "bwrap";
 struct BwrapProfile {
     program: PathBuf,
     network: bool,
-    /// Canonical absolute UTF-8 paths (unchecked); none is `/` or the user's home (test: tests/bwrap.rs::bwrap_rejects_binding_slash_or_home).
     extra_ro: Vec<PathBuf>,
 }
 
-/// `root` is canonical; `bwrap` is `Some` iff the spec asked for `Confinement::Bubblewrap` and the probe passed (unchecked).
 #[derive(Debug, Clone)]
 struct Entry {
     root: PathBuf,
     bwrap: Option<BwrapProfile>,
+    cargo_home: Option<PathBuf>,
 }
 
-/// Hazard: a sandbox created with `Confinement::Bubblewrap` is never unconfined; a failed probe is `Error::Unavailable` (test: tests/bwrap.rs::missing_bwrap_is_unavailable_not_fallback).
-/// Children see only the allowlisted env PATH, HOME, LANG, TERM, never parent secrets (test: tests/local.rs::exec_env_is_allowlisted).
-/// A timeout kills the whole process group (test: tests/local.rs::exec_timeout_kills_process_group).
 #[derive(Debug)]
 pub struct LocalSandbox {
     next: AtomicU64,
     roots: Mutex<HashMap<SandboxId, Entry>>,
     bwrap_program: PathBuf,
+    cargo_home: Option<PathBuf>,
 }
 
 impl Default for LocalSandbox {
@@ -49,15 +44,21 @@ impl Default for LocalSandbox {
             next: AtomicU64::new(0),
             roots: Mutex::new(HashMap::new()),
             bwrap_program: PathBuf::from(DEFAULT_BWRAP),
+            cargo_home: None,
         }
     }
 }
 
 impl LocalSandbox {
-    /// Affects later `create` calls only; default `bwrap`, resolved via the child PATH (unchecked).
     #[must_use]
     pub fn with_bwrap_program(mut self, path: impl Into<PathBuf>) -> Self {
         self.bwrap_program = path.into();
+        self
+    }
+
+    #[must_use]
+    pub fn with_cargo_home(mut self, cargo_home: Option<PathBuf>) -> Self {
+        self.cargo_home = cargo_home;
         self
     }
 
@@ -74,7 +75,6 @@ fn user_home() -> Option<PathBuf> {
     Some(std::fs::canonicalize(&home).unwrap_or(home))
 }
 
-/// Rejects `/`, non-UTF-8 paths, and the user's home or its ancestors (test: tests/bwrap.rs::bwrap_rejects_binding_slash_or_home).
 fn check_bind(path: &Path, home: Option<&Path>, what: &str) -> Result<()> {
     let shown = path.display();
     if path.to_str().is_none() {
@@ -90,7 +90,26 @@ fn check_bind(path: &Path, home: Option<&Path>, what: &str) -> Result<()> {
     Ok(())
 }
 
-/// Returns the extra read-only paths canonicalized; relative paths are `InvalidRequest` (test: tests/bwrap.rs::bwrap_rejects_binding_slash_or_home).
+fn checked_cargo_home(cargo_home: Option<&Path>) -> Result<Option<PathBuf>> {
+    let Some(p) = cargo_home else {
+        return Ok(None);
+    };
+    if !p.is_absolute() {
+        return Err(Error::InvalidRequest(format!(
+            "cargo home is not absolute: {}",
+            p.display()
+        )));
+    }
+    let Ok(c) = std::fs::canonicalize(p) else {
+        return Ok(None);
+    };
+    if !c.is_dir() {
+        return Ok(None);
+    }
+    check_bind(&c, user_home().as_deref(), "cargo home")?;
+    Ok(Some(c))
+}
+
 fn bwrap_paths(root: &Path, extra_ro_paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
     let home = user_home();
     check_bind(root, home.as_deref(), "sandbox root")?;
@@ -142,7 +161,6 @@ fn render(cap: &Mutex<Capture>) -> String {
     s
 }
 
-/// Lexical only: symlinks are not resolved. Outside `root` is `InvalidRequest` (test: tests/local.rs::cwd_outside_root_rejected).
 fn resolve_cwd(root: &Path, cwd: &Path) -> Result<PathBuf> {
     let joined = root.join(cwd);
     let mut out = PathBuf::new();
@@ -166,7 +184,7 @@ fn resolve_cwd(root: &Path, cwd: &Path) -> Result<PathBuf> {
 }
 
 async fn run(entry: Entry, request: ExecRequest) -> Result<ExecOutput> {
-    let root = entry.root;
+    let root = entry.root.clone();
     if request.argv.is_empty() {
         return Err(Error::InvalidRequest("argv is empty".to_owned()));
     }
@@ -178,6 +196,7 @@ async fn run(entry: Entry, request: ExecRequest) -> Result<ExecOutput> {
             &cwd,
             b.network,
             &b.extra_ro,
+            entry.cargo_home.as_deref(),
             &request.argv,
         ),
         None => request.argv,
@@ -199,6 +218,11 @@ async fn run(entry: Entry, request: ExecRequest) -> Result<ExecOutput> {
         .stderr(Stdio::piped())
         .process_group(0)
         .kill_on_drop(true);
+    if entry.bwrap.is_none()
+        && let Some(home) = &entry.cargo_home
+    {
+        cmd.env("CARGO_HOME", home);
+    }
     let mut child = cmd.spawn().map_err(|e| Error::Spawn { kind: e.kind() })?;
     let pid = child.id();
 
@@ -260,6 +284,7 @@ impl Sandbox for LocalSandbox {
                     root.display()
                 )));
             }
+            let cargo_home = checked_cargo_home(self.cargo_home.as_deref())?;
             let bwrap = match &spec.confinement {
                 Confinement::None => None,
                 Confinement::Bubblewrap { extra_ro_paths } => {
@@ -276,7 +301,14 @@ impl Sandbox for LocalSandbox {
                 "local-{}",
                 self.next.fetch_add(1, Ordering::Relaxed)
             ));
-            self.roots().insert(id.clone(), Entry { root, bwrap });
+            self.roots().insert(
+                id.clone(),
+                Entry {
+                    root,
+                    bwrap,
+                    cargo_home,
+                },
+            );
             Ok(id)
         })
     }
