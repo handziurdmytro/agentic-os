@@ -1,8 +1,8 @@
 diff --git a/src/level.rs b/src/level.rs
-index 25b430c..bf53c5f 100644
+index 25b430c..e2bd9fa 100644
 --- a/src/level.rs
 +++ b/src/level.rs
-@@ -18,3 +18,31 @@ impl LogLevel {
+@@ -18,3 +18,33 @@ impl LogLevel {
          }
      }
  }
@@ -30,7 +30,9 @@ index 25b430c..bf53c5f 100644
 +            "info" => Ok(LogLevel::Info),
 +            "warn" => Ok(LogLevel::Warn),
 +            "error" => Ok(LogLevel::Error),
-+            _ => Err(ParseLevelError { input: s.to_string() }),
++            _ => Err(ParseLevelError {
++                input: s.to_string(),
++            }),
 +        }
 +    }
 +}

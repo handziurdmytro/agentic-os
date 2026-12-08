@@ -4,28 +4,58 @@ AOS exists to make **cost per verified task** lower than a single-model baseline
 better success rate. Every optimisation (routing rungs, effort levels, context budgets, caching)
 must be justified by a number produced here (docs/ARCHITECTURE.md, principle 6).
 
-Status (2026-12-08): methodology and 10 task definitions (`tasks.json`). Runnable now: fixtures
-E01, E02, E04 and `run.sh` for the arms `aos` and `baseline-opus` (plus a free `reference` arm that
-applies `solution.patch`, to test the checks). E03, E05-E10 and the summary script are not built.
+Status (2026-12-08): methodology, 10 task definitions (`tasks.json`), fixtures E01-E10, `run.sh`
+for the arms `aos` and `baseline-opus` (plus a free `reference` arm that applies `solution.patch`,
+to test the checks) and `summary.sh` exist. The acceptance test of protocol step 4 is not scripted yet.
 
 ## How to run
 
 ```
 cargo build -p aos-cli
-evals/run.sh --arm reference                                   # free end-to-end test, expect 3/3 verified
-evals/run.sh --arm aos --tasks E01,E02,E04 --n 1 --budget-usd 1.50            # dry run: prints the plan
-evals/run.sh --arm aos --tasks E01,E02,E04 --n 1 --budget-usd 1.50 --live     # spends money
-evals/run.sh --arm baseline-opus --tasks E01,E02,E04 --n 1 --budget-usd 1.50 --live
+evals/run.sh --arm reference --tasks E01,E02,E04
+evals/run.sh --arm aos --tasks E01,E02,E04 --n 1 --run-cap-usd 0.50 --budget-usd 1.50          # dry run: prints the plan
+evals/run.sh --arm aos --tasks E01,E02,E04 --n 1 --run-cap-usd 0.50 --budget-usd 1.50 --live  # spends money
+evals/summary.sh evals/results/<date>-aos.jsonl
 ```
 
-Default budget is $0.50 per invocation, split evenly per run (`AOS_MAX_SPEND_USD` for `aos`,
-`--max-budget-usd` for `claude`); the loop stops once summed cost reaches the budget. Rows go to
-`results/<date>-<arm>.jsonl`, temp dirs to `.tmp/` (ignored). Hidden checks live in
-`fixtures/<id>/check/` and are never copied into the agent's directory.
+Flags: `--run-cap-usd` (default 0.50) is the hard cap of every single run (`AOS_MAX_SPEND_USD` for
+`aos`, `--max-budget-usd` for `claude`). `--budget-usd` (default 2.00) is the total: the loop stops
+before a run when the spent total plus one run cap would exceed it, so the total stays within the
+budget (`claude --max-budget-usd` checks between turns, so a baseline run can pass its cap slightly). The loop goes run index outer, tasks inner, so an early stop still covers the tasks evenly.
+Rows go to `results/<date>-<arm>.jsonl` (appended), temp dirs to `.tmp/` (ignored). Hidden checks
+live in `fixtures/<id>/check/` and are never copied into the agent's directory. `run.sh` ends by
+calling `summary.sh` on its output file.
+
+Recommended $2 plan (all ten tasks):
+
+```
+evals/run.sh --arm reference --tasks E01,E02,E03,E04,E05,E06,E07,E08,E09,E10
+evals/run.sh --arm aos --tasks E01,E02,E03,E04,E05,E06,E07,E08,E09,E10 --n 2 --run-cap-usd 0.50 --budget-usd 0.80 --live
+evals/run.sh --arm baseline-opus --tasks E01,E02,E03,E04,E05,E06,E07,E08,E09,E10 --n 1 --run-cap-usd 0.30 --budget-usd 1.20 --live
+evals/summary.sh evals/results/<date>-aos.jsonl evals/results/<date>-baseline-opus.jsonl
+```
+
+The first command is free and proves every hidden check and the gate against the reference
+solutions. With two arms, `summary.sh` also prints cost per verified task on the tasks both arms
+ran, which is the fair comparison when a budget stop cut one arm short.
 
 Keep at least $0.50 per run for `aos`: every call reserves its worst case (16000 output tokens,
 about $0.35 on opus) before it is sent, so a smaller cap stops escalated attempts with
 `budget_exceeded` even though the real spend is cents. `run.sh` warns when the cap is lower.
+
+The baseline arm runs `claude --bare` (no hooks, no CLAUDE.md auto-discovery, so neither the
+owner's `~/.claude` rules nor the repository's CLAUDE.md leak in; it therefore needs
+`ANTHROPIC_API_KEY`, no OAuth), `--setting-sources project`, `--permission-mode acceptEdits`,
+`--permission-prompts none` and `--allowedTools` limited to Read, Edit, Write, Glob, Grep and Bash
+for cargo, ls, cat, grep, rg, find and sed -n. Anything else is denied. Cost comes from
+`total_cost_usd`, turns from `num_turns`.
+
+The `aos` rows also carry `attempts` (`{model, effort, passed, cost}` per `attempt_recorded` event),
+`decisions` (`{count, cost}` of `decided` events) and `plan_cost`, read from the run's sqlite db
+with `sqlite3`; all three costs there are integer micro-USD. Without `sqlite3` or the db they stay
+empty.
+
+Verified runs require the gate commands from `tasks.json` `defaults.gate` (fmt, clippy, test).
 
 ## Metric
 
