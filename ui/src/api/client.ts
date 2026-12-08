@@ -1,6 +1,7 @@
 import type {
   FileChange,
   PendingApproval,
+  RequestSummary,
   RollbackPoint,
   RunRequestPayload,
   SessionEvent,
@@ -88,6 +89,7 @@ export const api = {
     request<{ session: string }>("POST", "/api/runs", payload),
   startSolve: (payload: SolveRequestPayload) =>
     request<{ request: string }>("POST", "/api/solve", payload),
+  listRequests: () => request<RequestSummary[]>("GET", "/api/requests"),
   getRequestOutcome: (id: string) =>
     request<SolveOutcome>("GET", `/api/requests/${encodeURIComponent(id)}`),
   stopSession: (session: string) =>

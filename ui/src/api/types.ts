@@ -171,6 +171,15 @@ export interface SolveRequestPayload {
   judge?: JudgeChoice;
 }
 
+export interface RequestSummary {
+  id: string;
+  text: string;
+  status: string;
+  verified: boolean;
+  cost: number;
+  started_at_unix_ms: number;
+}
+
 export interface AttemptResult {
   session: string;
   model: string;

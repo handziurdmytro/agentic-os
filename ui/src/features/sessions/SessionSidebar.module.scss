@@ -82,3 +82,9 @@
   color: $text-muted;
   font-family: $font-mono;
 }
+
+.requests {
+  flex: none;
+  max-height: 35%;
+  border-bottom: 1px solid $border-subtle;
+}

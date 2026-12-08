@@ -8,6 +8,7 @@ import { RollbackModal } from "./features/rollback/RollbackModal";
 import { useRollback } from "./features/rollback/useRollback";
 import { NewRunModal } from "./features/runs/NewRunModal";
 import { SessionSidebar } from "./features/sessions/SessionSidebar";
+import { useRequests } from "./features/sessions/useRequests";
 import { useSessions } from "./features/sessions/useSessions";
 import { NewSolveModal } from "./features/solve/NewSolveModal";
 import { useReplay } from "./features/timeline/useReplay";
@@ -35,7 +36,12 @@ export function App() {
   const [localFile, setLocalFile] = useState<{ name: string; events: SessionEvent[] } | null>(null);
 
   const showToast = useCallback((msg: string) => setToast(msg), []);
-  const { config, sessions, offline, refresh } = useSessions(showToast);
+  const { config, sessions, offline, refresh: refreshSessionList } = useSessions(showToast);
+  const { requests, refresh: refreshRequests } = useRequests();
+  const refresh = useCallback(
+    () => Promise.all([refreshSessionList(), refreshRequests()]).then(() => undefined),
+    [refreshSessionList, refreshRequests],
+  );
   const { id: effectiveId, session: activeSession } = resolveActive(
     sessions,
     selectedId,
@@ -87,7 +93,7 @@ export function App() {
       />
       <StatsBar stats={stats} />
       <div className={styles.workspace}>
-        <SessionSidebar sessions={sessions} selectedId={effectiveId} onSelect={selectSession} />
+        <SessionSidebar sessions={sessions} requests={requests} selectedId={effectiveId} onSelect={selectSession} />
         <SessionWorkspace
           key={resetKey ?? "empty"}
           localFileName={localFile?.name ?? null}

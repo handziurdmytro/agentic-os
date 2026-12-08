@@ -42,9 +42,12 @@ async function safeMeta(
   sessionId: string,
   isSolve: boolean,
 ): Promise<{ points: RollbackPoint[]; outcome: SolveOutcome | null }> {
+  if (isSolve) {
+    const outcome = await api.getRequestOutcome(sessionId).catch(() => null);
+    return { points: [], outcome };
+  }
   const points = await api.getRollbackPoints(sessionId).catch(() => []);
-  const outcome = isSolve ? await api.getRequestOutcome(sessionId).catch(() => null) : null;
-  return { points, outcome };
+  return { points, outcome: null };
 }
 
 export function useSessionEvents({

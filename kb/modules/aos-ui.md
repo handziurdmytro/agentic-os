@@ -64,10 +64,8 @@ Defaults: `max_turns` 30, `max_output_tokens` 16000, `model` = first served of `
 `needs_message` = no tool call pending and the conversation ends with an assistant message; then only `message` continues (`tests/ui.rs::follow_up_continues_completed_session`).
 
 ## Events
-`Event`: `{session, seq, at_unix_ms, node, kind}`. `seq` starts at 0 and rises by 1; events are
-never edited (`crates/aos-core/src/event.rs::Event`). `node` is null for runs from the page (inferred:
-`ui.rs` never sets it). `kind` is internally tagged by `type` (snake_case). Values below are
-shapes from the serde derive; ids and numbers are illustrative.
+`Event`: `{session, seq, at_unix_ms, node, kind}`. `seq` starts at 0 and rises by 1; events are never edited (`crates/aos-core/src/event.rs::Event`).
+`node` is null for runs from the page (inferred: `ui.rs` never sets it). `kind` is internally tagged by `type` (snake_case); values below are serde shapes, ids and numbers illustrative.
 
 - `session_started`: `{"type":"session_started","task":"fix the test","model":{"provider":"anthropic","model":"claude-sonnet-5-5"},"effort":"high","workdir":"/abs/path","tools":["bash","read_file"],"max_output_tokens":16000}`. Once; `effort` may be null.
 - `run_started`: `{"type":"run_started","max_turns":30,"resumed":false}`. One per invocation; `resumed` false only on the first.
@@ -118,3 +116,5 @@ create a new session = copy of the parent's events `seq <= at_seq` + `forked` at
 - Selected session: `GET events?from=0` on select, then every 700 ms `GET events?from=<last seq + 1>`, merged by seq; no requests while not `running`/`awaiting_approval` except one catch-up after a state change. While live, `GET /api/approvals` each tick.
 - Polling errors are silent except 401 (token rejected toast); action errors show their message.
 - Stale text: the run form says every bash call waits under `--sandbox none`; only unprovable calls do (ADR-0017).
+- Requests view: sidebar section "Requests" above "Sessions": `GET /api/requests` polled every 2000 ms and refreshed with the session list and after a solve is submitted (`ui/src/features/sessions/useRequests.ts`). Row: status tag, request text (one line, ellipsis), cost, relative start time.
+- Clicking a row selects the session with the request id, so the existing views show the request session's events; `SolveOutcomeBar` (from `GET /api/requests/{id}`) shows status, verified, total cost, detail, and per node the title, pass state and attempts (model/effort, passed, cost, reason). Clicking an attempt opens its session `<request>-<node>-<n>`.
