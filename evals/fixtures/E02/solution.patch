@@ -1,0 +1,22 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 6472245..d08aa14 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -4,6 +4,7 @@ version = "0.1.0"
+ edition = "2021"
+ 
+ [dependencies]
++serde = { version = "1", features = ["derive"] }
+ 
+ [dev-dependencies]
+ serde_json = "1"
+diff --git a/src/settings.rs b/src/settings.rs
+index ab3cbfa..459869f 100644
+--- a/src/settings.rs
++++ b/src/settings.rs
+@@ -1,4 +1,4 @@
+-#[derive(Debug, Clone, PartialEq)]
++#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+ pub struct Settings {
+     pub name: String,
+     pub retries: u32,

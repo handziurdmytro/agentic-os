@@ -4,8 +4,24 @@ AOS exists to make **cost per verified task** lower than a single-model baseline
 better success rate. Every optimisation (routing rungs, effort levels, context budgets, caching)
 must be justified by a number produced here (docs/ARCHITECTURE.md, principle 6).
 
-Status (2026-11-29, M0): methodology and the first 10 task definitions (`tasks.json`). The fixture
-repositories and the runner are not built yet; they are follow-up cards (see the end of this file).
+Status (2026-12-08): methodology and 10 task definitions (`tasks.json`). Runnable now: fixtures
+E01, E02, E04 and `run.sh` for the arms `aos` and `baseline-opus` (plus a free `reference` arm that
+applies `solution.patch`, to test the checks). E03, E05-E10 and the summary script are not built.
+
+## How to run
+
+```
+cargo build -p aos-cli
+evals/run.sh --arm reference                                   # free end-to-end test, expect 3/3 verified
+evals/run.sh --arm aos --tasks E01,E02,E04 --n 1 --budget-usd 0.50            # dry run: prints the plan
+evals/run.sh --arm aos --tasks E01,E02,E04 --n 1 --budget-usd 0.50 --live     # spends money
+evals/run.sh --arm baseline-opus --tasks E01,E02,E04 --n 1 --budget-usd 0.50 --live
+```
+
+Default budget is $0.50 per invocation, split evenly per run (`AOS_MAX_SPEND_USD` for `aos`,
+`--max-budget-usd` for `claude`); the loop stops once summed cost reaches the budget. Rows go to
+`results/<date>-<arm>.jsonl`, temp dirs to `.tmp/` (ignored). Hidden checks live in
+`fixtures/<id>/check/` and are never copied into the agent's directory.
 
 ## Metric
 

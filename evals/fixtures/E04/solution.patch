@@ -1,0 +1,36 @@
+diff --git a/src/level.rs b/src/level.rs
+index 25b430c..bf53c5f 100644
+--- a/src/level.rs
++++ b/src/level.rs
+@@ -18,3 +18,31 @@ impl LogLevel {
+         }
+     }
+ }
++
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub struct ParseLevelError {
++    pub input: String,
++}
++
++impl std::fmt::Display for ParseLevelError {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        write!(f, "unknown log level: {}", self.input)
++    }
++}
++
++impl std::error::Error for ParseLevelError {}
++
++impl std::str::FromStr for LogLevel {
++    type Err = ParseLevelError;
++
++    fn from_str(s: &str) -> Result<Self, Self::Err> {
++        match s.to_ascii_lowercase().as_str() {
++            "trace" => Ok(LogLevel::Trace),
++            "debug" => Ok(LogLevel::Debug),
++            "info" => Ok(LogLevel::Info),
++            "warn" => Ok(LogLevel::Warn),
++            "error" => Ok(LogLevel::Error),
++            _ => Err(ParseLevelError { input: s.to_string() }),
++        }
++    }
++}

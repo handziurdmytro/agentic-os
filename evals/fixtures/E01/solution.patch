@@ -1,0 +1,36 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index d297d50..ab1750d 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,6 +1,6 @@
+ use std::collections::BTreeMap;
+ 
+-pub fn parse_cfg(text: &str) -> BTreeMap<String, String> {
++pub fn parse_config(text: &str) -> BTreeMap<String, String> {
+     text.lines()
+         .filter_map(|line| {
+             let line = line.trim();
+@@ -14,7 +14,7 @@ pub fn parse_cfg(text: &str) -> BTreeMap<String, String> {
+ }
+ 
+ pub fn get_or<'a>(text: &'a str, key: &str, default: &'a str) -> String {
+-    parse_cfg(text)
++    parse_config(text)
+         .get(key)
+         .cloned()
+         .unwrap_or_else(|| default.to_string())
+diff --git a/tests/basic.rs b/tests/basic.rs
+index 3f1d7ab..ad0d3c0 100644
+--- a/tests/basic.rs
++++ b/tests/basic.rs
+@@ -1,8 +1,8 @@
+-use e01::{get_or, parse_cfg};
++use e01::{get_or, parse_config};
+ 
+ #[test]
+ fn parses_pairs_and_skips_comments() {
+-    let cfg = parse_cfg("# c\na = 1\n\nb=two\n");
++    let cfg = parse_config("# c\na = 1\n\nb=two\n");
+     assert_eq!(cfg.len(), 2);
+     assert_eq!(cfg["a"], "1");
+     assert_eq!(cfg["b"], "two");
