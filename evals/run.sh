@@ -9,9 +9,10 @@ n=1
 budget="2.00"
 cap="0.50"
 live=0
+rescore=""
 
 usage() {
-  echo "usage: evals/run.sh --arm aos|baseline-opus|reference [--tasks E01,E02,E04] [--n 1] [--run-cap-usd 0.50] [--budget-usd 2.00] [--live]" >&2
+  echo "usage: evals/run.sh --arm aos|baseline-opus|reference [--tasks E01,E02,E04] [--n 1] [--run-cap-usd 0.50] [--budget-usd 2.00] [--live] [--rescore results/<file>.jsonl]" >&2
   exit 2
 }
 
@@ -23,6 +24,7 @@ while [ $# -gt 0 ]; do
     --run-cap-usd) cap="$2"; shift 2 ;;
     --budget-usd) budget="$2"; shift 2 ;;
     --live) live=1; shift ;;
+    --rescore) rescore="$2"; shift 2 ;;
     *) usage ;;
   esac
 done
@@ -48,7 +50,7 @@ if [ "$arm" = "aos" ] && awk -v c="$cap" 'BEGIN { exit !(c < 0.50) }'; then
   echo "warning: \$$cap per run is below \$0.50; aos reserves the worst case of each call (16000 output tokens, about \$0.35 on opus, \$0.18 on sonnet) before sending, so escalated attempts stop with budget_exceeded. Unused reservation is not spent." >&2
 fi
 
-if [ "$live" -eq 0 ] && [ "$arm" != "reference" ]; then
+if [ "$live" -eq 0 ] && [ "$arm" != "reference" ] && [ -z "$rescore" ]; then
   echo "plan (dry run, nothing is called; add --live to spend money)"
   echo "arm:            $arm"
   echo "tasks:          ${task_ids[*]} x n=$n = $runs_total runs"
@@ -87,6 +89,7 @@ run_one() {
   local id="$1" k="$2" fx dir allowed timeout_min start rc=0 cost="0" log turns="" attempts="[]" decisions='{"count":0,"cost":0}' plan_cost=0
   fx="$evals/fixtures/$id"
   dir="$tmp/$date_s-$arm-$id-$k"
+  if [ -z "$rescore" ]; then
   rm -rf "$dir" "$dir.db"
   mkdir -p "$dir"
   rsync -a --exclude check --exclude prompt.md --exclude solution.patch --exclude target "$fx/" "$dir/"
@@ -94,29 +97,34 @@ run_one() {
   git -C "$dir" add -A
   git -C "$dir" -c user.name=eval -c user.email=eval@localhost commit -qm base
   git -C "$dir" tag base
+  fi
   allowed="$(jq -r --arg id "$id" '.tasks[] | select(.id==$id) | .allowed_paths[]' "$json")"
   timeout_min="$(jq -r '.defaults.timeout_min' "$json")"
   log="$dir.log"
   start=$(date +%s)
   case "$arm" in
     aos)
-      (cd "$root" && AOS_MAX_SPEND_USD="$cap" timeout "${timeout_min}m" target/debug/aos-cli solve "$(cat "$fx/prompt.md")" \
+      [ -n "$rescore" ] || (cd "$root" && AOS_MAX_SPEND_USD="$cap" timeout "${timeout_min}m" target/debug/aos-cli solve "$(cat "$fx/prompt.md")" \
         --workdir "$dir" --planner-model claude-haiku-5-5 --db "$dir.db") > "$log" 2>&1 || rc=$?
       cost="$(grep -o 'total cost \$[0-9.]*' "$log" | tail -1 | sed 's/.*\$//' || true)"
       ;;
     baseline-opus)
-      (cd "$dir" && timeout "${timeout_min}m" claude -p "$(cat "$fx/prompt.md")" --model claude-opus-5-5 \
+      [ -n "$rescore" ] || (cd "$dir" && timeout "${timeout_min}m" claude --bare -p "$(cat "$fx/prompt.md")" --model claude-opus-5-5 \
         --output-format json --max-budget-usd "$cap" --permission-mode acceptEdits --permission-prompts none \
-        --setting-sources project --allowedTools "$allowed_tools") > "$log" 2>&1 || rc=$?
-      cost="$(jq -r '.total_cost_usd // 0' "$log" 2>/dev/null || echo 0)"
-      turns="$(jq -r '.num_turns // empty' "$log" 2>/dev/null || true)"
+        --setting-sources project --allowedTools "$allowed_tools") > "$log" 2> "$log.err" || rc=$?
+      cost="$(grep '^{' "$log" | tail -1 | jq -r '.total_cost_usd // 0' 2>/dev/null || echo 0)"
+      turns="$(grep '^{' "$log" | tail -1 | jq -r '.num_turns // empty' 2>/dev/null || true)"
       ;;
     reference)
-      git -C "$dir" apply "$fx/solution.patch"
+      [ -n "$rescore" ] || git -C "$dir" apply "$fx/solution.patch"
       ;;
   esac
   [ -n "$cost" ] || cost="0"
   local wall=$(( $(date +%s) - start ))
+  if [ -n "$rescore" ]; then
+    wall="$(jq -r --arg t "$id" --argjson k "$k" 'select(.task==$t and .run==$k) | .wall_s' "$rescore" | tail -1)"
+    if jq -e --arg t "$id" --argjson k "$k" 'select(.task==$t and .run==$k) | .checks.timeout == false' "$rescore" >/dev/null 2>&1; then rc=124; fi
+  fi
   local t_ok=true s_ok=false h_ok=false g_ok=false
   [ "$rc" -ne 124 ] || t_ok=false
   scope_ok "$dir" "$allowed" && s_ok=true
@@ -154,6 +162,18 @@ run_one() {
   runs=$((runs + 1))
   if [ "$v" = true ]; then verified_n=$((verified_n + 1)); fi
 }
+
+if [ -n "$rescore" ]; then
+  date_s="$(basename "$rescore" | cut -c1-10)"
+  out="${rescore%.jsonl}-rescored.jsonl"
+  rm -f "$out"
+  while IFS=$'\t' read -r id k; do
+    run_one "$id" "$k"
+  done < <(jq -r '[.task, .run] | @tsv' "$rescore")
+  echo "---"
+  bash "$evals/summary.sh" "$out"
+  exit 0
+fi
 
 stopped=0
 for k in $(seq "$n"); do
