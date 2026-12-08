@@ -2,13 +2,13 @@
 id: aos-kernel
 type: module
 title: aos-kernel
-summary: LocalKernel::solve runs one request end to end - plan, validate, route, agent attempt, verify, escalate (max 2), one re-plan - sequentially under one spend ledger, logging a request session.
+summary: LocalKernel::solve - plan, complexity check, route, attempt, verify, escalate-or-replan decision, escalate (max 2), one re-plan - sequentially under one spend ledger, logging a request session.
 tags: [module, kernel]
-related: [adr-0002-event-log-source-of-truth, adr-0004-routing-ladder, aos-planner, aos-router, aos-verify, aos-harness]
+related: [adr-0002-event-log-source-of-truth, adr-0004-routing-ladder, adr-0018-jev-first-for-typed-judgments, aos-planner, aos-router, aos-verify, aos-harness]
 sources: [crates/aos-kernel/src/lib.rs, crates/aos-kernel/Cargo.toml, crates/aos-kernel/tests/solve.rs]
 status: active
 confidence: verified
-last_verified: 2026-12-07@a49fb38
+last_verified: 2026-12-08@831145e
 ---
 # aos-kernel
 
@@ -17,7 +17,7 @@ SolveOutcome` — `crates/aos-kernel/src/lib.rs`. The old `Kernel` trait (submit
 removed on 2026-12-07; it had no implementation or user.
 
 ## Depends on
-- aos-planner, aos-router, aos-verify, aos-harness, aos-store, aos-model (SpendLedger), aos-sandbox (SandboxId), tokio (select on cancel)
+- aos-planner, aos-router, aos-verify, aos-harness, aos-store, aos-model (SpendLedger, Decider), aos-sandbox (SandboxId), tokio (select on cancel)
 - Library crates only: the composition (provider, sandbox, store, agent tools) is injected through
   `KernelDeps`; `agents: AgentFactory` builds a fresh `AgentLoop` per attempt. aos-cli
   (`crates/aos-cli/src/solve.rs::prepare`) is the composition root.
@@ -39,7 +39,7 @@ removed on 2026-12-07; it had no implementation or user.
   provider; before each attempt `remaining == 0` stops, and an attempt ending `budget_exceeded`
   or a planner `SpendError::BudgetExceeded` stops with `budget_exceeded`. (test: tests/solve.rs::budget_exhausted_stops_cleanly)
 - Escalation starts a fresh session on the next rung. (test: tests/solve.rs::failed_verify_escalates_to_next_rung)
-- `SolveOutcome.cost` = planner cost + each attempt's `RunOutcome.spend.cost` + its judge decision costs, independent of the ledger.
+- `SolveOutcome.cost` = planner cost + each attempt's `RunOutcome.spend.cost` (guard decisions included) + its judge decision costs + kernel decision costs, independent of the ledger.
 - Each judge decision in a `Verdict` is logged as `decided` (node set) before the attempt's `verified`. (test: tests/solve.rs::judge_decisions_are_logged_and_counted)
 - `verified` is true only with status `verified` and every non-replaced node passed.
 - An agent error (harness `Err`) is a failed attempt with reason `the agent failed: ...` and no
@@ -47,6 +47,18 @@ removed on 2026-12-07; it had no implementation or user.
 - Only the request-session `run_ended` append failure turns into `Err`; other errors end the
   request as `failed` with `detail`.
 - Observer gets `Progress::Event` for request and attempt events and `Progress::Outcome` snapshots.
+
+## Decision points (ADR-0018; `LocalKernel::with_decider`, default none)
+- Complexity (Score `complexity`, 5 levels `COMPLEXITY_LEVELS`, evidence title/goal/acceptance), asked
+  once per node before routing, only when the planner said 1..=3. Routes on the decided level only if it
+  is at least planner + 2 with p >= 0.6; never lowers. Error -> planner value. The `decided` value
+  carries `planner`, `decided`, `routed`. (test: tests/solve.rs::complexity_check_only_raises, complexity_check_skips_high_planner_values)
+- Escalate-or-replan (Choice `next_step`: `retry_higher` | `replan`; evidence goal, acceptance, reason,
+  check tails) after each failed attempt that would escalate, only while the replan is unused.
+  P(replan) >= 0.6 replans now; anything else, an error included, escalates as before. Value carries
+  `replan`. (test: tests/solve.rs::replan_decision_replans_before_escalating, retry_higher_or_weak_replan_escalates, decider_error_keeps_todays_behaviour, next_step_not_asked_once_replan_is_used)
+- Both log `decided` (node set) in the request session; an error logs `{kind: error}` with p 0 and
+  cost 0. Decision cost goes to `SolveOutcome.cost`, not to an attempt.
 
 ## Not done (M3 gaps)
 - No parallelism (`max_concurrency`), no worktrees or integrator; all nodes share one workdir.

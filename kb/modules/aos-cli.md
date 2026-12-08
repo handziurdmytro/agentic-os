@@ -103,6 +103,10 @@ the network.
 ## `aos ui` & `aos solve`
 - `aos ui` (`ui.rs`, `ui/http.rs`, contract in [aos-ui](aos-ui.md)): fresh provider+ledger per run; `ProviderFactory` checked at launch; live map cleaned on end; shared `GitCheckpoints` per canonical workdir; session list newest first; `UiApprover` denies on dropped sender; shutdown cancels live runs (5 s wait).
 - `aos solve` (`solve.rs`, ADR-0018): `--judge jev|model|none` (and optional `judge` in `POST /api/solve`); defaults to `jev` when `JEV_API_KEY` is non-empty, else `model` (`claude-haiku-5-5`/low). High-risk nodes always use `claude-sonnet-5-5`/medium. `JevDecider::from_env` reads `JEV_API_KEY` at the adapter edge and shares the request `SpendLedger`. (tests: src/solve.rs::tests::judge_defaults_to_jev_only_with_a_key, tests/solve.rs::model_judge_runs_after_commands_and_is_priced, model_judge_rejection_fails_the_node)
+- The low-risk judge decider is also the kernel decider (`complexity`, `next_step`) and the tool guard of
+  every solve attempt (`with_guard`, threshold 0.3); `--judge none` turns all off. No `--guard` flag.
+  `POST /api/solve` shares `prepare`, so it gets the same; `aos run` and `aos ui` sessions have no guard.
+  (test: tests/solve.rs::model_decider_guards_attempt_tool_calls)
 
 ## Status
 M2 (`run`, `resume`, `events`) + M3 (`solve` with planner/router/verifier/judge, `ui`). Plain lines, no TUI. Tests offline (wiremock + FakeProvider); user docs in `crates/aos-cli/README.md`.

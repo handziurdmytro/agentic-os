@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use aos_core::{Effort, RequestId};
+use aos_harness::agent::DEFAULT_GUARD_THRESHOLD;
 use aos_harness::approval::Approver;
 use aos_kernel::{
     AgentFactory, KernelDeps, LocalKernel, Progress, SolveOpts, SolveOutcome, SolveStatus,
@@ -126,9 +127,13 @@ pub async fn prepare(
     let caps = deps.provider.clone();
     let router = PolicyRouter::new(move |m| caps.capabilities(m).is_some());
     let mut verifier = CommandVerifier::new(sandbox.clone());
-    if let Some((low, high)) = judge(opts.judge, deps)? {
-        verifier = verifier.with_judge(low, DEFAULT_JUDGE_THRESHOLD, high);
-    }
+    let decider = match judge(opts.judge, deps)? {
+        Some((low, high)) => {
+            verifier = verifier.with_judge(low.clone(), DEFAULT_JUDGE_THRESHOLD, high);
+            Some(low)
+        }
+        None => None,
+    };
     if !app::bash_is_confined(cfg.choice, cfg.network) {
         verifier = verifier.unconfined(Unconfined {
             workdir: workdir.clone(),
@@ -146,6 +151,7 @@ pub async fn prepare(
         sandbox.clone(),
         id.clone(),
         hooks,
+        decider.clone(),
     );
     let kernel = LocalKernel::new(KernelDeps {
         planner: Arc::new(planner),
@@ -157,6 +163,10 @@ pub async fn prepare(
         provider: deps.provider.provider().clone(),
         agents,
     });
+    let kernel = match decider {
+        Some(d) => kernel.with_decider(d),
+        None => kernel,
+    };
     Ok(Prepared {
         kernel,
         workdir: workdir.to_string_lossy().into_owned(),
@@ -175,6 +185,7 @@ fn factory(
     sandbox: Arc<aos_sandbox::LocalSandbox>,
     id: aos_sandbox::SandboxId,
     hooks: RunHooks,
+    guard: Option<Arc<dyn Decider>>,
 ) -> AgentFactory {
     Arc::new(move || {
         let deps = Deps {
@@ -196,6 +207,10 @@ fn factory(
             id.clone(),
             hooks,
         )
+        .map(|agent| match &guard {
+            Some(g) => agent.with_guard(g.clone(), DEFAULT_GUARD_THRESHOLD),
+            None => agent,
+        })
         .map_err(|e| e.to_string())
     })
 }

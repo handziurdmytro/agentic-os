@@ -5,16 +5,18 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use aos_core::{
-    Budget, Effort, Event, EventKind, MicroUsd, ModelChoice, ModelRef, NodeId, ProviderId,
-    RequestId, Risk, RunEndReason, Rung, SessionId, TaskGraph, TaskNode,
+    Budget, Complexity, Effort, Event, EventKind, MicroUsd, ModelChoice, ModelRef, NodeId,
+    ProviderId, RequestId, Risk, RunEndReason, Rung, SessionId, TaskGraph, TaskNode,
 };
 use aos_harness::{AgentLoop, CancelToken, RunSpec};
-use aos_model::{SpendError, SpendLedger};
+use aos_model::{
+    ChoiceOption, Decider, Decision, DecisionValue, Question, QuestionKind, SpendError, SpendLedger,
+};
 use aos_planner::{PlanRequest, Planner, ReplanRequest};
 use aos_router::{RouteInput, Router, model_id};
 use aos_sandbox::SandboxId;
 use aos_store::EventLog;
-use aos_verify::{Verdict, Verifier};
+use aos_verify::{CheckResult, Verdict, Verifier};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, thiserror::Error)]
@@ -41,6 +43,20 @@ pub enum Error {
 pub type Result<T> = std::result::Result<T, Error>;
 
 pub const MAX_ESCALATIONS: usize = 2;
+
+pub const REPLAN_THRESHOLD: f64 = 0.6;
+
+pub const COMPLEXITY_THRESHOLD: f64 = 0.6;
+
+pub const COMPLEXITY_LEVELS: [&str; 5] = [
+    "1 trivial edit",
+    "2 small change in one file",
+    "3 moderate change across a few files",
+    "4 complex multi-file change",
+    "5 hard multi-file design",
+];
+
+const MAX_TAIL_EVIDENCE_BYTES: usize = 8_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -161,6 +177,7 @@ impl SolveOpts {
 
 pub struct LocalKernel {
     deps: KernelDeps,
+    decider: Option<Arc<dyn Decider>>,
 }
 
 enum Stop {
@@ -191,9 +208,118 @@ struct Run<'a> {
     text: &'a str,
     workdir: &'a str,
     observer: Observer<'a>,
+    decider: Option<Arc<dyn Decider>>,
     session: SessionId,
     seq: u64,
     outcome: SolveOutcome,
+}
+
+struct Tried {
+    passed: bool,
+    reason: String,
+    checks: Vec<CheckResult>,
+}
+
+fn option(name: &str, what: &str) -> ChoiceOption {
+    ChoiceOption {
+        name: name.to_owned(),
+        what: what.to_owned(),
+        not_for: None,
+        examples: Vec::new(),
+    }
+}
+
+fn probability_of(d: &Decision, name: &str) -> f64 {
+    if let Some(p) = d.probabilities.get(name) {
+        return *p;
+    }
+    match &d.value {
+        DecisionValue::Choice(c) if c == name => d.probability,
+        _ => 0.0,
+    }
+}
+
+fn cut(text: &str, max: usize) -> &str {
+    if text.len() <= max {
+        return text;
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+fn node_evidence(node: &TaskNode) -> Vec<String> {
+    let acceptance: Vec<String> = node.acceptance.iter().map(|a| format!("- {a}")).collect();
+    vec![
+        format!("Title: {}", node.title),
+        format!("Goal:\n{}", node.goal),
+        format!("Acceptance criteria:\n{}", acceptance.join("\n")),
+    ]
+}
+
+fn complexity_question(node: &TaskNode) -> Question {
+    Question {
+        name: "complexity".to_owned(),
+        kind: QuestionKind::Score {
+            levels: COMPLEXITY_LEVELS.iter().map(|l| (*l).to_owned()).collect(),
+        },
+        prompt: "How hard is this task node for a coding agent?".to_owned(),
+        evidence: node_evidence(node),
+    }
+}
+
+fn next_step_question(node: &TaskNode, reason: &str, checks: &[CheckResult]) -> Question {
+    let mut evidence = node_evidence(node);
+    evidence.remove(0);
+    evidence.push(format!("Why the attempt failed:\n{reason}"));
+    let tails: Vec<String> = checks
+        .iter()
+        .map(|c| {
+            let state = if c.passed { "passed" } else { "failed" };
+            format!("$ {} ({state})\n{}", c.command, c.output_tail)
+        })
+        .collect();
+    if !tails.is_empty() {
+        evidence.push(format!(
+            "Check output tails:\n{}",
+            cut(&tails.join("\n"), MAX_TAIL_EVIDENCE_BYTES)
+        ));
+    }
+    Question {
+        name: "next_step".to_owned(),
+        kind: QuestionKind::Choice {
+            options: vec![
+                option(
+                    "retry_higher",
+                    "the approach is right, a stronger model can finish it",
+                ),
+                option(
+                    "replan",
+                    "the node itself is wrong, too big, or blocked by missing work",
+                ),
+            ],
+        },
+        prompt: "An attempt at this task node failed verification. What should happen next?"
+            .to_owned(),
+        evidence,
+    }
+}
+
+fn routed_complexity(planner: Complexity, decided: &aos_model::Result<Decision>) -> Complexity {
+    let Ok(d) = decided else {
+        return planner;
+    };
+    let DecisionValue::Score(index) = d.value else {
+        return planner;
+    };
+    let level = index.saturating_add(1);
+    if d.probability >= COMPLEXITY_THRESHOLD && level >= planner.get().saturating_add(2) {
+        Complexity::new(level).unwrap_or(planner)
+    } else {
+        planner
+    }
 }
 
 fn now_ms() -> i64 {
@@ -239,6 +365,96 @@ impl Run<'_> {
         Ok(())
     }
 
+    async fn ask(&mut self, q: &Question) -> Option<aos_model::Result<Decision>> {
+        let decider = self.decider.clone()?;
+        let decided = decider.decide(q).await;
+        if let Ok(d) = &decided {
+            self.outcome.cost = self.outcome.cost.saturating_add(d.cost);
+        }
+        Some(decided)
+    }
+
+    async fn log_decision(
+        &mut self,
+        node: &NodeId,
+        q: &Question,
+        decided: &aos_model::Result<Decision>,
+        extra: serde_json::Value,
+    ) -> Result<()> {
+        let backend = self
+            .decider
+            .as_ref()
+            .map(|d| d.name().to_owned())
+            .unwrap_or_default();
+        let (backend, mut value, probability, cost) = match decided {
+            Ok(d) => (
+                d.backend.clone(),
+                serde_json::to_value(&d.value).unwrap_or_default(),
+                d.probability,
+                d.cost,
+            ),
+            Err(e) => (
+                backend,
+                serde_json::json!({"kind": "error", "value": e.to_string()}),
+                0.0,
+                MicroUsd(0),
+            ),
+        };
+        if let (Some(v), serde_json::Value::Object(extra)) = (value.as_object_mut(), extra) {
+            v.extend(extra);
+        }
+        self.emit(
+            Some(node.clone()),
+            EventKind::Decided {
+                question: q.name.clone(),
+                backend,
+                value,
+                probability,
+                cost,
+            },
+        )
+        .await
+    }
+
+    async fn checked_complexity(&mut self, node: &TaskNode) -> Result<Complexity> {
+        let planner = node.complexity;
+        if planner.get() >= 4 {
+            return Ok(planner);
+        }
+        let q = complexity_question(node);
+        let Some(decided) = self.ask(&q).await else {
+            return Ok(planner);
+        };
+        let routed = routed_complexity(planner, &decided);
+        let level = match &decided {
+            Ok(Decision {
+                value: DecisionValue::Score(i),
+                ..
+            }) => Some(i.saturating_add(1)),
+            _ => None,
+        };
+        let extra = serde_json::json!({
+            "planner": planner.get(),
+            "decided": level,
+            "routed": routed.get(),
+        });
+        self.log_decision(&node.id, &q, &decided, extra).await?;
+        Ok(routed)
+    }
+
+    async fn wants_replan(&mut self, node: &TaskNode, tried: &Tried) -> Result<bool> {
+        let q = next_step_question(node, &tried.reason, &tried.checks);
+        let Some(decided) = self.ask(&q).await else {
+            return Ok(false);
+        };
+        let replan = decided
+            .as_ref()
+            .is_ok_and(|d| probability_of(d, "replan") >= REPLAN_THRESHOLD);
+        let extra = serde_json::json!({ "replan": replan });
+        self.log_decision(&node.id, &q, &decided, extra).await?;
+        Ok(replan)
+    }
+
     fn publish(&self) {
         (self.observer)(Progress::Outcome(&self.outcome));
     }
@@ -281,7 +497,7 @@ impl Run<'_> {
         let mut done: BTreeSet<NodeId> = BTreeSet::new();
         let mut replanned = false;
         while let Some(node) = graph.ready(&done).first().map(|n| (*n).clone()) {
-            match self.run_node(&node).await? {
+            match self.run_node(&node, replanned).await? {
                 NodeEnd::Passed => {
                     done.insert(node.id.clone());
                 }
@@ -325,10 +541,16 @@ impl Run<'_> {
         Ok(())
     }
 
-    async fn run_node(&mut self, node: &TaskNode) -> std::result::Result<NodeEnd, Stop> {
+    async fn run_node(
+        &mut self,
+        node: &TaskNode,
+        replanned: bool,
+    ) -> std::result::Result<NodeEnd, Stop> {
+        self.check_stop()?;
+        let complexity = self.checked_complexity(node).await?;
         let mut input = RouteInput {
             kind: node.kind.clone(),
-            complexity: node.complexity,
+            complexity,
             risk: node.risk,
             irreversible: node.risk == Risk::High,
             kb_pattern: false,
@@ -341,14 +563,19 @@ impl Run<'_> {
             let Rung::Model(choice) = rung else {
                 return Err(Error::NoModelRung.into());
             };
-            let (passed, reason) = self
+            let tried = self
                 .attempt(node, attempt, choice, previous.as_deref())
                 .await?;
-            if passed {
+            if tried.passed {
                 return Ok(NodeEnd::Passed);
             }
-            previous = Some(reason);
             if attempt > MAX_ESCALATIONS {
+                previous = Some(tried.reason);
+                break;
+            }
+            let replan = !replanned && self.wants_replan(node, &tried).await?;
+            previous = Some(tried.reason);
+            if replan {
                 break;
             }
             input.failed_attempts = input.failed_attempts.saturating_add(1);
@@ -371,7 +598,7 @@ impl Run<'_> {
         attempt: usize,
         choice: ModelChoice,
         previous: Option<&str>,
-    ) -> std::result::Result<(bool, String), Stop> {
+    ) -> std::result::Result<Tried, Stop> {
         self.emit(
             Some(node.id.clone()),
             EventKind::NodeRouted {
@@ -432,6 +659,7 @@ impl Run<'_> {
             self.record(&node.id, result);
             return Err(stop);
         }
+        let mut checks = Vec::new();
         let verdict = if result.reason.is_empty() {
             let cancel = self.opts.cancel.clone();
             let verdict: Verdict = tokio::select! {
@@ -460,6 +688,7 @@ impl Run<'_> {
             }
             result.passed = verdict.passed;
             result.reason = verdict.reason;
+            checks = verdict.checks;
             verdict.passed
         } else {
             false
@@ -474,7 +703,11 @@ impl Run<'_> {
         .await?;
         let reason = result.reason.clone();
         self.record(&node.id, result);
-        Ok((verdict, reason))
+        Ok(Tried {
+            passed: verdict,
+            reason,
+            checks,
+        })
     }
 
     fn record(&mut self, id: &NodeId, result: AttemptResult) {
@@ -489,7 +722,15 @@ impl Run<'_> {
 
 impl LocalKernel {
     pub fn new(deps: KernelDeps) -> Self {
-        Self { deps }
+        Self {
+            deps,
+            decider: None,
+        }
+    }
+
+    pub fn with_decider(mut self, decider: Arc<dyn Decider>) -> Self {
+        self.decider = Some(decider);
+        self
     }
 
     pub async fn solve(
@@ -510,6 +751,7 @@ impl LocalKernel {
             text,
             workdir,
             observer,
+            decider: self.decider.clone(),
             session,
             seq: 0,
             outcome: SolveOutcome::new(opts.request.clone()),

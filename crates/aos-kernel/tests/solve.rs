@@ -1,16 +1,19 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use aos_core::{BoxFuture, Effort, EventKind, MicroUsd, ModelRef, ProviderId, RequestId};
 use aos_harness::AgentLoop;
 use aos_harness::approval::DenyAll;
 use aos_kernel::{KernelDeps, LocalKernel, Progress, SolveOpts, SolveOutcome, SolveStatus};
+use aos_model::decide::FakeDecider;
 use aos_model::fake::FakeProvider;
 use aos_model::{
     ChatRequest, ChatResponse, Cost, ModelCapabilities, ModelProvider, Part, SpendLedger,
     SpendLimit, StopReason, Usage,
 };
+use aos_model::{Decision, DecisionValue, Question};
 use aos_planner::LlmPlanner;
 use aos_router::PolicyRouter;
 use aos_sandbox::{Confinement, LocalSandbox, Sandbox, SandboxSpec};
@@ -121,6 +124,23 @@ async fn harness_with(
     ledger: Arc<SpendLedger>,
     judge: Option<Arc<dyn aos_model::Decider>>,
 ) -> Harness {
+    build(provider, ledger, judge, None).await
+}
+
+async fn harness_decider(
+    provider: Arc<dyn ModelProvider>,
+    ledger: Arc<SpendLedger>,
+    decider: Arc<dyn aos_model::Decider>,
+) -> Harness {
+    build(provider, ledger, None, Some(decider)).await
+}
+
+async fn build(
+    provider: Arc<dyn ModelProvider>,
+    ledger: Arc<SpendLedger>,
+    judge: Option<Arc<dyn aos_model::Decider>>,
+    decider: Option<Arc<dyn aos_model::Decider>>,
+) -> Harness {
     let dir = tempfile::tempdir().unwrap();
     let workdir = dir.path().to_string_lossy().into_owned();
     let sandbox = Arc::new(LocalSandbox::default());
@@ -166,11 +186,15 @@ async fn harness_with(
         provider: pid(),
         agents,
     };
+    let kernel = match decider {
+        Some(d) => LocalKernel::new(deps).with_decider(d),
+        None => LocalKernel::new(deps),
+    };
     Harness {
         _dir: dir,
         workdir,
         log,
-        kernel: LocalKernel::new(deps),
+        kernel,
     }
 }
 
@@ -395,4 +419,224 @@ async fn judge_decisions_are_logged_and_counted() {
         )]
     );
     assert_eq!(judge.questions().len(), 1);
+}
+
+fn decision(q: &Question, value: DecisionValue, p: f64, probs: &[(&str, f64)]) -> Decision {
+    Decision {
+        question: q.name.clone(),
+        value,
+        probability: p,
+        probabilities: probs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), *v))
+            .collect::<BTreeMap<_, _>>(),
+        backend: "fake".into(),
+        cost: MicroUsd(5),
+    }
+}
+
+fn decider(next: (&'static str, f64), level: u8, level_p: f64) -> Arc<FakeDecider> {
+    Arc::new(FakeDecider::new("fake", move |q| match q.name.as_str() {
+        "next_step" => {
+            let other = if next.0 == "replan" {
+                "retry_higher"
+            } else {
+                "replan"
+            };
+            Ok(decision(
+                q,
+                DecisionValue::Choice(next.0.into()),
+                next.1,
+                &[(next.0, next.1), (other, 1.0 - next.1)],
+            ))
+        }
+        "complexity" => Ok(decision(q, DecisionValue::Score(level - 1), level_p, &[])),
+        other => panic!("unexpected question {other}"),
+    }))
+}
+
+async fn decided(h: &Harness, request: &str) -> Vec<(String, String, serde_json::Value)> {
+    let session = aos_core::SessionId::new(request).unwrap();
+    h.log
+        .read(&session, 0)
+        .await
+        .unwrap()
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EventKind::Decided {
+                question, value, ..
+            } => Some((
+                e.node
+                    .as_ref()
+                    .map(|n| n.as_str().to_owned())
+                    .unwrap_or_default(),
+                question.clone(),
+                value.clone(),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn replan_decision_replans_before_escalating() {
+    let f = fake();
+    f.push(text(&plan(vec![node("a", &[], 2, "false")]), 0));
+    f.push(text("tried", 0));
+    f.push(text(&plan(vec![node("a2", &[], 1, "true")]), 0));
+    f.push(text("ok", 0));
+    let d = decider(("replan", 0.8), 2, 0.9);
+    let h = harness_decider(f.clone(), ledger(5_000_000), d.clone()).await;
+    let (out, _) = solve(&h, "req-replan").await;
+    assert!(out.verified, "{out:?}");
+    assert_eq!(out.nodes.len(), 2);
+    assert!(out.nodes[0].replaced);
+    assert_eq!(out.nodes[0].attempts.len(), 1);
+    assert!(out.nodes[1].passed);
+    assert_eq!(out.cost, MicroUsd(15));
+    let names: Vec<(String, String)> = decided(&h, "req-replan")
+        .await
+        .into_iter()
+        .map(|(n, q, _)| (n, q))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("a".to_owned(), "complexity".to_owned()),
+            ("a".to_owned(), "next_step".to_owned()),
+            ("a2".to_owned(), "complexity".to_owned()),
+        ]
+    );
+    let q = d
+        .questions()
+        .into_iter()
+        .find(|q| q.name == "next_step")
+        .unwrap();
+    assert!(q.evidence.iter().any(|e| e.contains("$ false (failed)")));
+    assert!(q.evidence.iter().any(|e| e.contains("do it")));
+}
+
+#[tokio::test]
+async fn retry_higher_or_weak_replan_escalates() {
+    for (choice, p) in [("retry_higher", 0.9), ("replan", 0.55)] {
+        let f = fake();
+        f.push(text(
+            &plan(vec![node(
+                "a",
+                &[],
+                2,
+                "test -f marker || { touch marker; exit 1; }",
+            )]),
+            0,
+        ));
+        f.push(text("first try", 0));
+        f.push(text("second try", 0));
+        let h = harness_decider(f.clone(), ledger(5_000_000), decider((choice, p), 2, 0.9)).await;
+        let (out, _) = solve(&h, "req-esc").await;
+        assert!(out.verified, "{out:?}");
+        assert_eq!(out.nodes.len(), 1);
+        let attempts = &out.nodes[0].attempts;
+        assert_eq!(attempts.len(), 2);
+        assert_eq!(attempts[1].model, "claude-sonnet-5-5");
+        assert_eq!(out.cost, MicroUsd(10));
+        let d = decided(&h, "req-esc").await;
+        assert_eq!(d[1].1, "next_step");
+        assert_eq!(d[1].2["replan"], false);
+    }
+}
+
+#[tokio::test]
+async fn decider_error_keeps_todays_behaviour() {
+    let f = fake();
+    f.push(text(
+        &plan(vec![node(
+            "a",
+            &[],
+            2,
+            "test -f marker || { touch marker; exit 1; }",
+        )]),
+        0,
+    ));
+    f.push(text("first try", 0));
+    f.push(text("second try", 0));
+    let d = Arc::new(FakeDecider::new("fake", |_| {
+        Err(aos_model::Error::Busy("down".into()))
+    }));
+    let h = harness_decider(f, ledger(5_000_000), d).await;
+    let (out, _) = solve(&h, "req-err").await;
+    assert!(out.verified, "{out:?}");
+    let attempts = &out.nodes[0].attempts;
+    assert_eq!(
+        (attempts[0].model.as_str(), attempts[0].effort),
+        ("claude-haiku-5-5", Some(Effort::High))
+    );
+    assert_eq!(attempts[1].model, "claude-sonnet-5-5");
+    assert_eq!(out.cost, MicroUsd(0));
+    let d = decided(&h, "req-err").await;
+    assert_eq!(d.len(), 2);
+    assert_eq!(d[0].2["kind"], "error");
+    assert_eq!(d[0].2["routed"], 2);
+    assert_eq!(d[1].2["replan"], false);
+}
+
+#[tokio::test]
+async fn complexity_check_only_raises() {
+    let cases: [(u8, u8, f64, &str, Effort); 4] = [
+        (1, 4, 0.8, "claude-opus-5-5", Effort::Medium),
+        (1, 4, 0.5, "claude-haiku-5-5", Effort::Low),
+        (1, 2, 0.99, "claude-haiku-5-5", Effort::Low),
+        (3, 1, 0.99, "claude-sonnet-5-5", Effort::Medium),
+    ];
+    for (planner, level, p, model, effort) in cases {
+        let f = fake();
+        f.push(text(&plan(vec![node("a", &[], planner, "true")]), 0));
+        f.push(text("ok", 0));
+        let h = harness_decider(f, ledger(5_000_000), decider(("replan", 0.0), level, p)).await;
+        let (out, _) = solve(&h, "req-cx").await;
+        assert!(out.verified, "{out:?}");
+        let a = &out.nodes[0].attempts[0];
+        assert_eq!(
+            (a.model.as_str(), a.effort),
+            (model, Some(effort)),
+            "{planner} {level} {p}"
+        );
+        let d = decided(&h, "req-cx").await;
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].2["planner"], planner);
+        assert_eq!(d[0].2["decided"], level);
+    }
+}
+
+#[tokio::test]
+async fn complexity_check_skips_high_planner_values() {
+    let f = fake();
+    f.push(text(&plan(vec![node("a", &[], 4, "true")]), 0));
+    f.push(text("ok", 0));
+    let d = decider(("replan", 0.0), 5, 0.99);
+    let h = harness_decider(f, ledger(5_000_000), d.clone()).await;
+    let (out, _) = solve(&h, "req-cx4").await;
+    assert!(out.verified, "{out:?}");
+    assert!(d.questions().is_empty());
+}
+
+#[tokio::test]
+async fn next_step_not_asked_once_replan_is_used() {
+    let f = fake();
+    f.push(text(&plan(vec![node("a", &[], 2, "false")]), 0));
+    f.push(text("tried", 0));
+    f.push(text(&plan(vec![node("a2", &[], 1, "false")]), 0));
+    for _ in 0..3 {
+        f.push(text("tried again", 0));
+    }
+    let d = decider(("replan", 0.9), 1, 0.9);
+    let h = harness_decider(f, ledger(5_000_000), d.clone()).await;
+    let (out, _) = solve(&h, "req-once").await;
+    assert_eq!(out.status, SolveStatus::Failed, "{out:?}");
+    assert_eq!(out.nodes[1].attempts.len(), 3);
+    let asked = d
+        .questions()
+        .iter()
+        .filter(|q| q.name == "next_step")
+        .count();
+    assert_eq!(asked, 1);
 }

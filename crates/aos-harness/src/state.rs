@@ -192,6 +192,9 @@ pub fn project(events: &[Event]) -> Result<SessionState> {
                     state.pending.clear();
                 }
             }
+            EventKind::Decided { cost, .. } => {
+                state.spend.cost = state.spend.cost.saturating_add(*cost);
+            }
             EventKind::RunEnded { reason, .. } => state.last_end = Some(*reason),
             EventKind::UserMessage { text } => {
                 if !state.pending.is_empty() {
@@ -339,6 +342,26 @@ mod tests {
         .unwrap();
         assert_eq!(s.spend, spend(12, 5));
         assert_eq!(s.turns, 2);
+    }
+
+    #[test]
+    fn decided_adds_cost_only() {
+        let s = project(&log(vec![
+            started(),
+            responded(1, &[], spend(5, 2)),
+            EventKind::Decided {
+                question: "injection".into(),
+                backend: "fake".into(),
+                value: json!({"kind": "yes", "value": false}),
+                probability: 0.1,
+                cost: MicroUsd(4),
+            },
+        ]))
+        .unwrap();
+        assert_eq!(s.spend.cost, MicroUsd(9));
+        assert_eq!(s.spend.output_tokens, 2);
+        assert_eq!(s.messages.len(), 2);
+        assert_eq!(s.turns, 1);
     }
 
     #[test]

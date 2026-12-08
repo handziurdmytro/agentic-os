@@ -2,13 +2,13 @@
 id: aos-harness
 type: module
 title: aos-harness
-summary: Stateless agent loop for one attempt: model call → tool dispatch → events, resumable from the log. start (T-0046) runs fresh sessions; resume (T-0048) continues them and never re-runs started tools.
+summary: Stateless agent loop for one attempt: model call → tool dispatch → events, resumable from the log; resume never re-runs started tools; optional Decider tool guard (block, injection mark).
 tags: [module, harness, resume, projection, approval, cancel, checkpoint]
-related: [adr-0002-event-log-source-of-truth, adr-0009-provider-neutral-model-seam, adr-0011-per-run-spend-ledger, adr-0013-event-vocabulary-tool-call-protocol, adr-0014-irreversible-tool-approval-and-sandbox-policy, aos-model, aos-tools, aos-store, api-cache-invalidators, api-thinking-blocks-model-bound, trait-seam, aos-core, cancel-at-boundaries, tokio-select-macros-feature]
-sources: [crates/aos-harness/src/lib.rs, crates/aos-harness/src/state.rs, crates/aos-harness/src/agent.rs, crates/aos-harness/src/approval.rs, crates/aos-harness/src/rollback.rs, crates/aos-harness/src/cancel.rs, crates/aos-harness/src/checkpoint.rs, crates/aos-harness/tests/agent.rs, crates/aos-harness/tests/resume.rs, crates/aos-harness/tests/cancel.rs, crates/aos-harness/tests/checkpoints.rs, crates/aos-harness/Cargo.toml, tasks/T-0042.json, tasks/T-0046.json, tasks/T-0048.json, tasks/T-0068.json]
+related: [adr-0002-event-log-source-of-truth, adr-0018-jev-first-for-typed-judgments, adr-0009-provider-neutral-model-seam, adr-0011-per-run-spend-ledger, adr-0013-event-vocabulary-tool-call-protocol, adr-0014-irreversible-tool-approval-and-sandbox-policy, aos-model, aos-tools, aos-store, api-cache-invalidators, api-thinking-blocks-model-bound, trait-seam, aos-core, cancel-at-boundaries, tokio-select-macros-feature]
+sources: [crates/aos-harness/src/lib.rs, crates/aos-harness/src/state.rs, crates/aos-harness/src/agent.rs, crates/aos-harness/src/approval.rs, crates/aos-harness/src/rollback.rs, crates/aos-harness/src/cancel.rs, crates/aos-harness/src/checkpoint.rs, crates/aos-harness/tests/agent.rs, crates/aos-harness/tests/resume.rs, crates/aos-harness/tests/cancel.rs, crates/aos-harness/tests/checkpoints.rs, crates/aos-harness/tests/guard.rs, crates/aos-harness/Cargo.toml, tasks/T-0042.json, tasks/T-0046.json, tasks/T-0048.json, tasks/T-0068.json]
 status: active
 confidence: verified
-last_verified: 2026-12-06@721bf18
+last_verified: 2026-12-08@831145e
 ---
 # aos-harness
 
@@ -18,7 +18,7 @@ the shared `run_loop`. Projection: `state::project` — `src/state.rs`.
 
 ## Depends on
 - aos-core — ids, ModelChoice, Spend, Event/EventKind
-- aos-model — `aos_model::ModelProvider` (crates/aos-model/src/provider.rs), ChatMessage; no adapter edge (ADR-0009)
+- aos-model — `aos_model::ModelProvider` (crates/aos-model/src/provider.rs), ChatMessage, `Decider` (guard); no adapter edge (ADR-0009)
 - aos-tools — Tool, ToolSet, Risk, ToolContext
 - aos-store — EventLog; `Error::Store` wraps `aos_store::Error`
 - aos-context — ContextPack
@@ -50,7 +50,7 @@ the shared `run_loop`. Projection: `state::project` — `src/state.rs`.
 - Message layout: messages[0] is `user_task_message(task, workdir)`; each `ModelResponded` appends its assistant message; once every pending tool call has a result, one user message `tool_results_message` is appended with results in call order (test: state::tests::tool_results_grouped_in_call_order)
 - Pending calls carry `started`: `ToolStarted` sets it, a fresh model response sets all to false. Unfinished calls stay pending (test: state::tests::unfinished_calls_stay_pending)
 - In `project`, the local `results` vec has one slot per `state.pending` entry, indexed by the call's position in `pending`, so `results[i]` is the finished result of `pending[i]`. The group is emitted only when every slot is `Some` (read: state.rs::project; grouping order test: state::tests::tool_results_grouped_in_call_order)
-- Spend is summed over all `ModelResponded` events with saturating add (test: state::tests::spend_sums_all_turns). `turns` in the projection = turn of the last response, not a count
+- Spend is summed over all `ModelResponded` events with saturating add (test: state::tests::spend_sums_all_turns); a `Decided` event adds its cost only (test: state::tests::decided_adds_cost_only), so the resume preload also charges guard spend. `turns` in the projection = turn of the last response, not a count
 - Unknown kinds, `RunStarted` and `ToolApproval` change no state (test: state::tests::unknown_kinds_are_skipped). `last_end` is the last `RunEnded` (test: state::tests::last_run_end_wins)
 - `next_seq` = last seq + 1; this is what the next append must use
 - Corrupt logs are typed `Error::CorruptLog { seq, reason }`, never guessed past. Checked: first event not SessionStarted; seq not 0,1,2,… (test: state::tests::seq_gap_is_corrupt; missing start: state::tests::missing_session_started_is_corrupt); second SessionStarted; ModelResponded while calls are pending; message not decodable or role not Assistant; ToolStarted or ToolFinished for an unknown call id; duplicate ToolFinished. Only the first two have named tests; the rest are untested
@@ -62,6 +62,19 @@ the shared `run_loop`. Projection: `state::project` — `src/state.rs`.
 - `AgentLoop::continue_with` (follow-up message): appends `UserMessage` only after every check passed, then runs the resume path; refused while calls are pending, on empty text, or when the conversation does not end with an assistant message (tests: tests/follow_up.rs::completed_session_continues, tests/follow_up.rs::refused_while_calls_pending, tests/follow_up.rs::empty_text_refused)
 - `AttemptSpec.session` is fresh for each attempt (escalation never reuses a conversation); `AttemptOutcome.spend` covers every model call of the attempt (unchecked)
 - Rollback (`rollback.rs`): `checkpoint_for` returns the commit of the `Checkpoint` with the largest `after_seq <= seq` (ties: the later event); the workdir at `seq` equals that snapshot because only read-only or denied tools finish without a checkpoint (test: src/rollback.rs::tests::read_only_tool_keeps_earlier_checkpoint, tests/checkpoints.rs::no_checkpoint_after_read_only_or_denied_tool); a mutating call whose checkpoint failed or that was interrupted breaks this (unchecked). `rollback_points`: after `RunStarted`, a `ToolFinished` completing its group, a `ModelResponded` without tool calls, `RunEnded`, `UserMessage`, `Checkpoint`; never inside a pending group (tests: src/rollback.rs::tests::points_after_each_kind, src/rollback.rs::tests::no_point_inside_pending_group, src/rollback.rs::tests::shell_executed_is_not_a_point). `RollbackPoint.checkpoint` is None without a usable checkpoint; `needs_message` when the conversation ends with an assistant message
+
+## Tool guard (ADR-0018; `with_guard(decider, threshold)`, default none, `DEFAULT_GUARD_THRESHOLD` 0.3)
+- Before a call whose `risk_for` is not ReadOnly: YesNo `call_follows_task` (evidence: task, last
+  assistant text, tool name and input, each cut to 8 000 bytes). P(yes) < threshold: not run, no
+  approval asked, `ToolFinished{is_error}` "blocked by guard: the call does not follow from the task (p=..)".
+  It never approves: an Irreversible call still goes to the approver. An error fails open.
+  (test: tests/guard.rs::guard_blocks_unrelated_call_and_counts_cost, guard_never_approves_irreversible_calls, read_only_call_is_not_asked, guard_error_fails_open_and_is_logged)
+- After an executed `read_file` or `bash` with non-empty output: YesNo `injection` (output cut to 8 000
+  bytes). P(yes) >= 0.7 prefixes `INJECTION_NOTE` and a newline; content is never dropped; error leaves it.
+  (test: tests/guard.rs::injection_prefixes_output_and_keeps_it, low_injection_probability_leaves_output)
+- Order: `ToolStarted`, `Decided`, [`ToolApproval`], [`ShellExecuted`], [`Decided`], `ToolFinished`; errors
+  log `Decided` with `{kind: error}`, p 0, cost 0. Decision cost is added to `RunOutcome.spend.cost`.
+  Resume ignores the events and never re-asks for a started call (test: tests/guard.rs::resume_with_guard_events_matches_live_and_keeps_cost, resume_after_crash_between_guard_and_finish_does_not_rerun)
 
 ## Testing notes
 - aos-sandbox is not a harness dependency, so tests build `ToolContext` from JSON (`{"sandbox":"sb","root":"/w"}`); see tests/agent.rs and tests/resume.rs. Tests use FakeProvider and MemoryEventLog only.
