@@ -1,0 +1,10 @@
+{"task":"E01","arm":"baseline-opus","run":1,"verified":true,"checks":{"hidden":true,"gate":true,"scope":true,"timeout":true},"cost_usd":0,"wall_s":14,"commit":"7900a1c"}
+{"task":"E02","arm":"baseline-opus","run":1,"verified":false,"checks":{"hidden":true,"gate":true,"scope":false,"timeout":true},"cost_usd":0,"wall_s":32,"commit":"7900a1c"}
+{"task":"E03","arm":"baseline-opus","run":1,"verified":true,"checks":{"hidden":true,"gate":true,"scope":true,"timeout":true},"cost_usd":0,"wall_s":12,"commit":"7900a1c"}
+{"task":"E04","arm":"baseline-opus","run":1,"verified":false,"checks":{"hidden":true,"gate":true,"scope":false,"timeout":true},"cost_usd":0,"wall_s":30,"commit":"7900a1c"}
+{"task":"E05","arm":"baseline-opus","run":1,"verified":true,"checks":{"hidden":true,"gate":true,"scope":true,"timeout":true},"cost_usd":0,"wall_s":30,"commit":"7900a1c"}
+{"task":"E06","arm":"baseline-opus","run":1,"verified":false,"checks":{"hidden":false,"gate":true,"scope":false,"timeout":true},"cost_usd":0,"wall_s":46,"commit":"7900a1c"}
+{"task":"E07","arm":"baseline-opus","run":1,"verified":false,"checks":{"hidden":true,"gate":false,"scope":true,"timeout":true},"cost_usd":0,"wall_s":63,"commit":"7900a1c"}
+{"task":"E08","arm":"baseline-opus","run":1,"verified":false,"checks":{"hidden":true,"gate":true,"scope":false,"timeout":true},"cost_usd":0,"wall_s":31,"commit":"7900a1c"}
+{"task":"E09","arm":"baseline-opus","run":1,"verified":true,"checks":{"hidden":true,"gate":true,"scope":true,"timeout":true},"cost_usd":0,"wall_s":54,"commit":"7900a1c"}
+{"task":"E10","arm":"baseline-opus","run":1,"verified":true,"checks":{"hidden":true,"gate":true,"scope":true,"timeout":true},"cost_usd":0,"wall_s":26,"commit":"7900a1c"}
