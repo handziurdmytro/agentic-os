@@ -12,8 +12,8 @@ aos run <TASK> --workdir <DIR> [--model claude-sonnet-5-5] [--effort low|medium|
 aos resume <SESSION> [--max-turns 30] [--db PATH] [--sandbox bwrap|none] [--ro-path PATH]...
         [--network] [--allow-cmd PREFIX]...
 aos events <SESSION> [--db PATH]
-aos solve <REQUEST> --workdir <DIR> [--planner-model ID] [--db PATH] [--sandbox bwrap|none]
-        [--ro-path PATH]... [--network] [--allow-cmd PREFIX]...
+aos solve <REQUEST> --workdir <DIR> [--planner-model ID] [--judge jev|model|none] [--db PATH]
+        [--sandbox bwrap|none] [--ro-path PATH]... [--network] [--allow-cmd PREFIX]...
 ```
 
 ## aos solve
@@ -27,13 +27,19 @@ the provider lacks are skipped upward). After each attempt the node's verify com
 exit 0. Without confinement (`--sandbox none` or `--network`) each verify command is classified
 like unconfined bash (ADR-0017, honouring `--allow-cmd`): read-only and reversible ones run, the
 rest ask for approval as tool `verify` (terminal, or the page under `aos ui`); a denied or
-unapprovable command is not run and fails the node with `verify command needs approval: <reason>`. A failure retries one rung up with the failure reason, at most 2 escalations; a node that
+unapprovable command is not run and fails the node with `verify command needs approval: <reason>`.
+When every command passed, a judge asks one yes/no question per acceptance criterion (evidence: the
+goal, the command output tails, `git status` and `git diff`), all at once; the node passes only if
+every P(yes) is at least 0.5, and a judge error fails it. `--judge jev` uses Jev (needs
+`JEV_API_KEY`), `--judge model` uses `claude-haiku-5-5` at low effort, `--judge none` skips it; the
+default is `jev` when `JEV_API_KEY` is set, else `model`. High-risk nodes are always judged by
+`claude-sonnet-5-5` at medium effort. Judge costs count toward the attempt. A failure retries one rung up with the failure reason, at most 2 escalations; a node that
 still fails triggers one re-plan of the remaining work, and a second exhausted node stops the
 request. One spend ledger (`AOS_MAX_SPEND_USD`) covers the planner and every attempt.
 
 Output: the plan, one line per attempt (`node <id> [<model>/<effort>] PASS|FAIL cost $...`), then
 `<status>: verified n/m, total cost $..., request <id>`. The request's own events
-(`request_received`, `node_routed`, `verified`, `run_ended`) are logged under the request id;
+(`request_received`, `node_routed`, `decided` per judge question, `verified`, `run_ended`) are logged under the request id;
 attempt sessions are `<request>-<node>-<n>` (`aos events` reads both). Exit 0 iff every node
 verified; 3 when the budget ran out; 130 on Ctrl-C; 1 otherwise.
 
@@ -78,6 +84,8 @@ example `~/.cargo`, `~/.rustup`, an nvm directory) are missing. Expose them read
 | Variable | Meaning |
 |---|---|
 | `ANTHROPIC_API_KEY` | API key; read only by the Anthropic adapter, required for `run`, `resume`, `solve` and `ui`. |
+| `JEV_API_KEY` | Jev API key; read only by aos-jev. When set, `solve` judges with Jev by default. |
+| `JEV_BASE_URL` | Jev endpoint (default https://api.typesafe.ai). |
 | `AOS_MAX_SPEND_USD` | Spend cap per run or per solve request in USD (default 5.00). |
 | `AOS_MAX_REQUESTS_PER_MINUTE` | Request rate cap (default 30). |
 | `XDG_STATE_HOME`, `HOME` | Locate the default event database. |
@@ -153,7 +161,7 @@ in a shadow repo under `<db dir>/checkpoints/`; the workdir's own `.git` is neve
 | GET | `/api/sessions/{id}/rollback-points` | `[{seq, checkpoint, needs_message}]` |
 | GET | `/api/sessions/{id}/rollback-plan?at_seq=N` | 200 `{changes}` (no side effects); 400 when `N` is not a point or has no checkpoint |
 | POST | `/api/sessions/{id}/rollback` | `{at_seq, text?}` → 201 `{session, changes, started}`; 400 when not a point, no checkpoint, or `text` at a point that does not need a message; 409 when a run is live on the workdir |
-| POST | `/api/solve` | `{text, workdir, planner_model?}` → 201 `{request}`; runs like `aos solve` in the background; stop it with `POST /api/sessions/{request}/stop`; approvals appear under the request id |
+| POST | `/api/solve` | `{text, workdir, planner_model?, judge?}` (`judge`: `jev`, `model` or `none`, default as `aos solve`) → 201 `{request}`; runs like `aos solve` in the background; stop it with `POST /api/sessions/{request}/stop`; approvals appear under the request id |
 | GET | `/api/requests/{id}` | The solve outcome so far: `{request, status, nodes: [{id, title, passed, replaced, attempts: [{session, model, effort, passed, cost, reason}]}], verified, cost, detail}`; `status` is `planning`, `running`, `verified`, `failed`, `budget_exceeded` or `cancelled`; 404 for unknown ids and after a restart (outcomes are kept in memory only) |
 
 `state` is one of `running`, `awaiting_approval`, `completed`, `turn_limit`, `budget_exceeded`,

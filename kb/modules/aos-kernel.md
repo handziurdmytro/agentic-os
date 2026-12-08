@@ -39,7 +39,8 @@ removed on 2026-12-07; it had no implementation or user.
   provider; before each attempt `remaining == 0` stops, and an attempt ending `budget_exceeded`
   or a planner `SpendError::BudgetExceeded` stops with `budget_exceeded`. (test: tests/solve.rs::budget_exhausted_stops_cleanly)
 - Escalation starts a fresh session on the next rung. (test: tests/solve.rs::failed_verify_escalates_to_next_rung)
-- `SolveOutcome.cost` = planner cost + each attempt's `RunOutcome.spend.cost`, independent of the ledger.
+- `SolveOutcome.cost` = planner cost + each attempt's `RunOutcome.spend.cost` + its judge decision costs, independent of the ledger.
+- Each judge decision in a `Verdict` is logged as `decided` (node set) before the attempt's `verified`. (test: tests/solve.rs::judge_decisions_are_logged_and_counted)
 - `verified` is true only with status `verified` and every non-replaced node passed.
 - An agent error (harness `Err`) is a failed attempt with reason `the agent failed: ...` and no
   verify run; it still escalates.
@@ -49,4 +50,4 @@ removed on 2026-12-07; it had no implementation or user.
 
 ## Not done (M3 gaps)
 - No parallelism (`max_concurrency`), no worktrees or integrator; all nodes share one workdir.
-- No judge model; no `wake`/resume of a request after a crash; no per-node budgets.
+- No `wake`/resume of a request after a crash; no per-node budgets.

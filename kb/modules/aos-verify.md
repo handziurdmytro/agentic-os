@@ -2,9 +2,9 @@
 id: aos-verify
 type: module
 title: aos-verify
-summary: Decides pass/fail of an attempt by running the node's verify commands in the run's sandbox (CommandVerifier); the LLM judge is not built yet. Seam: Verifier.
+summary: Decides pass/fail of an attempt: the node's verify commands in the run's sandbox, then an optional Decider judge per acceptance item (CommandVerifier). Seam: Verifier.
 tags: [module, verify]
-related: [adr-0004-routing-ladder, adr-0006-structured-output-over-forced-tools, adr-0009-provider-neutral-model-seam, aos-model, aos-kernel]
+related: [adr-0018-jev-first-for-typed-judgments, adr-0010-typed-decision-seam, aos-jev, adr-0004-routing-ladder, adr-0006-structured-output-over-forced-tools, adr-0009-provider-neutral-model-seam, aos-model, aos-kernel]
 sources: [crates/aos-verify/src/lib.rs, crates/aos-verify/Cargo.toml]
 status: active
 confidence: verified
@@ -12,7 +12,7 @@ last_verified: 2026-12-07@a49fb38
 ---
 # aos-verify
 
-Seam: `Verifier` (verify) returning `Verdict {passed, checks, judge, reason}`; impl
+Seam: `Verifier` (verify) returning `Verdict {passed, checks, judge, reason, decisions}`; impl
 `CommandVerifier` — `crates/aos-verify/src/lib.rs`.
 
 ## Depends on
@@ -20,7 +20,7 @@ Seam: `Verifier` (verify) returning `Verdict {passed, checks, judge, reason}`; i
 - aos-sandbox — `Sandbox::exec`; the caller passes the same sandbox and id the agent's bash uses, so verification runs under the same confinement
 - aos-tools — `shell_policy::classify` for unconfined verify commands
 - aos-harness — `Approver`/`ApprovalRequest` (the same approver the attempts use); no cycle, aos-harness does not depend on aos-verify
-- aos-model — reserved for the judge; unused so far
+- aos-model — `Decider`, `Question`, `Decision` for the judge
 
 ## CommandVerifier (M3 slice, 2026-12-07)
 - Each command runs as `sh -c <cmd>` with cwd `.` (the sandbox root = workdir), timeout 300 s by
@@ -34,7 +34,13 @@ Seam: `Verifier` (verify) returning `Verdict {passed, checks, judge, reason}`; i
 - A sandbox error (e.g. unknown id, spawn failure) is `Error::Sandbox`, not a failed verdict.
 
 ## Invariants
-- A failing command fails the attempt (I9); there is no judge yet to override or add to it.
+- A failing command fails the attempt (I9) and the judge is never asked. (test: src/lib.rs::tests::judge_error_fails_and_failed_command_skips_judge)
+- Judge (`with_judge(decider, threshold, high_risk)`, ADR-0018): after all commands pass and the
+  node has acceptance items, one YesNo `accept-<n>` per item, asked concurrently; evidence is the
+  goal, each command with its tail, and `git status --short; git diff` (first 12 000 bytes). Pass
+  only if every P(yes) >= threshold; a judge error fails with `judge unavailable`. `Risk::High`
+  nodes use `high_risk`. `judge` names the decider; `decisions` carry cost for the kernel.
+  (test: src/lib.rs::tests::judge_asks_one_question_per_acceptance_item, judge_below_threshold_fails_and_high_risk_uses_other_decider)
 - A failed verdict always has a non-empty reason.
 - Model-written verify commands never bypass ADR-0014/ADR-0017: with `unconfined(Unconfined {workdir, allow, approver})`
   (set by aos-cli when `bash_is_confined` is false: `--sandbox none` or `--network`) each command is
@@ -45,5 +51,5 @@ Seam: `Verifier` (verify) returning `Verdict {passed, checks, judge, reason}`; i
 - Confined (bwrap without network): no classification, every command runs in the sandbox.
 
 ## Status
-M3 slice: commands only. Not done: judge model via `Decider`/structured output, Opus judge for
+M3 slice: commands and judge (2026-12-08). The judge has not run live yet. Previously listed: Opus judge for
 high risk.

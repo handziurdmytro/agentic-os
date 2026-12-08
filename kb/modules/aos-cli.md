@@ -2,13 +2,13 @@
 id: aos-cli
 type: module
 title: aos-cli
-summary: Binary `aos`: run, resume and events over the in-process harness; bubblewrap by default, bash Reversible only when confined; terminal approver. Composition root for the Anthropic adapter.
+summary: Binary `aos`: run, resume, events, solve (with Jev/model judge) and `aos ui`; bubblewrap default, bash Reversible when confined; composition root for Anthropic and Jev.
 tags: [module, cli, sandbox]
-related: [aos-kernel, aos-api, aos-ui, aos-harness, aos-tools, aos-store, aos-model, aos-llm-provider, aos-sandbox, adr-0009-provider-neutral-model-seam, adr-0011-per-run-spend-ledger, adr-0014-irreversible-tool-approval-and-sandbox-policy, adr-0015-spend-carried-across-resume, resume-sandbox-flags-not-logged]
-sources: [crates/aos-cli/src/lib.rs, crates/aos-cli/src/main.rs, crates/aos-cli/src/app.rs, crates/aos-cli/src/args.rs, crates/aos-cli/src/approve.rs, crates/aos-cli/src/render.rs, crates/aos-cli/README.md, crates/aos-cli/Cargo.toml, crates/aos-cli/tests/e2e.rs, crates/aos-cli/tests/fixtures, tasks/T-0050.json, tasks/T-0051.json, tasks/T-0052.json]
+related: [aos-kernel, aos-api, aos-ui, aos-harness, aos-tools, aos-store, aos-model, aos-llm-provider, aos-jev, aos-verify, aos-sandbox, adr-0009-provider-neutral-model-seam, adr-0011-per-run-spend-ledger, adr-0014-irreversible-tool-approval-and-sandbox-policy, adr-0015-spend-carried-across-resume, adr-0018-jev-first-for-typed-judgments, resume-sandbox-flags-not-logged]
+sources: [crates/aos-cli/src/lib.rs, crates/aos-cli/src/main.rs, crates/aos-cli/src/app.rs, crates/aos-cli/src/args.rs, crates/aos-cli/src/approve.rs, crates/aos-cli/src/render.rs, crates/aos-cli/src/solve.rs, crates/aos-cli/src/ui.rs, crates/aos-cli/README.md, crates/aos-cli/Cargo.toml, crates/aos-cli/tests/e2e.rs, crates/aos-cli/tests/solve.rs, crates/aos-cli/tests/fixtures, tasks/T-0050.json, tasks/T-0051.json, tasks/T-0052.json]
 status: active
 confidence: verified
-last_verified: 2026-12-04@4ab355f
+last_verified: 2026-12-08@a4a887b
 ---
 # aos-cli
 
@@ -100,15 +100,9 @@ the network.
 - `RunOpts.workdir` is stored as given and canonicalized by `run_task_with`; `network` defaults off; `allow_cmds` is a hazard: unconfined bash runs commands with those token prefixes without approval (unchecked). `check_db_outside` needs a canonical workdir (unchecked). Default db: `$XDG_STATE_HOME/aos/events.db`, else `$HOME/.local/state/aos/events.db`; an empty variable counts as unset (test: src/app.rs::tests::default_db_path_prefers_xdg_state_home).
 - `run` checks in order and opens the log only after the path and model checks; the tool set on resume must match the logged one; `events` prints one JSON line per event (unchecked).
 
-## `aos ui`
-- Each run gets a fresh provider and ledger pair; `ProviderFactory` is called once at launch so a missing API key fails there; the live map entry is removed when the run task ends however it ends; one `GitCheckpoints` per canonical workdir is shared by all runs on it; the session list is newest first by seq-0 time, or the `Forked` time for a fork (unchecked). `UiApprover` approves only on an explicit user decision; a dropped sender denies (unchecked). `ui.rs::run` validates like `aos run` before spawning. Shutdown cancels live runs and waits up to 5 s (unchecked).
-Local control page and JSON API (`crates/aos-cli/src/ui.rs`, `ui/http.rs`); contract for the page is in
-[aos-ui](aos-ui.md). Same flags as `run`; launched with `--sandbox`, `--network`, `--allow-cmd`.
+## `aos ui` & `aos solve`
+- `aos ui` (`ui.rs`, `ui/http.rs`, contract in [aos-ui](aos-ui.md)): fresh provider+ledger per run; `ProviderFactory` checked at launch; live map cleaned on end; shared `GitCheckpoints` per canonical workdir; session list newest first; `UiApprover` denies on dropped sender; shutdown cancels live runs (5 s wait).
+- `aos solve` (`solve.rs`, ADR-0018): `--judge jev|model|none` (and optional `judge` in `POST /api/solve`); defaults to `jev` when `JEV_API_KEY` is non-empty, else `model` (`claude-haiku-5-5`/low). High-risk nodes always use `claude-sonnet-5-5`/medium. `JevDecider::from_env` reads `JEV_API_KEY` at the adapter edge and shares the request `SpendLedger`. (tests: src/solve.rs::tests::judge_defaults_to_jev_only_with_a_key, tests/solve.rs::model_judge_runs_after_commands_and_is_priced, model_judge_rejection_fails_the_node)
 
 ## Status
-M2 (T-0050): `run`, `resume` and `events` are wired in `app.rs` and `main.rs`; `args.rs` holds the clap
-definitions. Plain lines, no TUI (ratatui deferred). Unit tests plus tests/e2e.rs (T-0051: run, budget
-stop, resume, denied bash; wiremock Anthropic, real SqliteEventLog, offline). M2 T-0052 (2026-12-01):
-bubblewrap default with `--ro-path` and `--network`; `resume` takes the same flags. Config is read from
-`AOS_MAX_SPEND_USD`, `AOS_MAX_REQUESTS_PER_MINUTE`, `XDG_STATE_HOME`/`HOME`; user docs in
-`crates/aos-cli/README.md`.
+M2 (`run`, `resume`, `events`) + M3 (`solve` with planner/router/verifier/judge, `ui`). Plain lines, no TUI. Tests offline (wiremock + FakeProvider); user docs in `crates/aos-cli/README.md`.

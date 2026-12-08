@@ -2,13 +2,13 @@
 id: aos-model
 type: module
 title: aos-model
-summary: Provider-neutral model seam (ADR-0009): ModelProvider trait, neutral chat types, capabilities, FakeProvider, and the per-run SpendLedger cap and rate limit (ADR-0011). No adapter code.
-tags: [module, model, seam, budget]
-related: [adr-0009-provider-neutral-model-seam, adr-0011-per-run-spend-ledger, adr-0007-boxfuture-trait-seams, trait-seam, api-thinking-blocks-model-bound, invariants, aos-core, aos-llm, aos-harness, aos-planner, aos-verify]
-sources: [crates/aos-model/src/lib.rs, crates/aos-model/src/provider.rs::ModelProvider, crates/aos-model/src/chat.rs::ChatRequest, crates/aos-model/src/capabilities.rs::ModelCapabilities, crates/aos-model/src/fake.rs::FakeProvider, crates/aos-model/tests/seam.rs, crates/aos-model/src/spend.rs::SpendLedger, crates/aos-model/src/spend.rs::SpendLimit, crates/aos-model/src/spend.rs::Reservation, crates/aos-model/src/spend.rs::tests, crates/aos-model/src/error.rs::Error, crates/aos-core/src/model.rs::ProviderId, tasks/T-0016.json, tasks/reports/T-0016.md, tasks/T-0029.json, tasks/reports/T-0029.md, crates/aos-model/src/fake.rs::tests, tasks/T-0026.json, tasks/reports/T-0026.md, crates/aos-llm/tests/provider.rs, crates/aos-llm/src/transport_tests.rs, crates/aos-harness/tests/agent.rs, tasks/T-0056.json, tasks/reports/T-0056.md, tasks/T-0067.json, tasks/reports/T-0067.md]
+summary: Provider-neutral model seam (ADR-0009): ModelProvider, Decider/ModelDecider (ADR-0010), neutral chat types, capabilities, FakeProvider/FakeDecider, and SpendLedger (ADR-0011). No adapter code.
+tags: [module, model, seam, budget, decider]
+related: [adr-0009-provider-neutral-model-seam, adr-0010-typed-decision-seam, adr-0018-jev-first-for-typed-judgments, adr-0011-per-run-spend-ledger, adr-0007-boxfuture-trait-seams, trait-seam, api-thinking-blocks-model-bound, invariants, aos-core, aos-llm, aos-jev, aos-harness, aos-planner, aos-verify]
+sources: [crates/aos-model/src/lib.rs, crates/aos-model/src/provider.rs::ModelProvider, crates/aos-model/src/decide.rs::Decider, crates/aos-model/src/decide.rs::ModelDecider, crates/aos-model/src/decide.rs::Question, crates/aos-model/src/chat.rs::ChatRequest, crates/aos-model/src/capabilities.rs::ModelCapabilities, crates/aos-model/src/fake.rs::FakeProvider, crates/aos-model/tests/seam.rs, crates/aos-model/src/spend.rs::SpendLedger, crates/aos-model/src/spend.rs::SpendLimit, crates/aos-model/src/spend.rs::Reservation, crates/aos-model/src/spend.rs::tests, crates/aos-model/src/error.rs::Error, crates/aos-core/src/model.rs::ProviderId, tasks/T-0016.json, tasks/reports/T-0016.md, tasks/T-0029.json, tasks/reports/T-0029.md, crates/aos-model/src/fake.rs::tests, tasks/T-0026.json, tasks/reports/T-0026.md, crates/aos-llm/tests/provider.rs, crates/aos-llm/src/transport_tests.rs, crates/aos-harness/tests/agent.rs, tasks/T-0056.json, tasks/reports/T-0056.md, tasks/T-0067.json, tasks/reports/T-0067.md]
 status: active
 confidence: verified
-last_verified: 2026-12-01@0b6743a
+last_verified: 2026-12-08@a4a887b
 ---
 # aos-model
 
@@ -45,6 +45,12 @@ Responsibility: one shared per-run cap and request rate limit that every adapter
 - `SpendLimit` has no unlimited value (cap > 0, rpm > 0). USD is parsed with integer arithmetic only (ASCII digits, optional dot and 1 to 6 fractional digits); a rejected value is never echoed in the error. Defaults: `AOS_MAX_SPEND_USD` 5.00, `AOS_MAX_REQUESTS_PER_MINUTE` 30. tests: spend::tests::env_defaults_to_five_dollars_and_30_rpm, env_parses_decimal_usd, env_rejects_invalid_and_zero
 - Lock poisoning is recovered with `into_inner`; no unwrap or expect outside tests. `SpendError` Display shows micro-USD numbers only. test: spend::tests::spend_error_display_shows_amounts_only
 - Enforced by aos-llm `MessagesClient` and `AnthropicProvider` since T-0032 (every Messages path reserves before the POST), and by `BatchClient` since T-0033 (one reservation for the whole batch, never settled). Stream settlement since T-0034 (see [aos-llm-messages](aos-llm-messages.md)); the batch reservation is still never settled.
+
+## Decider seam (ADR-0010, ADR-0018, 2026-12-08)
+Seam: `Decider` (`crates/aos-model/src/decide.rs::Decider`), `decide(&Question) -> BoxFuture<Result<Decision>>`.
+- `Question` (`YesNo { yes, no }`, `Choice { options }` 1..=255 unique names, `Score { levels }` 2..=10 unique) is validated before any I/O; unknown variants deserialize to `Unknown` and fail `validate`. (test: src/decide.rs::tests::validate_checks_kinds, unknown_variants_deserialize_and_decision_round_trips, fake_tests::invalid_question_sends_nothing)
+- `ModelDecider` wraps any `ModelProvider` with `structured_output`, asks via `output_schema` (ADR-0006) with evidence wrapped as `<evidence>` data, retries once on bad JSON/cutoff, sums cost across rounds, else `Error::Unusable`. (test: src/decide.rs::fake_tests::model_decider_retries_once_and_sums_cost, model_decider_unusable_after_two_bad_replies)
+- `FakeDecider` sits behind `--features fake`. `Error::Busy` and `Error::Unusable` cover decider failures.
 
 ## Decisions (cheap to reverse)
 - 2026-11-29: `ModelRefError` lives in aos-core `model.rs`, not in aos-model `error.rs`, because T-0016 could not write error.rs.

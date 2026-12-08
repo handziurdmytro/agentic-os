@@ -40,7 +40,7 @@ by `include_str!`: rebuild with `cargo build -p aos-cli` after editing it.
 | GET `/api/sessions/{id}/rollback-points` | - | 200 `RollbackPoint[]` | 404 unknown session |
 | GET `/api/sessions/{id}/rollback-plan?at_seq=N` | - | 200 `{changes: FileChange[]}`, no side effects | 400 not a point or no checkpoint |
 | POST `/api/sessions/{id}/rollback` | `{at_seq, text?}` | 201 `{session, changes, started}` | 400 not a point, no checkpoint, or `text` at a point without `needs_message`; 409 a live run on the same workdir |
-| POST `/api/solve` | `{text, workdir, planner_model?}` | 201 `{request}`; runs `aos_kernel::LocalKernel::solve` in the background; stop via `/api/sessions/{request}/stop`; approvals carry the request id as `session`; unconfined verify commands that are not provably reversible appear as tool `verify`, input `{command}` (`aos-verify` card) | 400 empty text, bad workdir, db inside workdir, unknown planner model |
+| POST `/api/solve` | `{text, workdir, planner_model?, judge?}` (`judge`: `jev`\|`model`\|`none`; default `jev` with `JEV_API_KEY`, else `model`) | 201 `{request}`; runs `aos_kernel::LocalKernel::solve` in the background; stop via `/api/sessions/{request}/stop`; approvals carry the request id as `session`; unconfined verify commands that are not provably reversible appear as tool `verify`, input `{command}` (`aos-verify` card) | 400 empty text, bad workdir, db inside workdir, unknown planner model |
 | GET `/api/requests/{id}` | - | 200 `aos_kernel::SolveOutcome` so far: `{request, status, nodes: [{id, title, passed, replaced, attempts: [{session, model, effort, passed, cost, reason}]}], verified, cost, detail}` | 404 unknown id or after a restart (in-memory map only) |
 
 Defaults: `max_turns` 30, `max_output_tokens` 16000, `model` = first served of `ui.rs::MODELS` (sonnet, opus, haiku). `effort`: `low|medium|high|xhigh|max` or absent. Whitespace-only text is empty.
@@ -76,6 +76,7 @@ shapes from the serde derive; ids and numbers are illustrative.
   - `message.parts[]` by `type`: `text {text}`; `tool_call {id, name, input}`; `tool_result {call_id, content: [parts], is_error}`; `opaque {model, raw}` (thinking blocks: replayed, not for display); anything else `unknown` (`crates/aos-model/src/chat.rs::Part`).
 - `tool_started`: `{"type":"tool_started","call_id":"c1","name":"bash","input":{"command":"ls"}}`. Logged before the tool runs. `call_id` is unique per session.
 - `tool_approval`: `{"type":"tool_approval","call_id":"c2","approved":true}`. Only for irreversible calls. Order: `tool_started`, `tool_approval`, `shell_executed`, `tool_finished`.
+- `decided`: `{"type":"decided","question":"accept-1","backend":"jev:jev-1.14.0","value":{"kind":"yes","value":true},"probability":0.91,"cost":3}`. One per judge question, in the request session with `node` set, right before that attempt's `verified`. `probability` is P(yes); `cost` in micro-USD.
 - `shell_executed`: `{"type":"shell_executed","call_id":"c2","record":{"command":"mkdir out","cwd":".","exit_code":0,"stdout":"","stderr":"","duration_ms":4,"timed_out":false,"risk":"reversible","reason":"writes stay inside the workdir; the checkpoint after the call can undo them"}}`. Logged right before the matching `tool_finished`; not a rollback point. Output may end in `[truncated N bytes]`. `exit_code` is null on timeout or signal.
 - `tool_finished`: `{"type":"tool_finished","call_id":"c1","content":"exit code: 0\nstdout:\n...","is_error":false}`. Exactly one per `call_id`. A denied or failed call has `is_error: true`; the run goes on.
 - `checkpoint`: `{"type":"checkpoint","after_seq":7,"commit":"<hex>"}`. Workdir snapshot after each non-read-only call that ran.
@@ -86,8 +87,7 @@ shapes from the serde derive; ids and numbers are illustrative.
 - Unknown `type` deserializes to `Unknown` and loses its payload (`event.rs::tests::unknown_event_kind_deserializes`); render it by its `type` string (API output inferred as `{"type":"unknown"}`).
 
 ## Rollback points and rollback
-`RollbackPoint`: `{"seq": 12, "checkpoint": "<hex>" | null, "needs_message": false}`
-(`crates/aos-harness/src/rollback.rs::RollbackPoint`).
+`RollbackPoint`: `{"seq": 12, "checkpoint": "<hex>" | null, "needs_message": false}` (`crates/aos-harness/src/rollback.rs::RollbackPoint`).
 
 - A point is a seq after `run_started`, `run_ended`, `checkpoint`, `user_message`, a `model_responded`
   without tool calls, or a `tool_finished` that closes its tool group. Never inside a pending group
@@ -103,8 +103,7 @@ create a new session = copy of the parent's events `seq <= at_seq` + `forked` at
 (parent unchanged); with `text` (needs_message points only) it continues at once (`started: true`).
 
 ## Approvals
-`PendingApproval`: `{"session": "...", "call_id": "c2", "tool": "bash", "input": {"command": "..."}, "risk": "irreversible", "reason": "path outside the workdir: /etc/x"}`.
-(`ui/approvals.rs::PendingApproval`; `risk` is `aos_tools::Risk`, snake_case: `read_only`, `reversible`, `irreversible`.)
+`PendingApproval`: `{"session": "...", "call_id": "c2", "tool": "bash", "input": {"command": "..."}, "risk": "irreversible", "reason": "path outside the workdir: /etc/x"}` (`ui/approvals.rs::PendingApproval`; `risk` is `aos_tools::Risk`: `read_only`, `reversible`, `irreversible`).
 
 - Only calls whose risk is Irreversible reach the page (`agent.rs::execute_started`). Default bwrap without network makes bash Reversible: no prompt.
 - Bash risk is per call (ADR-0017): unconfined bash the classifier can prove reversible runs without a prompt; the rest waits. `reason` names the reason, e.g. `not in the reversible list: git`, `path outside the workdir: <arg>`, `variable assignment`, `command substitution`.
