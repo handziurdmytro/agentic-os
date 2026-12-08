@@ -8,7 +8,7 @@ related: [adr-0002-event-log-source-of-truth, trait-seam, adr-0012-sqlite-event-
 sources: [crates/aos-store/src/lib.rs, crates/aos-store/src/memory.rs, crates/aos-store/src/sqlite.rs, crates/aos-store/tests/sqlite.rs, crates/aos-store/Cargo.toml, tasks/T-0038.json, tasks/T-0039.json]
 status: active
 confidence: verified
-last_verified: 2026-12-08@3006a4a
+last_verified: 2026-12-08@a08b88f
 ---
 # aos-store
 
@@ -76,6 +76,8 @@ failures; `UnsupportedSchema` by `SqliteEventLog::open`. `MemoryEventLog` return
 - `open` creates schema v1 on a version-0 file (test: tests/sqlite.rs::round_trip_survives_reopen) and refuses a newer schema with `UnsupportedSchema` (test: tests/sqlite.rs::newer_schema_refused).
 - `sessions()`: every session with at least one event, ordered by session id (test: tests/sqlite.rs::sessions_lists_each_session_once).
 - `request_sessions()`: sessions whose seq 0 has kind `request_received`, newest first by seq 0 time, ties by id; `SessionInfo.last_seq` is the session's last seq (test: tests/sqlite.rs::request_sessions_lists_only_request_roots_newest_first).
+- `routing_observations()`: one `RoutingObservation` per `attempt_recorded` row across sessions, ordered by session and seq. Skipped: `interrupted` attempts, legacy rows with reason `cancelled` or starting `the request spend cap` (cancel or budget stops), unknown model ids and attempts without effort. Failed agents and failed verifications count (test: tests/sqlite.rs::routing_observations_skip_interrupted_attempts)
+- `routing_sessions()`: sessions holding at least one `attempt_recorded`, ordered by id (test: tests/sqlite.rs::routing_observations_skip_interrupted_attempts)
 
 ## Invariants
 - Append is atomic per batch and rejects a wrong first seq (optimistic concurrency) (check: `memory::tests`, `tests/sqlite.rs::wrong_first_seq_conflicts`)
@@ -94,3 +96,4 @@ Open: `SqliteEventLog` has no `close`, so pool shutdown is not deterministic (T-
   value that crosses a boundary (T-0038). The rule for crossing types still applies to the event types it stores.
 - 2026-11-30: SQLite append and open's migration use `BEGIN IMMEDIATE`, not a deferred transaction, so concurrent
   writers serialize on busy_timeout and the migration cannot run twice (T-0039). The PK violation path stays as a fallback.
+- 2026-12-08: cancel and budget stops are excluded from routing observations (M4 part A).

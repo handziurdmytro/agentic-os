@@ -5,10 +5,10 @@ title: aos-core
 summary: Shared domain vocabulary: ids, TaskNode/TaskGraph, Budget/Spend/MicroUsd, Capability, Event, Tier/Effort/ModelChoice/Rung, BoxFuture. No I/O.
 tags: [module, core]
 related: [adr-0002-event-log-source-of-truth, adr-0004-routing-ladder, adr-0007-boxfuture-trait-seams, adr-0013-event-vocabulary-tool-call-protocol, adr-0016-comments-for-agents, forward-compatible-serde, serde-unit-unknown-variant-rewrites-value, invariants]
-sources: [crates/aos-core/src/lib.rs, crates/aos-core/Cargo.toml, crates/aos-core/src/event.rs::EventKind, crates/aos-core/src/event.rs::RunEndReason, crates/aos-core/src/capability.rs::Capability, tasks/T-0037.json, tasks/T-0055.json]
+sources: [crates/aos-core/src/lib.rs, crates/aos-core/src/routing.rs, crates/aos-core/Cargo.toml, crates/aos-core/src/event.rs::EventKind, crates/aos-core/src/event.rs::RunEndReason, crates/aos-core/src/capability.rs::Capability, tasks/T-0037.json, tasks/T-0055.json]
 status: active
 confidence: verified
-last_verified: 2026-12-08@3006a4a
+last_verified: 2026-12-08@a08b88f
 ---
 # aos-core
 
@@ -36,6 +36,8 @@ Seam: none (types only); `BoxFuture` is the async return type of every seam — 
 - `ShellExecuted{call_id, record}` is one per shell tool run, appended right before its `ToolFinished` with the same `call_id`; the projection ignores it (test: crates/aos-harness/tests/shell.rs::bash_call_logs_shell_executed_before_finished). `ShellRecord`: missing fields other than `command` default (test: src/event.rs::tests::shell_record_defaults_missing_fields); `cwd` is relative to the sandbox root; `exit_code` is None on timeout or signal; output is capped by the sandbox with a `[truncated N bytes]` marker; `duration_ms` is wall clock around the sandbox exec; `risk` is the snake_case risk the call was classified with (unchecked)
 - `Decided{question, backend, value, probability, cost}`: `value` is the raw JSON of `aos_model::DecisionValue` (aos-core cannot depend on aos-model); written by aos-kernel (test: src/event.rs::tests::m2_kinds_round_trip)
 - `Planned{nodes: [PlannedNode{id, title}], cost, replan, accepted}` and `AttemptRecorded{session, model, effort, passed, cost, reason}` are additive kinds written by aos-kernel so a `SolveOutcome` can be rebuilt from the request session; `reason` defaults to empty when absent (test: src/event.rs::tests::m2_kinds_round_trip, src/event.rs::tests::attempt_recorded_without_reason_deserializes)
+- `AttemptRecorded` also carries `kind`, `planned_complexity`, `complexity` (after the Jev raise; 0 = unknown), `advisor` (`ModelChoice.advisor`) and `interrupted` (cancel or budget stop, says nothing about the model); all default when absent, so old logs parse; the node is `Event.node` (test: src/event.rs::tests::attempt_recorded_without_reason_deserializes, src/event.rs::tests::m2_kinds_round_trip)
+- `routing.rs`: `RoutingObservation{kind, complexity, tier, effort, advisor, passed, cost}` is one attempt; `aggregate` folds observations into `BucketStats{kind, complexity, rung: RungKey, n, passed, cost_sum}` ordered by (kind, complexity, rung); kind "" and complexity 0 (old logs) form their own bucket; an advisor makes a separate rung (test: src/routing.rs::tests::aggregate_groups_by_kind_complexity_and_rung, src/routing.rs::tests::advisor_makes_its_own_rung, src/routing.rs::tests::aggregate_is_ordered_and_empty_is_empty). `tier_from_model_id` maps a model id by substring (test: src/routing.rs::tests::model_ids_map_to_tiers); observations deserialize with defaults (test: src/routing.rs::tests::observation_round_trips_and_defaults)
 - ModelResponded.message is raw JSON, not a typed ChatMessage: aos-core cannot depend on aos-model (I6); the harness owns the typed projection (verified: src/event.rs::EventKind)
 - TaskGraph::ready returns nodes whose deps are all done (test: src/task.rs::tests::ready_respects_deps)
 - Money is integer micro-USD; Budget::allows checks only max_cost in M0 (unchecked beyond types)
@@ -53,3 +55,4 @@ Resolved 2026-12-01 (T-0055): `argv[0]` in the `Exec` doc of src/capability.rs i
 - 2026-11-29: ids validate via `serde(try_from = "String")`, so invalid ids never deserialize.
 - 2026-11-29: `Event.at_unix_ms` is supplied by the writer; aos-core reads no clock.
 - 2026-12-01: doc comments in crates/aos-core are for agents only (ADR-0016). Module orientation lives here, not in `//!`.
+- 2026-12-08: routing telemetry types live in aos-core so aos-router can use them without the store (M4 part A).

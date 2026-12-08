@@ -5,10 +5,10 @@ title: aos-cli
 summary: Binary `aos`: run, resume, events, solve (with Jev/model judge) and `aos ui`; bubblewrap default, bash Reversible when confined; composition root for Anthropic and Jev.
 tags: [module, cli, sandbox]
 related: [aos-kernel, aos-api, aos-ui, aos-harness, aos-tools, aos-store, aos-model, aos-llm-provider, aos-jev, aos-verify, aos-sandbox, adr-0009-provider-neutral-model-seam, adr-0011-per-run-spend-ledger, adr-0014-irreversible-tool-approval-and-sandbox-policy, adr-0015-spend-carried-across-resume, adr-0018-jev-first-for-typed-judgments, resume-sandbox-flags-not-logged]
-sources: [crates/aos-cli/src/lib.rs, crates/aos-cli/src/main.rs, crates/aos-cli/src/app.rs, crates/aos-cli/src/args.rs, crates/aos-cli/src/approve.rs, crates/aos-cli/src/render.rs, crates/aos-cli/src/solve.rs, crates/aos-cli/src/ui.rs, crates/aos-cli/README.md, crates/aos-cli/Cargo.toml, crates/aos-cli/tests/e2e.rs, crates/aos-cli/tests/solve.rs, crates/aos-cli/tests/fixtures, tasks/T-0050.json, tasks/T-0051.json, tasks/T-0052.json]
+sources: [crates/aos-cli/src/lib.rs, crates/aos-cli/src/main.rs, crates/aos-cli/src/app.rs, crates/aos-cli/src/args.rs, crates/aos-cli/src/approve.rs, crates/aos-cli/src/render.rs, crates/aos-cli/src/solve.rs, crates/aos-cli/src/stats.rs, crates/aos-cli/tests/stats.rs, crates/aos-cli/src/ui.rs, crates/aos-cli/README.md, crates/aos-cli/Cargo.toml, crates/aos-cli/tests/e2e.rs, crates/aos-cli/tests/solve.rs, crates/aos-cli/tests/fixtures, tasks/T-0050.json, tasks/T-0051.json, tasks/T-0052.json]
 status: active
 confidence: verified
-last_verified: 2026-12-08@3006a4a
+last_verified: 2026-12-08@a08b88f
 ---
 # aos-cli
 
@@ -112,6 +112,8 @@ the network.
   every solve attempt (`with_guard`, threshold 0.3); `--judge none` turns all off. No `--guard` flag.
   `POST /api/solve` shares `prepare`, so it gets the same; `aos run` and `aos ui` sessions have no guard.
   (test: tests/solve.rs::model_decider_guards_attempt_tool_calls)
+- `aos stats import <db>...` (`stats.rs`) copies every session holding an `attempt_recorded` from other event DBs into the main one (`--db`, default per-user); sessions already present are skipped, a missing source is an error and is not created (test: tests/stats.rs::import_copies_routing_sessions_once, tests/stats.rs::import_refuses_a_missing_source). `run`, `resume`, `events`, `solve` and `ui` share one default db via `db_path`.
+- 2026-12-08: default db stays `$XDG_STATE_HOME`-based for all commands (M4 part A).
 
 ## Status
 M2 (`run`, `resume`, `events`) + M3 (`solve` with planner/router/verifier/judge, `ui`). Plain lines, no TUI. Tests offline (wiremock + FakeProvider); user docs in `crates/aos-cli/README.md`.

@@ -7,6 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use aos_core::{
     Budget, Complexity, Effort, Event, EventKind, MicroUsd, ModelChoice, ModelRef, NodeId,
     PlannedNode, ProviderId, RequestId, Risk, RunEndReason, Rung, SessionId, TaskGraph, TaskNode,
+    Tier,
 };
 use aos_harness::{AgentLoop, CancelToken, RunSpec};
 use aos_model::{
@@ -241,6 +242,13 @@ struct Run<'a> {
     outcome: SolveOutcome,
 }
 
+struct AttemptTag {
+    kind: String,
+    planned_complexity: u8,
+    complexity: u8,
+    advisor: Option<Tier>,
+}
+
 struct Tried {
     passed: bool,
     reason: String,
@@ -417,6 +425,7 @@ pub fn outcome_from_events(request: &RequestId, events: &[Event]) -> SolveOutcom
                 passed,
                 cost,
                 reason,
+                ..
             } => {
                 in_attempt = false;
                 outcome.cost = outcome.cost.saturating_add(*cost);
@@ -728,7 +737,7 @@ impl Run<'_> {
                 return Err(Error::NoModelRung.into());
             };
             let tried = self
-                .attempt(node, attempt, choice, previous.as_deref())
+                .attempt(node, attempt, choice, complexity, previous.as_deref())
                 .await?;
             if tried.passed {
                 return Ok(NodeEnd::Passed);
@@ -761,8 +770,15 @@ impl Run<'_> {
         node: &TaskNode,
         attempt: usize,
         choice: ModelChoice,
+        complexity: Complexity,
         previous: Option<&str>,
     ) -> std::result::Result<Tried, Stop> {
+        let tag = AttemptTag {
+            kind: node.kind.clone(),
+            planned_complexity: node.complexity.get(),
+            complexity: complexity.get(),
+            advisor: choice.advisor,
+        };
         let rust_gate = self.opts.rust_gate
             && std::path::Path::new(self.workdir)
                 .join("Cargo.toml")
@@ -826,7 +842,7 @@ impl Run<'_> {
                 Stop::Cancelled => "cancelled".to_owned(),
                 Stop::Budget(r) | Stop::Failed(r) => r.clone(),
             };
-            self.record(&node.id, result).await?;
+            self.record(&node.id, result, &tag, true).await?;
             return Err(stop);
         }
         let mut checks = Vec::new();
@@ -837,7 +853,7 @@ impl Run<'_> {
                     biased;
                     () = cancel.cancelled() => {
                         result.reason = "cancelled".to_owned();
-                        self.record(&node.id, result).await?;
+                        self.record(&node.id, result, &tag, true).await?;
                         return Err(Stop::Cancelled);
                     }
                     _ = self.deps.verifier.format(node, &self.deps.sandbox) => {}
@@ -847,7 +863,7 @@ impl Run<'_> {
                 biased;
                 () = cancel.cancelled() => {
                     result.reason = "cancelled".to_owned();
-                    self.record(&node.id, result).await?;
+                    self.record(&node.id, result, &tag, true).await?;
                     return Err(Stop::Cancelled);
                 }
                 v = self.deps.verifier.verify(node, &self.deps.sandbox) => v.map_err(Error::from)?,
@@ -883,7 +899,7 @@ impl Run<'_> {
         )
         .await?;
         let reason = result.reason.clone();
-        self.record(&node.id, result).await?;
+        self.record(&node.id, result, &tag, false).await?;
         Ok(Tried {
             passed: verdict,
             reason,
@@ -891,7 +907,13 @@ impl Run<'_> {
         })
     }
 
-    async fn record(&mut self, id: &NodeId, result: AttemptResult) -> Result<()> {
+    async fn record(
+        &mut self,
+        id: &NodeId,
+        result: AttemptResult,
+        tag: &AttemptTag,
+        interrupted: bool,
+    ) -> Result<()> {
         self.emit(
             Some(id.clone()),
             EventKind::AttemptRecorded {
@@ -901,6 +923,11 @@ impl Run<'_> {
                 passed: result.passed,
                 cost: result.cost,
                 reason: result.reason.clone(),
+                kind: tag.kind.clone(),
+                planned_complexity: tag.planned_complexity,
+                complexity: tag.complexity,
+                advisor: tag.advisor,
+                interrupted,
             },
         )
         .await?;

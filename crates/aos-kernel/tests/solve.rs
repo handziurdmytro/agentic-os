@@ -891,3 +891,71 @@ async fn rust_gate_off_leaves_commands_and_files_alone() {
     let src = std::fs::read_to_string(std::path::Path::new(&h.workdir).join("src/lib.rs")).unwrap();
     assert_eq!(src, "pub fn   f( )  {  }\n");
 }
+
+async fn recorded(h: &Harness, request: &str) -> Vec<EventKind> {
+    request_events(h, request)
+        .await
+        .into_iter()
+        .map(|e| e.kind)
+        .filter(|k| matches!(k, EventKind::AttemptRecorded { .. }))
+        .collect()
+}
+
+#[tokio::test]
+async fn attempt_recorded_carries_the_routing_bucket() {
+    let f = fake();
+    f.push(text(&plan(vec![node("a", &[], 1, "true")]), 0));
+    f.push(text("ok", 0));
+    let h = harness_decider(f, ledger(5_000_000), decider(("replan", 0.0), 4, 0.9)).await;
+    let (out, _) = solve(&h, "req-bucket").await;
+    assert!(out.verified, "{out:?}");
+    let events = recorded(&h, "req-bucket").await;
+    let [
+        EventKind::AttemptRecorded {
+            kind,
+            planned_complexity,
+            complexity,
+            advisor,
+            interrupted,
+            ..
+        },
+    ] = events.as_slice()
+    else {
+        panic!("{events:?}");
+    };
+    assert_eq!((*planned_complexity, *complexity), (1, 4));
+    assert!(!kind.is_empty());
+    assert_eq!(*advisor, None);
+    assert!(!interrupted);
+}
+
+#[tokio::test]
+async fn budget_stop_marks_the_attempt_interrupted() {
+    let f = fake();
+    f.push(text(&plan(vec![node("a", &[], 1, "false")]), 500));
+    f.push(text("tried", 600));
+    let l = ledger(1500);
+    let metered = Arc::new(Metered {
+        inner: f.clone(),
+        ledger: l.clone(),
+        worst: MicroUsd(1000),
+    });
+    let h = harness(metered, l).await;
+    let (out, _) = solve(&h, "req-int").await;
+    assert_eq!(out.status, SolveStatus::BudgetExceeded, "{out:?}");
+    let events = recorded(&h, "req-int").await;
+    let flags: Vec<bool> = events
+        .iter()
+        .map(|k| {
+            matches!(
+                k,
+                EventKind::AttemptRecorded {
+                    interrupted: true,
+                    ..
+                }
+            )
+        })
+        .collect();
+    assert_eq!(flags.first(), Some(&false));
+    assert_eq!(flags.last(), Some(&true));
+}

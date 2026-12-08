@@ -7,6 +7,7 @@ mod event;
 mod future;
 mod ids;
 mod model;
+mod routing;
 mod task;
 
 pub use budget::{Budget, MicroUsd, Spend};
@@ -16,4 +17,5 @@ pub use event::{Event, EventKind, PlannedNode, RunEndReason, ShellRecord};
 pub use future::BoxFuture;
 pub use ids::{AttemptId, NodeId, RequestId, SessionId};
 pub use model::{Effort, ModelChoice, ModelRef, ModelRefError, ProviderId, Rung, Tier};
+pub use routing::{BucketStats, RoutingObservation, RungKey, aggregate, tier_from_model_id};
 pub use task::{Complexity, NodeStatus, Risk, Scope, TaskGraph, TaskNode};

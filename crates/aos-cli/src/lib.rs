@@ -7,6 +7,7 @@ pub mod approve;
 pub mod args;
 pub mod render;
 pub mod solve;
+pub mod stats;
 pub mod ui;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

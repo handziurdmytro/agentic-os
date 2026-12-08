@@ -1,4 +1,4 @@
-use crate::{Effort, MicroUsd, ModelChoice, ModelRef, NodeId, RequestId, SessionId, Spend};
+use crate::{Effort, MicroUsd, ModelChoice, ModelRef, NodeId, RequestId, SessionId, Spend, Tier};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -106,6 +106,16 @@ pub enum EventKind {
         cost: MicroUsd,
         #[serde(default)]
         reason: String,
+        #[serde(default)]
+        kind: String,
+        #[serde(default)]
+        planned_complexity: u8,
+        #[serde(default)]
+        complexity: u8,
+        #[serde(default)]
+        advisor: Option<Tier>,
+        #[serde(default)]
+        interrupted: bool,
     },
     #[serde(other)]
     Unknown,
@@ -267,6 +277,11 @@ mod tests {
                 passed: true,
                 cost: MicroUsd(17),
                 reason: "all checks passed".into(),
+                kind: "rust-fn".into(),
+                planned_complexity: 2,
+                complexity: 4,
+                advisor: Some(Tier::Opus),
+                interrupted: false,
             },
         ]
     }
@@ -323,6 +338,11 @@ mod tests {
                 passed: false,
                 cost: MicroUsd(5),
                 reason: String::new(),
+                kind: String::new(),
+                planned_complexity: 0,
+                complexity: 0,
+                advisor: None,
+                interrupted: false,
             }
         );
     }

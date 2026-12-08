@@ -93,7 +93,14 @@ example `~/.cargo`, `~/.rustup`, an nvm directory) are missing. Expose them read
 ## Event database
 
 Default: `$XDG_STATE_HOME/aos/events.db`, else `$HOME/.local/state/aos/events.db`. A `--db` path
-inside the workdir is refused so the agent's `bash` cannot tamper with the log.
+inside the workdir is refused so the agent's `bash` cannot tamper with the log. `run`, `resume`,
+`events`, `solve` and `ui` all use it, so real use accumulates routing telemetry in one place.
+
+## Routing statistics
+
+`aos stats import <db>... [--db <main>]` copies request sessions with routing attempts from other
+event databases (for example `evals/.tmp/*.db`) into the main one. Sessions already present are
+skipped, so it can be rerun. Old attempts without a kind or complexity are kept as unknown.
 
 ## Exit codes
 

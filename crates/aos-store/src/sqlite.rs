@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use aos_core::{BoxFuture, Event, SessionId};
+use aos_core::{BoxFuture, Event, EventKind, RoutingObservation, SessionId, tier_from_model_id};
 use sqlx::Row;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqliteSynchronous};
 
@@ -119,6 +119,52 @@ impl SqliteEventLog {
             .collect()
     }
 
+    pub async fn routing_observations(&self) -> Result<Vec<RoutingObservation>> {
+        let rows = sqlx::query(
+            "SELECT session, seq, event FROM events WHERE kind = 'attempt_recorded' \
+             ORDER BY session, seq",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| backend(&e))?;
+        let mut out = Vec::new();
+        for row in &rows {
+            let id: String = row.try_get("session").map_err(|e| backend(&e))?;
+            let seq: i64 = row.try_get("seq").map_err(|e| backend(&e))?;
+            let corrupt = || {
+                SessionId::new(id.clone()).map_or_else(
+                    |_| Error::Backend("invalid session id in store".to_owned()),
+                    |session| Error::Corrupt {
+                        session,
+                        seq: u64::try_from(seq).unwrap_or(0),
+                    },
+                )
+            };
+            let text: String = row.try_get("event").map_err(|_| corrupt())?;
+            let event: Event = serde_json::from_str(&text).map_err(|_| corrupt())?;
+            if let Some(o) = observation_of(&event.kind) {
+                out.push(o);
+            }
+        }
+        Ok(out)
+    }
+
+    pub async fn routing_sessions(&self) -> Result<Vec<SessionId>> {
+        let rows = sqlx::query(
+            "SELECT DISTINCT session FROM events WHERE kind = 'attempt_recorded' ORDER BY session",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| backend(&e))?;
+        rows.iter()
+            .map(|row| {
+                let id: String = row.try_get("session").map_err(|e| backend(&e))?;
+                SessionId::new(id)
+                    .map_err(|_| Error::Backend("invalid session id in store".to_owned()))
+            })
+            .collect()
+    }
+
     async fn append_impl(&self, events: Vec<Event>) -> Result<()> {
         let Some(first) = events.first() else {
             return Ok(());
@@ -193,6 +239,38 @@ impl SqliteEventLog {
         let mut conn = self.pool.acquire().await.map_err(|e| backend(&e))?;
         next_seq_in(&mut conn, session).await
     }
+}
+
+const LEGACY_BUDGET_STOP: &str = "the request spend cap";
+
+fn observation_of(kind: &EventKind) -> Option<RoutingObservation> {
+    let EventKind::AttemptRecorded {
+        model,
+        effort,
+        passed,
+        cost,
+        reason,
+        kind,
+        complexity,
+        advisor,
+        interrupted,
+        ..
+    } = kind
+    else {
+        return None;
+    };
+    if *interrupted || reason == "cancelled" || reason.starts_with(LEGACY_BUDGET_STOP) {
+        return None;
+    }
+    Some(RoutingObservation {
+        kind: kind.clone(),
+        complexity: *complexity,
+        tier: tier_from_model_id(model)?,
+        effort: (*effort)?,
+        advisor: *advisor,
+        passed: *passed,
+        cost: *cost,
+    })
 }
 
 async fn next_seq_in(conn: &mut sqlx::SqliteConnection, session: &SessionId) -> Result<u64> {

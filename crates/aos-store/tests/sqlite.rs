@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use aos_core::{Event, EventKind, RequestId, SessionId};
+use aos_core::{Effort, Event, EventKind, MicroUsd, RequestId, SessionId, Tier};
 use aos_store::{Error, EventLog, SqliteEventLog};
 use sqlx::Row;
 use sqlx::sqlite::SqliteConnectOptions;
@@ -185,4 +185,100 @@ async fn request_sessions_lists_only_request_roots_newest_first() {
     let ids: Vec<&str> = list.iter().map(|i| i.session.as_str()).collect();
     assert_eq!(ids, ["new", "old"]);
     assert_eq!((list[0].last_seq, list[0].started_at_unix_ms), (1, 50));
+}
+
+fn attempt(seq: u64, passed: bool, reason: &str, interrupted: bool, model: &str) -> Event {
+    Event {
+        session: SessionId::new("req-a").unwrap(),
+        seq,
+        at_unix_ms: 7,
+        node: None,
+        kind: EventKind::AttemptRecorded {
+            session: SessionId::new(format!("req-a-n-{seq}")).unwrap(),
+            model: model.into(),
+            effort: Some(Effort::Low),
+            passed,
+            cost: MicroUsd(10),
+            reason: reason.into(),
+            kind: "rust-fn".into(),
+            planned_complexity: 2,
+            complexity: 3,
+            advisor: Some(Tier::Opus),
+            interrupted,
+        },
+    }
+}
+
+#[tokio::test]
+async fn routing_observations_skip_interrupted_attempts() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = SqliteEventLog::open(&dir.path().join("log.db"))
+        .await
+        .unwrap();
+    let other = Event {
+        session: SessionId::new("req-b").unwrap(),
+        seq: 0,
+        at_unix_ms: 7,
+        node: None,
+        kind: EventKind::AttemptRecorded {
+            session: SessionId::new("req-b-n-1").unwrap(),
+            model: "claude-sonnet-5-5".into(),
+            effort: Some(Effort::Medium),
+            passed: false,
+            cost: MicroUsd(4),
+            reason: "tests failed".into(),
+            kind: String::new(),
+            planned_complexity: 0,
+            complexity: 0,
+            advisor: None,
+            interrupted: false,
+        },
+    };
+    log.append(vec![
+        event_in("req-a", 0),
+        attempt(1, true, "", false, "claude-haiku-5-5"),
+        attempt(2, false, "cancelled", false, "claude-haiku-5-5"),
+        attempt(
+            3,
+            false,
+            "the request spend cap was reached during an attempt",
+            false,
+            "claude-haiku-5-5",
+        ),
+        attempt(4, false, "x", true, "claude-haiku-5-5"),
+        attempt(
+            5,
+            false,
+            "the agent failed: boom",
+            false,
+            "claude-haiku-5-5",
+        ),
+        attempt(6, true, "", false, "mystery-model"),
+    ])
+    .await
+    .unwrap();
+    log.append(vec![other]).await.unwrap();
+    let obs = log.routing_observations().await.unwrap();
+    assert_eq!(obs.len(), 3);
+    assert_eq!(obs[0].tier, Tier::Haiku);
+    assert!(obs[0].passed);
+    assert_eq!((obs[0].kind.as_str(), obs[0].complexity), ("rust-fn", 3));
+    assert_eq!(obs[0].advisor, Some(Tier::Opus));
+    assert!(!obs[1].passed);
+    assert_eq!((obs[2].kind.as_str(), obs[2].complexity), ("", 0));
+    let sessions = log.routing_sessions().await.unwrap();
+    assert_eq!(sessions.len(), 2);
+}
+
+fn event_in(session: &str, seq: u64) -> Event {
+    Event {
+        session: SessionId::new(session).unwrap(),
+        seq,
+        at_unix_ms: 7,
+        node: None,
+        kind: EventKind::RequestReceived {
+            request: RequestId::new("req-1").unwrap(),
+            text: "t".into(),
+        },
+    }
 }

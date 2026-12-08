@@ -8,7 +8,7 @@ related: [adr-0002-event-log-source-of-truth, adr-0004-routing-ladder, adr-0018-
 sources: [crates/aos-kernel/src/lib.rs::outcome_from_events, crates/aos-kernel/src/lib.rs, crates/aos-kernel/Cargo.toml, crates/aos-kernel/tests/solve.rs]
 status: active
 confidence: verified
-last_verified: 2026-12-08@8be93e5
+last_verified: 2026-12-08@a08b88f
 ---
 # aos-kernel
 
@@ -25,7 +25,7 @@ removed on 2026-12-07; it had no implementation or user.
 ## Flow
 1. Request session id = request id; must be empty (`Error::RequestExists`). Log `request_received`.
    Every plan and re-plan logs `planned` (node ids and titles, plan cost, `replan`, `accepted`; a rejected plan still costs).
-   Every attempt ends with `attempt_recorded` (session, model, effort, passed, cost incl. judge decisions, reason), also on cancel or budget stops.
+   Every attempt ends with `attempt_recorded` (session, model, effort, passed, cost incl. judge decisions, reason, plus bucket fields `kind`, `planned_complexity`, `complexity` as routed, `advisor`), also on cancel or budget stops, which set `interrupted` (test: tests/solve.rs::attempt_recorded_carries_the_routing_bucket, tests/solve.rs::budget_stop_marks_the_attempt_interrupted).
 2. Plan (cancellable), re-validate, publish the outcome (`status: running`).
 3. Loop over `graph.ready(done).first()` (sequential): route, log `node_routed` (event `node`
    set), start session `<request>-<node>-<n>` with task text = request, goal, acceptance, verify
@@ -81,6 +81,8 @@ removed on 2026-12-07; it had no implementation or user.
 ## Decisions
 - 2026-12-08: Rust gate in the kernel, because the 2026-12-08 eval (evals/results/2026-12-08-*-rescored.jsonl) had nodes verified by AOS that failed fmt and clippy.
 - 2026-12-08: complexity raise threshold 0.6 -> 0.8, because the eval routed a simple rename to opus at p=0.61 and 0.68 ($0.08 vs ~$0.003 on haiku).
+
+- 2026-12-08: `attempt_recorded` carries the routing bucket and an `interrupted` flag, so the statistical router can aggregate from the log (M4 part A).
 
 ## Not done (M3 gaps)
 - No parallelism (`max_concurrency`), no worktrees or integrator; all nodes share one workdir.

@@ -29,6 +29,30 @@ pub enum Command {
         about = "Serve the local web UI on 127.0.0.1: start, watch, approve, stop, resume and roll back runs"
     )]
     Ui(UiArgs),
+    #[command(about = "Routing statistics: import attempts from other event databases")]
+    Stats(StatsArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct StatsArgs {
+    #[command(subcommand)]
+    pub command: StatsCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum StatsCommand {
+    #[command(
+        about = "Copy request sessions that hold routing attempts from other event databases into the main one; sessions already present are skipped"
+    )]
+    Import(ImportArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct ImportArgs {
+    #[arg(required = true, help = "Event databases to import from")]
+    pub sources: Vec<PathBuf>,
+    #[arg(long, help = "Main event database; defaults to the per-user one")]
+    pub db: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
