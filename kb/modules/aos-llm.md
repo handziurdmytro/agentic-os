@@ -117,3 +117,4 @@ Transport (T-0011) is in [aos-llm-transport](aos-llm-transport.md). Message Batc
 
 ## Decisions (cheap to reverse)
 - 2026-11-29: crate-local `Error` is `#[non_exhaustive]`; T-0014 removed its `Unimplemented` variant (2026-11-30).
+- 2026-12-08 (M4 part C): advisor-through-the-seam tests and the unpriced `usage.iterations` gap are in [aos-llm-provider](aos-llm-provider.md).

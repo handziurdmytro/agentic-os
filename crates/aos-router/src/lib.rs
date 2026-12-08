@@ -72,12 +72,18 @@ pub struct PolicyRouter {
 }
 
 impl PolicyRouter {
-    pub fn new(available: impl Fn(&str) -> bool) -> Self {
+    pub fn new(available: impl Fn(&str) -> bool, advisor_ok: impl Fn(&str, &str) -> bool) -> Self {
         let usable = LADDER
             .iter()
             .enumerate()
             .filter_map(|(i, rung)| match rung {
-                Rung::Model(c) if c.advisor.is_none() && available(model_id(c.tier)) => Some(i),
+                Rung::Model(c) if available(model_id(c.tier)) => match c.advisor {
+                    None => Some(i),
+                    Some(a) => {
+                        let (exec, adv) = (model_id(c.tier), model_id(a));
+                        (available(adv) && advisor_ok(exec, adv)).then_some(i)
+                    }
+                },
                 _ => None,
             })
             .collect();
@@ -142,7 +148,18 @@ mod tests {
     }
 
     fn all() -> PolicyRouter {
-        PolicyRouter::new(|_| true)
+        PolicyRouter::new(|_| true, |_, _| false)
+    }
+
+    fn with_advisor() -> PolicyRouter {
+        PolicyRouter::new(|_| true, |_, _| true)
+    }
+
+    fn advised(rung: Rung) -> (Tier, Effort, Option<Tier>) {
+        match rung {
+            Rung::Model(c) => (c.tier, c.effort, c.advisor),
+            Rung::NoLlm => panic!("NoLlm routed"),
+        }
     }
 
     fn input(c: u8) -> RouteInput {
@@ -218,15 +235,68 @@ mod tests {
 
     #[test]
     fn missing_models_are_skipped_upward() {
-        let r = PolicyRouter::new(|id| id != "claude-haiku-5-5");
+        let r = PolicyRouter::new(|id| id != "claude-haiku-5-5", |_, _| true);
         assert_eq!(
             choice(r.route(&input(1)).unwrap()),
             (Tier::Sonnet, Effort::Low)
         );
-        let no_fable = PolicyRouter::new(|id| id != "claude-fable-5-2");
+        let no_fable = PolicyRouter::new(|id| id != "claude-fable-5-2", |_, _| true);
         let top = m(Tier::Opus, Effort::High, None);
         assert_eq!(no_fable.escalate(&input(5), top).unwrap(), None);
-        let none = PolicyRouter::new(|_| false);
+        let none = PolicyRouter::new(|_| false, |_, _| true);
         assert!(matches!(none.route(&input(1)), Err(Error::NoUsableRung)));
+    }
+
+    #[test]
+    fn advisor_rung_needs_advisor_ok() {
+        let r = all();
+        let plain = r.route(&input(4)).unwrap();
+        assert_eq!(advised(plain), (Tier::Opus, Effort::Medium, None));
+        let r = with_advisor();
+        let rung = r.route(&input(4)).unwrap();
+        assert_eq!(
+            advised(rung),
+            (Tier::Sonnet, Effort::Medium, Some(Tier::Opus))
+        );
+    }
+
+    #[test]
+    fn advisor_rung_needs_both_models_and_the_pair() {
+        let no_opus = PolicyRouter::new(|id| id != "claude-opus-5-5", |_, _| true);
+        assert_eq!(
+            advised(no_opus.route(&input(4)).unwrap()),
+            (Tier::Fable, Effort::High, None)
+        );
+        let seen = std::cell::RefCell::new(Vec::new());
+        let pair = PolicyRouter::new(
+            |_| true,
+            |e, a| {
+                seen.borrow_mut().push((e.to_owned(), a.to_owned()));
+                false
+            },
+        );
+        assert_eq!(
+            advised(pair.route(&input(4)).unwrap()),
+            (Tier::Opus, Effort::Medium, None)
+        );
+        assert_eq!(
+            seen.into_inner(),
+            vec![("claude-sonnet-5-5".to_owned(), "claude-opus-5-5".to_owned())]
+        );
+    }
+
+    #[test]
+    fn escalation_walks_through_the_advisor_rung() {
+        let r = with_advisor();
+        let i = input(3);
+        let start = r.route(&i).unwrap();
+        assert_eq!(advised(start), (Tier::Sonnet, Effort::Medium, None));
+        let advisor_rung = r.escalate(&i, start).unwrap().unwrap();
+        assert_eq!(
+            advised(advisor_rung),
+            (Tier::Sonnet, Effort::Medium, Some(Tier::Opus))
+        );
+        let opus = r.escalate(&i, advisor_rung).unwrap().unwrap();
+        assert_eq!(advised(opus), (Tier::Opus, Effort::Medium, None));
     }
 }

@@ -126,7 +126,20 @@ pub async fn prepare(
     let log = app::open_log(db).await?;
     let (sandbox, id) = app::create_sandbox(&workdir, cfg).await?;
     let caps = deps.provider.clone();
-    let router = PolicyRouter::new(move |m| caps.capabilities(m).is_some());
+    let advisor_caps = deps.provider.clone();
+    let router = PolicyRouter::new(
+        move |m| caps.capabilities(m).is_some(),
+        move |executor, advisor| {
+            advisor_caps
+                .capabilities(executor)
+                .is_some_and(|c| c.advisor)
+                && aos_llm::advisor::validate_pair(
+                    &aos_llm::Model::from_id(executor),
+                    &aos_llm::Model::from_id(advisor),
+                )
+                .is_ok()
+        },
+    );
     let mut verifier = CommandVerifier::new(sandbox.clone());
     let decider = match judge(opts.judge, deps)? {
         Some((low, high)) => {

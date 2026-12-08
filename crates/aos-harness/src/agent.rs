@@ -140,6 +140,7 @@ pub struct AgentLoop {
     pub(crate) cancel: CancelToken,
     pub(crate) checkpointer: Option<Arc<dyn Checkpointer>>,
     pub(crate) guard: Option<Guard>,
+    pub(crate) advisor: Option<ModelRef>,
 }
 
 pub(crate) struct Emitter<'a> {
@@ -188,6 +189,7 @@ pub(crate) fn build_request(
     config: &SessionConfig,
     messages: &[ChatMessage],
     tools: &ToolSet,
+    advisor: Option<&ModelRef>,
 ) -> ChatRequest {
     ChatRequest {
         model: config.model.clone(),
@@ -210,7 +212,7 @@ pub(crate) fn build_request(
         cache: vec![CacheHint {
             after_message: messages.len().saturating_sub(1),
         }],
-        advisor: None,
+        advisor: advisor.cloned(),
     }
 }
 
@@ -289,6 +291,7 @@ impl AgentLoop {
             cancel: CancelToken::default(),
             checkpointer: None,
             guard: None,
+            advisor: None,
         }
     }
 
@@ -318,6 +321,11 @@ impl AgentLoop {
             spend.cost = spend.cost.saturating_add(d.cost);
         }
         Ok(decision)
+    }
+
+    pub fn with_advisor(mut self, advisor: Option<ModelRef>) -> Self {
+        self.advisor = advisor;
+        self
     }
 
     pub fn with_cancel(mut self, cancel: CancelToken) -> Self {
@@ -539,7 +547,7 @@ impl AgentLoop {
             if calls >= max_turns {
                 return end(em, &p, RunEndReason::TurnLimit, None, None).await;
             }
-            let request = build_request(config, &p.messages, &self.tools);
+            let request = build_request(config, &p.messages, &self.tools, self.advisor.as_ref());
             let mut rate_retried = false;
             let resp = loop {
                 if self.cancel.is_cancelled() {

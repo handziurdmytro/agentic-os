@@ -40,7 +40,7 @@ fn caps() -> ModelCapabilities {
         tool_use: true,
         effort: true,
         prompt_cache: true,
-        advisor: false,
+        advisor: true,
         structured_output: true,
         exact_token_count: false,
     }
@@ -124,7 +124,7 @@ async fn harness_with(
     ledger: Arc<SpendLedger>,
     judge: Option<Arc<dyn aos_model::Decider>>,
 ) -> Harness {
-    build(provider, ledger, judge, None).await
+    build(provider, ledger, judge, None, false).await
 }
 
 async fn harness_decider(
@@ -132,7 +132,7 @@ async fn harness_decider(
     ledger: Arc<SpendLedger>,
     decider: Arc<dyn aos_model::Decider>,
 ) -> Harness {
-    build(provider, ledger, None, Some(decider)).await
+    build(provider, ledger, None, Some(decider), false).await
 }
 
 async fn build(
@@ -140,6 +140,7 @@ async fn build(
     ledger: Arc<SpendLedger>,
     judge: Option<Arc<dyn aos_model::Decider>>,
     decider: Option<Arc<dyn aos_model::Decider>>,
+    advisor_ok: bool,
 ) -> Harness {
     let dir = tempfile::tempdir().unwrap();
     let workdir = dir.path().to_string_lossy().into_owned();
@@ -173,9 +174,10 @@ async fn build(
     let caps_provider = provider.clone();
     let deps = KernelDeps {
         planner: Arc::new(LlmPlanner::new(provider.clone()).unwrap()),
-        router: Arc::new(PolicyRouter::new(move |m| {
-            caps_provider.capabilities(m).is_some()
-        })),
+        router: Arc::new(PolicyRouter::new(
+            move |m| caps_provider.capabilities(m).is_some(),
+            move |_, _| advisor_ok,
+        )),
         verifier: Arc::new(match judge {
             Some(j) => CommandVerifier::new(sandbox).with_judge(j.clone(), 0.5, j),
             None => CommandVerifier::new(sandbox),
@@ -684,6 +686,23 @@ async fn cancel_during_complexity_question_returns_cancelled() {
     .unwrap();
     assert_eq!(out.status, SolveStatus::Cancelled);
     assert!(!out.verified);
+}
+
+#[tokio::test]
+async fn advisor_rung_sends_the_advisor_model() {
+    let f = fake();
+    f.push(text(&plan(vec![node("a", &[], 4, "true")]), 0));
+    f.push(text("done", 0));
+    let h = build(f.clone(), ledger(5_000_000), None, None, true).await;
+    let (out, _) = solve(&h, "req-adv").await;
+    assert!(out.verified, "{out:?}");
+    let reqs = f.requests();
+    assert_eq!(reqs[1].model.model, "claude-sonnet-5-5");
+    assert_eq!(
+        reqs[1].advisor.as_ref().map(|a| a.model.as_str()),
+        Some("claude-opus-5-5")
+    );
+    assert!(reqs[0].advisor.is_none());
 }
 
 async fn request_events(h: &Harness, request: &str) -> Vec<aos_core::Event> {

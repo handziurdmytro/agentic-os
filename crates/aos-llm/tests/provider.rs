@@ -278,3 +278,78 @@ async fn provider_over_cap_is_spend_error() {
     }
     assert!(server.received_requests().await.unwrap().is_empty());
 }
+
+async fn advisor_provider(server: &MockServer) -> AnthropicProvider {
+    mount_count_tokens(server).await;
+    mock_json(
+        server,
+        "/v1/messages",
+        fixture("messages/response_advisor.json"),
+    )
+    .await;
+    provider(server, false)
+}
+
+fn advised_request() -> ChatRequest {
+    let mut req = request(sonnet());
+    req.advisor = Some(mref("anthropic", "claude-opus-5-5"));
+    req
+}
+
+#[tokio::test]
+async fn advisor_request_carries_tool_and_beta() {
+    let server = MockServer::start().await;
+    let p = advisor_provider(&server).await;
+    let resp = p.send(advised_request()).await.unwrap();
+    assert_eq!(resp.stop, StopReason::EndTurn);
+    let reqs = message_requests(&server).await;
+    let body: Value = serde_json::from_slice(&reqs[0].body).unwrap();
+    let advisor = body["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["type"] == "advisor_20260301")
+        .unwrap();
+    assert_eq!(advisor["name"], "advisor");
+    assert_eq!(advisor["model"], "claude-opus-5-5");
+    assert!(advisor["max_uses"].as_u64().unwrap() > 0);
+    assert!(advisor["max_tokens"].as_u64().unwrap() > 0);
+    let beta = reqs[0].headers.get("anthropic-beta").unwrap();
+    assert!(beta.to_str().unwrap().contains("advisor-tool-2026-03-01"));
+}
+
+#[tokio::test]
+async fn advisor_response_blocks_are_kept_opaque() {
+    let server = MockServer::start().await;
+    let p = advisor_provider(&server).await;
+    let resp = p.send(advised_request()).await.unwrap();
+    let opaque = resp
+        .parts
+        .iter()
+        .filter(|part| matches!(part, Part::Opaque { .. }))
+        .count();
+    assert_eq!(opaque, 2);
+    assert!(matches!(resp.cost, Cost::Priced(c) if c.0 > 0));
+}
+
+#[tokio::test]
+async fn unpaired_advisor_is_rejected_without_request() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&server)
+        .await;
+    let p = provider(&server, false);
+    let mut req = request(sonnet());
+    req.advisor = Some(mref("anthropic", "claude-haiku-5-5"));
+    assert!(p.send(req).await.is_err());
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn sonnet_55_reports_advisor_support() {
+    let server = MockServer::start().await;
+    let p = provider(&server, true);
+    assert!(p.capabilities("claude-sonnet-5-5").unwrap().advisor);
+    assert!(p.capabilities("claude-opus-5-5").unwrap().advisor);
+}

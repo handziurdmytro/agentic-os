@@ -65,3 +65,8 @@ in the working tree at HEAD 7fa828c, not yet committed when this card was writte
 T-0032 (2026-11-30, review): constructors take the ledger; `Spend` error mapping; advisor limits in `to_wire`.
 Provider tests in `tests/provider.rs` (9 pass) mount the count_tokens fixture for billed sends.
 T-0014 (2026-11-30, working tree): adapter and eight provider tests in `tests/provider.rs`, which pass with `scripts/check.sh` (report). The OpenAI-compatible adapter is not written.
+
+## Advisor through the seam (M4 part C, 2026-12-08)
+- `ChatRequest.advisor` sends the `advisor_20260301` tool and beta header; `claude-sonnet-5-5` and `claude-opus-5-5` report `advisor` capability; an unpaired advisor is rejected before any I/O (test: crates/aos-llm/tests/provider.rs::advisor_request_carries_tool_and_beta, crates/aos-llm/tests/provider.rs::sonnet_55_reports_advisor_support, crates/aos-llm/tests/provider.rs::unpaired_advisor_is_rejected_without_request).
+- Advisor blocks in a response stay opaque parts (test: crates/aos-llm/tests/provider.rs::advisor_response_blocks_are_kept_opaque).
+- Gap: `Usage` does not parse `usage.iterations`, so `ChatResponse.cost` prices the executor tokens only and omits advisor-model tokens; the ledger still charges the full worst case for advisor requests (ADR-0011, T-0034). Cost per verified task is understated for advisor rungs until iterations are priced.

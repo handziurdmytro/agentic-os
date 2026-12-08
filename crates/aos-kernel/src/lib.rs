@@ -797,8 +797,14 @@ impl Run<'_> {
             .map_err(|e| Error::BadId(e.to_string()))?;
         let model_ref = ModelRef::new(self.deps.provider.clone(), model)
             .map_err(|e| Error::BadId(e.to_string()))?;
+        let advisor = choice
+            .advisor
+            .map(|t| ModelRef::new(self.deps.provider.clone(), model_id(t)))
+            .transpose()
+            .map_err(|e| Error::BadId(e.to_string()))?;
         let agent = (self.deps.agents)()
             .map_err(Error::Agent)?
+            .with_advisor(advisor)
             .with_cancel(self.opts.cancel.clone());
         let spec = RunSpec {
             session: session.clone(),

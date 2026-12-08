@@ -64,6 +64,7 @@ Seam: `Decider` (`crates/aos-model/src/decide.rs::Decider`), `decide(&Question) 
 - 2026-11-30: `retry_after_ms` is at least 1; a reservation exactly 60 s old is no longer counted.
 - 2026-11-30: the fake keeps recording a request that reaches an exhausted script (current behaviour, unpinned by tests); changing it is an open decision for the owner.
 - 2026-11-30: ADR-0011 (per-run spend ledger, $5 default cap) accepted by the owner; its advisor limits (max_uses 3, max_tokens 2048) are set in aos-llm, not here.
+- 2026-12-08 (M4 part C): `ChatRequest.advisor` is now set by the harness for the advisor rung; `ModelCapabilities.advisor` gates it (test: crates/aos-model/src/capabilities.rs::tests::names_first_missing_feature_in_order).
 
 - 2026-12-08: Jev reservations skip the Anthropic requests-per-minute limit and ModelDecider waits and retries once on rate limit, because the eval (evals/results/2026-12-08-*-rescored.jsonl) failed a judge with "rate limit of 30 requests per minute reached". aos-model now depends on tokio (time).
 

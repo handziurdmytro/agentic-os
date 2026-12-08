@@ -265,6 +265,26 @@ async fn requests_keep_model_tools_effort_system_fixed() {
 }
 
 #[tokio::test]
+async fn advisor_is_carried_on_every_request() {
+    let mut r = rig(Arc::new(DenyAll));
+    let advisor = ModelRef::new(ProviderId::new("test").unwrap(), "adv").unwrap();
+    r.agent = r.agent.with_advisor(Some(advisor.clone()));
+    r.fake.push(Ok(resp(
+        vec![call("c1", "read_only")],
+        StopReason::ToolUse,
+        Cost::Free,
+    )));
+    r.fake
+        .push(Ok(resp(vec![text("ok")], StopReason::EndTurn, Cost::Free)));
+    run(&r, spec("s", 5)).await.unwrap();
+    let reqs = r.fake.requests();
+    assert_eq!(reqs.len(), 2);
+    for q in &reqs {
+        assert_eq!(q.advisor.as_ref(), Some(&advisor));
+    }
+}
+
+#[tokio::test]
 async fn irreversible_denied_by_default() {
     let r = rig(Arc::new(DenyAll));
     r.fake.push(Ok(resp(

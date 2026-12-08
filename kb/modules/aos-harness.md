@@ -25,7 +25,7 @@ the shared `run_loop`. Projection: `state::project` — `src/state.rs`.
 
 ## Invariants
 - One attempt = one conversation on one ModelChoice; tools and effort fixed (I8). Config is read only from `SessionStarted` (test: state::tests::projects_task_and_turns). `build_request` takes model, effort, max_output_tokens and tools from the fixed config (test: tests/agent.rs::requests_keep_model_tools_effort_system_fixed)
-- Prompt layout system → tools → context pack → conversation. The live loop sends one cache hint after the last message, `after_message = messages.len() - 1`, and no advisor (test: requests_keep_model_tools_effort_system_fixed)
+- Prompt layout system → tools → context pack → conversation. The live loop sends one cache hint after the last message, `after_message = messages.len() - 1`, and the advisor set by `with_advisor` (default none), identical on every request of a run (test: crates/aos-harness/tests/agent.rs::advisor_is_carried_on_every_request, crates/aos-harness/tests/agent.rs::requests_keep_model_tools_effort_system_fixed)
 - `AgentLoop::start` refuses `max_turns == 0` or `max_output_tokens == 0` with `InvalidSpec`, and a session whose `next_seq != 0` with `SessionExists` (test: tests/agent.rs::start_refuses_existing_session; the InvalidSpec branch is untested)
 - Every event gets the next locally tracked seq and is appended before the observer sees it. A store error aborts the run with `Error::Store` (untested)
 - Per assistant tool call the order is `ToolStarted`, then `ToolApproval` (Irreversible only; reversible calls log no ToolApproval), then `ToolFinished` (test: tests/agent.rs::runs_tool_then_completes, tests/agent.rs::irreversible_approved_logs_started_approval_finished, tests/agent.rs::irreversible_denied_logs_started_approval_finished). The aos-core doc on `ToolApproval` states the same order since T-0055; see ADR-0013 Open items (resolved)
@@ -91,6 +91,8 @@ the shared `run_loop`. Projection: `state::project` — `src/state.rs`.
 - 2026-11-30 (T-0046): a rate-limited attempt does not count toward `max_turns`, because no model call was made.
 - 2026-11-30 (T-0048): `resume` reads already-logged results from events after the last `ModelResponded`, not from the projection (see Invariants). Tool set is compared as an ordered Vec, since `names()` is insertion order.
 - 2026-11-30 (T-0048): `max_turns == 0` on resume is `InvalidSpec`, same as `start`.
+
+- 2026-12-08 (M4 part C): the advisor lives on `AgentLoop` (`with_advisor(Option<ModelRef>)`), not in `SessionConfig` or `session_started`, because `EventKind::SessionStarted` has no field for it. It is set per attempt by the kernel and is not restored by `resume`: a resumed run has no advisor unless the caller sets it again.
 
 ## Open
 - A model call aborted by cancel is not in the log, so the ADR-0015 resume preload cannot charge its reservation. The SpendLedger keeps the full reservation on drop (I10), so the in-process ledger is safe; the cross-resume gap is unfixed (T-0068 report, owner informed).
