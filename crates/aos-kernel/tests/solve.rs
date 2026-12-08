@@ -588,9 +588,11 @@ async fn decider_error_keeps_todays_behaviour() {
 
 #[tokio::test]
 async fn complexity_check_only_raises() {
-    let cases: [(u8, u8, f64, &str, Effort); 4] = [
+    let cases: [(u8, u8, f64, &str, Effort); 6] = [
         (1, 4, 0.8, "claude-opus-5-5", Effort::Medium),
         (1, 4, 0.5, "claude-haiku-5-5", Effort::Low),
+        (1, 3, 0.68, "claude-haiku-5-5", Effort::Low),
+        (1, 4, 0.79, "claude-haiku-5-5", Effort::Low),
         (1, 2, 0.99, "claude-haiku-5-5", Effort::Low),
         (3, 1, 0.99, "claude-sonnet-5-5", Effort::Medium),
     ];
@@ -797,4 +799,95 @@ async fn rebuilt_outcome_without_run_ended_is_interrupted() {
     assert!(!rebuilt.verified);
     assert_eq!(rebuilt.nodes, out.nodes);
     assert_eq!(rebuilt.cost, out.cost);
+}
+
+fn first_task_text(f: &FakeProvider) -> String {
+    let req = &f.requests()[1];
+    let Part::Text { text } = &req.messages[0].parts[0] else {
+        panic!("expected text");
+    };
+    text.clone()
+}
+
+fn write_cargo_project(h: &Harness) {
+    let root = std::path::Path::new(&h.workdir);
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"gated\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    std::fs::write(root.join("src/lib.rs"), "pub fn   f( )  {  }\n").unwrap();
+}
+
+async fn solve_gate(h: &Harness, request: &str, rust_gate: bool) -> SolveOutcome {
+    let mut opts = SolveOpts::new(RequestId::new(request).unwrap());
+    opts.rust_gate = rust_gate;
+    h.kernel
+        .solve("build the thing", &h.workdir, opts, &|_| {})
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn rust_gate_appends_commands_and_formats_before_verify() {
+    let f = fake();
+    f.push(text(&plan(vec![node("a", &[], 1, "true")]), 0));
+    f.push(text("ok", 0));
+    let h = harness(f.clone(), ledger(5_000_000)).await;
+    write_cargo_project(&h);
+    let out = solve_gate(&h, "req-rg1", true).await;
+    assert!(out.verified, "{out:?}");
+    let t = first_task_text(&f);
+    assert!(t.contains("- cargo fmt --check\n"), "{t}");
+    assert!(
+        t.contains("- cargo clippy --all-targets -- -D warnings\n"),
+        "{t}"
+    );
+    let src = std::fs::read_to_string(std::path::Path::new(&h.workdir).join("src/lib.rs")).unwrap();
+    assert_eq!(src, "pub fn f() {}\n");
+}
+
+#[tokio::test]
+async fn rust_gate_skips_non_cargo_workdir() {
+    let f = fake();
+    f.push(text(&plan(vec![node("a", &[], 1, "true")]), 0));
+    f.push(text("ok", 0));
+    let h = harness(f.clone(), ledger(5_000_000)).await;
+    let out = solve_gate(&h, "req-rg2", true).await;
+    assert!(out.verified, "{out:?}");
+    assert!(!first_task_text(&f).contains("cargo"));
+}
+
+#[tokio::test]
+async fn rust_gate_does_not_duplicate_equivalent_commands() {
+    let f = fake();
+    let mut n = node("a", &[], 1, "true");
+    n["verify"] = json!([
+        "cargo fmt --all -- --check",
+        "cargo clippy --workspace --all-targets -- -D warnings"
+    ]);
+    f.push(text(&plan(vec![n]), 0));
+    f.push(text("ok", 0));
+    let h = harness(f.clone(), ledger(5_000_000)).await;
+    write_cargo_project(&h);
+    let out = solve_gate(&h, "req-rg3", true).await;
+    assert!(out.verified, "{out:?}");
+    let t = first_task_text(&f);
+    assert_eq!(t.matches("cargo fmt").count(), 1, "{t}");
+    assert_eq!(t.matches("cargo clippy").count(), 1, "{t}");
+}
+
+#[tokio::test]
+async fn rust_gate_off_leaves_commands_and_files_alone() {
+    let f = fake();
+    f.push(text(&plan(vec![node("a", &[], 1, "true")]), 0));
+    f.push(text("ok", 0));
+    let h = harness(f.clone(), ledger(5_000_000)).await;
+    write_cargo_project(&h);
+    let out = solve_gate(&h, "req-rg4", false).await;
+    assert!(out.verified, "{out:?}");
+    assert!(!first_task_text(&f).contains("cargo"));
+    let src = std::fs::read_to_string(std::path::Path::new(&h.workdir).join("src/lib.rs")).unwrap();
+    assert_eq!(src, "pub fn   f( )  {  }\n");
 }

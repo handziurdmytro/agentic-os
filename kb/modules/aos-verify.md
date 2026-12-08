@@ -33,6 +33,9 @@ Seam: `Verifier` (verify) returning `Verdict {passed, checks, judge, reason, dec
 - A node without verify commands fails with a reason (test: src/lib.rs::tests::empty_verify_fails).
 - A sandbox error (e.g. unknown id, spawn failure) is `Error::Sandbox`, not a failed verdict.
 
+## Formatting hook
+- `Verifier::format(node, sandbox)` (default no-op) runs `cargo fmt` for the kernel's Rust gate; `CommandVerifier` runs it in its sandbox, skips it when the unconfined policy wants approval, and ignores its exit status. (test: crates/aos-kernel/tests/solve.rs::rust_gate_appends_commands_and_formats_before_verify)
+
 ## Invariants
 - A failing command fails the attempt (I9) and the judge is never asked. (test: src/lib.rs::tests::judge_error_fails_and_failed_command_skips_judge)
 - Judge (`with_judge(decider, threshold, high_risk)`, ADR-0018): after all commands pass and the
@@ -49,6 +52,9 @@ Seam: `Verifier` (verify) returning `Verdict {passed, checks, judge, reason, dec
   not executed, verdict fails with `verify command needs approval: <reason>`.
   (test: src/lib.rs::tests::unconfined_irreversible_command_denied_is_not_run, src/lib.rs::tests::unconfined_without_approver_fails_closed, src/lib.rs::tests::unconfined_read_only_command_runs_without_approval)
 - Confined (bwrap without network): no classification, every command runs in the sandbox.
+
+## Decisions
+- 2026-12-08: added `Verifier::format` for the kernel Rust gate (eval 2026-12-08-*-rescored.jsonl: nodes passed AOS verify but failed fmt/clippy).
 
 ## Status
 M3 slice: commands and judge (2026-12-08). The judge has not run live yet. Previously listed: Opus judge for

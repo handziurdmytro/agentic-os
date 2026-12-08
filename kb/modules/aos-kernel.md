@@ -8,7 +8,7 @@ related: [adr-0002-event-log-source-of-truth, adr-0004-routing-ladder, adr-0018-
 sources: [crates/aos-kernel/src/lib.rs::outcome_from_events, crates/aos-kernel/src/lib.rs, crates/aos-kernel/Cargo.toml, crates/aos-kernel/tests/solve.rs]
 status: active
 confidence: verified
-last_verified: 2026-12-08@3006a4a
+last_verified: 2026-12-08@8be93e5
 ---
 # aos-kernel
 
@@ -60,11 +60,16 @@ removed on 2026-12-07; it had no implementation or user.
   crashed run; `running` would lie), `verified` false. (test: tests/solve.rs::rebuilt_outcome_without_run_ended_is_interrupted)
 - Logs written before `planned` existed rebuild with no nodes; the caller treats them as best effort.
 
+## Rust gate (`SolveOpts.rust_gate`, default true)
+- When the workdir root has `Cargo.toml`, each attempt gets a node copy whose verify list has `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` appended unless an equivalent (`cargo fmt ... --check`, `cargo clippy ... -D warnings`) is present; the copy feeds both the node prompt and the verifier. No `Cargo.toml`: nothing is added. (test: tests/solve.rs::rust_gate_appends_commands_and_formats_before_verify, rust_gate_skips_non_cargo_workdir, rust_gate_does_not_duplicate_equivalent_commands)
+- After the agent ends and before verification the kernel calls `Verifier::format` (`cargo fmt` in the verify sandbox, result ignored, races cancel). (test: tests/solve.rs::rust_gate_appends_commands_and_formats_before_verify)
+- `rust_gate: false` changes nothing. (test: tests/solve.rs::rust_gate_off_leaves_commands_and_files_alone)
+
 ## Decision points (ADR-0018; `LocalKernel::with_decider`, default none)
 - Complexity (Score `complexity`, 5 levels `COMPLEXITY_LEVELS`, evidence title/goal/acceptance), asked
   once per node before routing, only when the planner said 1..=3. Routes on the decided level only if it
-  is at least planner + 2 with p >= 0.6; never lowers. Error -> planner value. The `decided` value
-  carries `planner`, `decided`, `routed`. (test: tests/solve.rs::complexity_check_only_raises, complexity_check_skips_high_planner_values)
+  is at least planner + 2 with p >= 0.8 (`COMPLEXITY_THRESHOLD`); never lowers. Error -> planner value. The `decided` value
+  carries `planner`, `decided`, `routed`. (test: tests/solve.rs::complexity_check_only_raises (pins 0.79 vs 0.8), complexity_check_skips_high_planner_values)
 - Escalate-or-replan (Choice `next_step`: `retry_higher` | `replan`; evidence goal, acceptance, reason,
   check tails) after each failed attempt that would escalate, only while the replan is unused.
   P(replan) >= 0.6 replans now; anything else, an error included, escalates as before. Value carries
@@ -72,6 +77,10 @@ removed on 2026-12-07; it had no implementation or user.
 - Both log `decided` (node set) in the request session; an error logs `{kind: error}` with p 0 and
   cost 0. Decision cost goes to `SolveOutcome.cost`, not to an attempt.
 - Decider calls (complexity, next_step) race `SolveOpts.cancel` and end the solve `Cancelled` (tests/solve.rs::cancel_during_complexity_question_returns_cancelled); the verifier judge already races it in the verify step.
+
+## Decisions
+- 2026-12-08: Rust gate in the kernel, because the 2026-12-08 eval (evals/results/2026-12-08-*-rescored.jsonl) had nodes verified by AOS that failed fmt and clippy.
+- 2026-12-08: complexity raise threshold 0.6 -> 0.8, because the eval routed a simple rename to opus at p=0.61 and 0.68 ($0.08 vs ~$0.003 on haiku).
 
 ## Not done (M3 gaps)
 - No parallelism (`max_concurrency`), no worktrees or integrator; all nodes share one workdir.

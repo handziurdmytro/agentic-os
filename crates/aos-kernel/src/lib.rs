@@ -46,7 +46,7 @@ pub const MAX_ESCALATIONS: usize = 2;
 
 pub const REPLAN_THRESHOLD: f64 = 0.6;
 
-pub const COMPLEXITY_THRESHOLD: f64 = 0.6;
+pub const COMPLEXITY_THRESHOLD: f64 = 0.8;
 
 pub const COMPLEXITY_LEVELS: [&str; 5] = [
     "1 trivial edit",
@@ -162,6 +162,32 @@ pub struct SolveOpts {
     pub max_turns: u32,
     pub max_output_tokens: u32,
     pub cancel: CancelToken,
+    pub rust_gate: bool,
+}
+
+pub const RUST_FMT_CHECK: &str = "cargo fmt --check";
+
+pub const RUST_CLIPPY_CHECK: &str = "cargo clippy --all-targets -- -D warnings";
+
+fn has_fmt_check(c: &str) -> bool {
+    let c = c.trim();
+    c.starts_with("cargo fmt") && c.contains("--check")
+}
+
+fn has_clippy_gate(c: &str) -> bool {
+    let c = c.trim();
+    c.starts_with("cargo clippy") && c.contains("-D warnings")
+}
+
+fn with_rust_gate(node: &TaskNode) -> TaskNode {
+    let mut n = node.clone();
+    if !n.verify.iter().any(|c| has_fmt_check(c)) {
+        n.verify.push(RUST_FMT_CHECK.to_owned());
+    }
+    if !n.verify.iter().any(|c| has_clippy_gate(c)) {
+        n.verify.push(RUST_CLIPPY_CHECK.to_owned());
+    }
+    n
 }
 
 impl SolveOpts {
@@ -171,6 +197,7 @@ impl SolveOpts {
             max_turns: 30,
             max_output_tokens: 16000,
             cancel: CancelToken::default(),
+            rust_gate: true,
         }
     }
 }
@@ -736,6 +763,12 @@ impl Run<'_> {
         choice: ModelChoice,
         previous: Option<&str>,
     ) -> std::result::Result<Tried, Stop> {
+        let rust_gate = self.opts.rust_gate
+            && std::path::Path::new(self.workdir)
+                .join("Cargo.toml")
+                .is_file();
+        let gated = rust_gate.then(|| with_rust_gate(node));
+        let node = gated.as_ref().unwrap_or(node);
         self.emit(
             Some(node.id.clone()),
             EventKind::NodeRouted {
@@ -799,6 +832,17 @@ impl Run<'_> {
         let mut checks = Vec::new();
         let verdict = if result.reason.is_empty() {
             let cancel = self.opts.cancel.clone();
+            if rust_gate {
+                tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => {
+                        result.reason = "cancelled".to_owned();
+                        self.record(&node.id, result).await?;
+                        return Err(Stop::Cancelled);
+                    }
+                    _ = self.deps.verifier.format(node, &self.deps.sandbox) => {}
+                }
+            }
             let verdict: Verdict = tokio::select! {
                 biased;
                 () = cancel.cancelled() => {

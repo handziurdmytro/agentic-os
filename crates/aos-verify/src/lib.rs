@@ -22,6 +22,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 pub const DEFAULT_TIMEOUT_SECS: u64 = 300;
 pub const DEFAULT_JUDGE_THRESHOLD: f64 = 0.5;
+pub const FORMAT_COMMAND: &str = "cargo fmt";
 const TAIL_BYTES: usize = 2048;
 const DIFF_BYTES: usize = 12_000;
 const DIFF_COMMAND: &str = "git status --short 2>/dev/null; git diff --no-color 2>/dev/null";
@@ -61,6 +62,14 @@ pub trait Verifier: Send + Sync {
         node: &'a TaskNode,
         sandbox: &'a SandboxId,
     ) -> BoxFuture<'a, Result<Verdict>>;
+
+    fn format<'a>(
+        &'a self,
+        _node: &'a TaskNode,
+        _sandbox: &'a SandboxId,
+    ) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
 }
 
 #[derive(Clone)]
@@ -290,6 +299,20 @@ pub fn tail(s: &str, max_bytes: usize) -> &str {
 }
 
 impl Verifier for CommandVerifier {
+    fn format<'a>(
+        &'a self,
+        node: &'a TaskNode,
+        sandbox: &'a SandboxId,
+    ) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            if self.needs_approval(node, 0, FORMAT_COMMAND).await.is_some() {
+                return Ok(());
+            }
+            self.check(sandbox, FORMAT_COMMAND).await?;
+            Ok(())
+        })
+    }
+
     fn verify<'a>(
         &'a self,
         node: &'a TaskNode,
