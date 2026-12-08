@@ -5,7 +5,7 @@ use std::sync::Arc;
 use aos_cli::app::{Deps, SandboxConfig};
 use aos_cli::approve::TerminalApprover;
 use aos_cli::args::SandboxChoice;
-use aos_cli::solve::{SolveRunOpts, solve_with};
+use aos_cli::solve::{JudgeChoice, SolveRunOpts, solve_with};
 use aos_core::{MicroUsd, ModelRef, ProviderId};
 use aos_model::fake::FakeProvider;
 use aos_model::{
@@ -36,12 +36,17 @@ fn reply(text: &str, cost: u64) -> aos_model::Result<ChatResponse> {
     })
 }
 
-async fn run(verify: &str) -> (i32, String) {
-    let fake = Arc::new(
+fn fake() -> Arc<FakeProvider> {
+    Arc::new(
         FakeProvider::new(ProviderId::new("anthropic").unwrap(), 0)
             .with_model("claude-opus-5-5", caps())
+            .with_model("claude-sonnet-5-5", caps())
             .with_model("claude-haiku-5-5", caps()),
-    );
+    )
+}
+
+async fn run(verify: &str) -> (i32, String) {
+    let fake = fake();
     let plan = json!({"nodes": [{
         "id": "a", "title": "check", "goal": "g", "acceptance": ["ok"],
         "verify": [verify], "complexity": 1, "risk": "low", "deps": []
@@ -58,6 +63,10 @@ async fn run(verify: &str) -> (i32, String) {
         .to_string(),
         0,
     ));
+    solve(fake, JudgeChoice::None).await
+}
+
+async fn solve(fake: Arc<FakeProvider>, judge: JudgeChoice) -> (i32, String) {
     let work = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     let deps = Deps {
@@ -77,6 +86,7 @@ async fn run(verify: &str) -> (i32, String) {
         workdir: work.path().to_path_buf(),
         planner_model: None,
         request: Some("req-cli".into()),
+        judge,
     };
     let mut out = Vec::new();
     let code = solve_with(
@@ -112,4 +122,42 @@ async fn solve_failure_exits_nonzero() {
     assert_eq!(code, 1, "{out}");
     assert!(out.contains("FAIL"), "{out}");
     assert!(out.contains("failed: verified 0/1"), "{out}");
+}
+
+#[tokio::test]
+async fn model_judge_runs_after_commands_and_is_priced() {
+    let fake = fake();
+    let plan = json!({"nodes": [{
+        "id": "a", "title": "check", "goal": "g", "acceptance": ["ok"],
+        "verify": ["true"], "complexity": 1, "risk": "low", "deps": []
+    }]});
+    fake.push(reply(&plan.to_string(), 1000));
+    fake.push(reply("done", 10));
+    fake.push(reply(r#"{"answer":true,"confidence":0.9}"#, 5));
+    let (code, out) = solve(fake.clone(), JudgeChoice::Model).await;
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("node a [claude-haiku-5-5/low] PASS cost $0.000015"),
+        "{out}"
+    );
+    let judged = &fake.requests()[2];
+    assert_eq!(judged.model.model, "claude-haiku-5-5");
+    assert!(judged.output_schema.is_some());
+}
+
+#[tokio::test]
+async fn model_judge_rejection_fails_the_node() {
+    let fake = fake();
+    let plan = json!({"nodes": [{
+        "id": "a", "title": "check", "goal": "g", "acceptance": ["ok"],
+        "verify": ["true"], "complexity": 1, "risk": "low", "deps": []
+    }]});
+    fake.push(reply(&plan.to_string(), 0));
+    for _ in 0..3 {
+        fake.push(reply("done", 0));
+        fake.push(reply(r#"{"answer":false,"confidence":0.95}"#, 0));
+    }
+    let (code, out) = solve(fake, JudgeChoice::Model).await;
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("the judge rejected"), "{out}");
 }

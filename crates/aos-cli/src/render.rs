@@ -59,6 +59,17 @@ pub fn render_event(ev: &Event, remaining: MicroUsd) -> Option<String> {
             Some(detail) => format!("run ended: {}: {detail}", reason_name(*reason)),
             None => format!("run ended: {}", reason_name(*reason)),
         }),
+        EventKind::Decided {
+            question,
+            backend,
+            value,
+            probability,
+            cost,
+        } => Some(format!(
+            "  judge {question} via {backend}: {} (p {probability:.2}), cost {}",
+            value.get("value").unwrap_or(value),
+            format_usd(*cost)
+        )),
         _ => None,
     }
 }

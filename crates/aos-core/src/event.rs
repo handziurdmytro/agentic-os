@@ -85,6 +85,13 @@ pub enum EventKind {
         call_id: String,
         record: ShellRecord,
     },
+    Decided {
+        question: String,
+        backend: String,
+        value: serde_json::Value,
+        probability: f64,
+        cost: MicroUsd,
+    },
     #[serde(other)]
     Unknown,
 }
@@ -216,6 +223,13 @@ mod tests {
                     reason: "writes inside the workdir".into(),
                 },
             },
+            EventKind::Decided {
+                question: "accept-1".into(),
+                backend: "jev:jev-1.14.0".into(),
+                value: serde_json::json!({"kind": "yes", "value": true}),
+                probability: 0.875,
+                cost: MicroUsd(3),
+            },
         ]
     }
 
@@ -251,6 +265,7 @@ mod tests {
                 "forked",
                 "user_message",
                 "shell_executed",
+                "decided",
             ]
         );
     }

@@ -19,6 +19,7 @@ aos-harness = { workspace = true }
 aos-store = { workspace = true }
 aos-tools = { workspace = true }
 aos-sandbox = { workspace = true }
+aos-jev = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

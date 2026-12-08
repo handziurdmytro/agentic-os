@@ -147,6 +147,12 @@ pub struct SolveArgs {
     #[arg(
         long,
         value_enum,
+        help = "Judge of acceptance criteria after the verify commands pass (default jev when JEV_API_KEY is set, else model)"
+    )]
+    pub judge: Option<crate::solve::JudgeChoice>,
+    #[arg(
+        long,
+        value_enum,
         default_value = "bwrap",
         help = "Where bash and the verify commands run; `none` is unconfined and every bash call then needs approval"
     )]
@@ -243,6 +249,8 @@ mod tests {
             "/w",
             "--planner-model",
             "claude-sonnet-5-5",
+            "--judge",
+            "none",
         ])
         .unwrap();
         let Command::Solve(a) = cli.command else {
@@ -250,6 +258,7 @@ mod tests {
         };
         assert_eq!(a.request, "do it");
         assert_eq!(a.planner_model.as_deref(), Some("claude-sonnet-5-5"));
+        assert_eq!(a.judge, Some(crate::solve::JudgeChoice::None));
         assert_eq!(a.sandbox, SandboxChoice::Bwrap);
     }
 

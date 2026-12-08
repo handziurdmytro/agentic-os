@@ -92,6 +92,7 @@ version = "0.0.1"
 dependencies = [
  "aos-core",
  "aos-harness",
+ "aos-jev",
  "aos-kernel",
  "aos-llm",
  "aos-model",
@@ -147,6 +148,20 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+]
+
+[[package]]
+name = "aos-jev"
+version = "0.0.1"
+dependencies = [
+ "aos-core",
+ "aos-model",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "wiremock",
 ]
 
 [[package]]
@@ -282,6 +297,7 @@ dependencies = [
  "aos-model",
  "aos-sandbox",
  "aos-tools",
+ "futures-util",
  "serde",
  "serde_json",
  "tempfile",

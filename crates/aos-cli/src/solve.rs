@@ -3,20 +3,44 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use aos_core::RequestId;
+use aos_core::{Effort, RequestId};
 use aos_harness::approval::Approver;
 use aos_kernel::{
     AgentFactory, KernelDeps, LocalKernel, Progress, SolveOpts, SolveOutcome, SolveStatus,
 };
-use aos_model::ModelProvider;
 use aos_model::spend::SpendLedger;
+use aos_model::{Decider, ModelDecider, ModelProvider};
 use aos_planner::LlmPlanner;
 use aos_router::PolicyRouter;
 use aos_store::EventLog;
-use aos_verify::{CommandVerifier, Unconfined};
+use aos_verify::{CommandVerifier, DEFAULT_JUDGE_THRESHOLD, Unconfined};
+use serde::{Deserialize, Serialize};
 
 use crate::app::{self, AppError, Deps, RunHooks, SandboxConfig};
 use crate::render::format_usd;
+
+pub const JUDGE_MODEL: &str = "claude-haiku-5-5";
+pub const HIGH_RISK_JUDGE_MODEL: &str = "claude-sonnet-5-5";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum JudgeChoice {
+    #[value(help = "Jev decision model (needs JEV_API_KEY); high-risk nodes use the model judge")]
+    Jev,
+    #[value(help = "Claude Haiku at low effort; high-risk nodes use Sonnet at medium effort")]
+    Model,
+    #[value(help = "Verify commands only")]
+    None,
+}
+
+impl JudgeChoice {
+    pub fn auto(lookup: impl Fn(&str) -> Option<String>) -> Self {
+        match lookup(aos_jev::API_KEY_ENV) {
+            Some(k) if !k.trim().is_empty() => JudgeChoice::Jev,
+            _ => JudgeChoice::Model,
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct SolveRunOpts {
@@ -24,6 +48,35 @@ pub struct SolveRunOpts {
     pub workdir: PathBuf,
     pub planner_model: Option<String>,
     pub request: Option<String>,
+    pub judge: JudgeChoice,
+}
+
+fn model_judge(
+    provider: &Arc<dyn ModelProvider>,
+    model: &str,
+    effort: Effort,
+) -> Result<Arc<dyn Decider>, AppError> {
+    let d = ModelDecider::new(provider.clone(), model, Some(effort))
+        .map_err(|e| AppError::InvalidArgument(format!("judge: {e}")))?;
+    Ok(Arc::new(d))
+}
+
+type JudgePair = (Arc<dyn Decider>, Arc<dyn Decider>);
+
+fn judge(choice: JudgeChoice, deps: &Deps) -> Result<Option<JudgePair>, AppError> {
+    if choice == JudgeChoice::None {
+        return Ok(None);
+    }
+    let high = model_judge(&deps.provider, HIGH_RISK_JUDGE_MODEL, Effort::Medium)?;
+    let low: Arc<dyn Decider> = match choice {
+        JudgeChoice::Jev => Arc::new(
+            aos_jev::JevDecider::from_env()
+                .map_err(|e| AppError::InvalidArgument(format!("judge: {e}")))?
+                .with_ledger(deps.ledger.clone()),
+        ),
+        _ => model_judge(&deps.provider, JUDGE_MODEL, Effort::Low)?,
+    };
+    Ok(Some((low, high)))
 }
 
 pub struct Prepared {
@@ -73,6 +126,9 @@ pub async fn prepare(
     let caps = deps.provider.clone();
     let router = PolicyRouter::new(move |m| caps.capabilities(m).is_some());
     let mut verifier = CommandVerifier::new(sandbox.clone());
+    if let Some((low, high)) = judge(opts.judge, deps)? {
+        verifier = verifier.with_judge(low, DEFAULT_JUDGE_THRESHOLD, high);
+    }
     if !app::bash_is_confined(cfg.choice, cfg.network) {
         verifier = verifier.unconfined(Unconfined {
             workdir: workdir.clone(),
@@ -249,6 +305,14 @@ mod tests {
     use super::*;
     use aos_core::{MicroUsd, NodeId};
     use aos_kernel::NodeResult;
+
+    #[test]
+    fn judge_defaults_to_jev_only_with_a_key() {
+        let with = |v: &'static str| move |k: &str| (k == "JEV_API_KEY").then(|| v.to_owned());
+        assert_eq!(JudgeChoice::auto(with("k")), JudgeChoice::Jev);
+        assert_eq!(JudgeChoice::auto(with(" ")), JudgeChoice::Model);
+        assert_eq!(JudgeChoice::auto(|_| None), JudgeChoice::Model);
+    }
 
     #[test]
     fn exit_code_follows_status() {

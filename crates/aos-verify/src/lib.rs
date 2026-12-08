@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use aos_core::{BoxFuture, TaskNode};
 use aos_harness::approval::{ApprovalRequest, Approver};
+use aos_model::{Decider, Decision, DecisionValue, Question};
 use aos_sandbox::{ExecRequest, Sandbox, SandboxId};
 use aos_tools::{Risk, shell_policy};
 use serde::{Deserialize, Serialize};
@@ -20,7 +21,10 @@ pub enum Error {
 pub type Result<T> = std::result::Result<T, Error>;
 
 pub const DEFAULT_TIMEOUT_SECS: u64 = 300;
+pub const DEFAULT_JUDGE_THRESHOLD: f64 = 0.5;
 const TAIL_BYTES: usize = 2048;
+const DIFF_BYTES: usize = 12_000;
+const DIFF_COMMAND: &str = "git status --short 2>/dev/null; git diff --no-color 2>/dev/null";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CheckResult {
@@ -29,12 +33,26 @@ pub struct CheckResult {
     pub output_tail: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Verdict {
     pub passed: bool,
     pub checks: Vec<CheckResult>,
     pub judge: Option<String>,
     pub reason: String,
+    #[serde(default)]
+    pub decisions: Vec<Decision>,
+}
+
+impl Verdict {
+    fn fail(checks: Vec<CheckResult>, reason: String) -> Self {
+        Self {
+            passed: false,
+            checks,
+            judge: None,
+            reason,
+            decisions: Vec::new(),
+        }
+    }
 }
 
 pub trait Verifier: Send + Sync {
@@ -52,10 +70,18 @@ pub struct Unconfined {
     pub approver: Option<Arc<dyn Approver>>,
 }
 
+#[derive(Clone)]
+pub struct Judge {
+    pub decider: Arc<dyn Decider>,
+    pub high_risk: Arc<dyn Decider>,
+    pub threshold: f64,
+}
+
 pub struct CommandVerifier {
     sandbox: Arc<dyn Sandbox>,
     timeout_secs: u64,
     unconfined: Option<Unconfined>,
+    judge: Option<Judge>,
 }
 
 impl CommandVerifier {
@@ -64,7 +90,110 @@ impl CommandVerifier {
             sandbox,
             timeout_secs: DEFAULT_TIMEOUT_SECS,
             unconfined: None,
+            judge: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_judge(
+        mut self,
+        decider: Arc<dyn Decider>,
+        threshold: f64,
+        high_risk: Arc<dyn Decider>,
+    ) -> Self {
+        self.judge = Some(Judge {
+            decider,
+            high_risk,
+            threshold,
+        });
+        self
+    }
+
+    async fn diff(&self, sandbox: &SandboxId) -> Result<String> {
+        let out = self
+            .sandbox
+            .exec(
+                sandbox,
+                ExecRequest {
+                    argv: vec!["sh".into(), "-c".into(), DIFF_COMMAND.to_owned()],
+                    cwd: PathBuf::from("."),
+                    timeout_secs: self.timeout_secs,
+                },
+            )
+            .await?;
+        Ok(head(&out.stdout, DIFF_BYTES).to_owned())
+    }
+
+    async fn judge(
+        &self,
+        judge: &Judge,
+        node: &TaskNode,
+        sandbox: &SandboxId,
+        checks: Vec<CheckResult>,
+    ) -> Result<Verdict> {
+        let decider = if node.risk == aos_core::Risk::High {
+            &judge.high_risk
+        } else {
+            &judge.decider
+        };
+        let diff = self.diff(sandbox).await?;
+        let mut evidence = vec![format!("Task goal:\n{}", node.goal)];
+        for c in &checks {
+            evidence.push(format!(
+                "Verify command `{}` passed; output tail:\n{}",
+                c.command, c.output_tail
+            ));
+        }
+        evidence.push(format!(
+            "Working tree changes (git status and diff):\n{diff}"
+        ));
+        let questions: Vec<Question> = node
+            .acceptance
+            .iter()
+            .enumerate()
+            .map(|(i, item)| {
+                Question::yes_no(
+                    format!("accept-{}", i + 1),
+                    format!(
+                        "Does the work shown in the evidence meet this acceptance criterion: {item}"
+                    ),
+                    "the criterion is met",
+                    "the criterion is not met or the evidence does not show it",
+                    evidence.clone(),
+                )
+            })
+            .collect();
+        let answers =
+            futures_util::future::join_all(questions.iter().map(|q| decider.decide(q))).await;
+        let mut decisions = Vec::with_capacity(answers.len());
+        let mut failed = Vec::new();
+        for ((q, item), answer) in questions.iter().zip(&node.acceptance).zip(answers) {
+            match answer {
+                Ok(d) => {
+                    let p_yes = match d.value {
+                        DecisionValue::Yes(_) => d.probability,
+                        _ => 0.0,
+                    };
+                    if p_yes < judge.threshold {
+                        failed.push(format!("{} ({item}): P(yes) {p_yes:.2}", q.name));
+                    }
+                    decisions.push(d);
+                }
+                Err(e) => failed.push(format!("{} ({item}): judge unavailable: {e}", q.name)),
+            }
+        }
+        let passed = failed.is_empty();
+        Ok(Verdict {
+            passed,
+            checks,
+            judge: Some(decider.name().to_owned()),
+            reason: if passed {
+                String::new()
+            } else {
+                format!("the judge rejected: {}", failed.join("; "))
+            },
+            decisions,
+        })
     }
 
     #[must_use]
@@ -138,6 +267,17 @@ impl CommandVerifier {
     }
 }
 
+pub fn head(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
 pub fn tail(s: &str, max_bytes: usize) -> &str {
     if s.len() <= max_bytes {
         return s;
@@ -157,12 +297,10 @@ impl Verifier for CommandVerifier {
     ) -> BoxFuture<'a, Result<Verdict>> {
         Box::pin(async move {
             if node.verify.is_empty() {
-                return Ok(Verdict {
-                    passed: false,
-                    checks: Vec::new(),
-                    judge: None,
-                    reason: "the node has no verify commands".to_owned(),
-                });
+                return Ok(Verdict::fail(
+                    Vec::new(),
+                    "the node has no verify commands".to_owned(),
+                ));
             }
             let mut checks = Vec::with_capacity(node.verify.len());
             for (index, command) in node.verify.iter().enumerate() {
@@ -172,12 +310,10 @@ impl Verifier for CommandVerifier {
                         passed: false,
                         output_tail: String::new(),
                     });
-                    return Ok(Verdict {
-                        passed: false,
+                    return Ok(Verdict::fail(
                         checks,
-                        judge: None,
-                        reason: format!("verify command needs approval: {why}"),
-                    });
+                        format!("verify command needs approval: {why}"),
+                    ));
                 }
                 let (check, status) = self.check(sandbox, command).await?;
                 if !check.passed {
@@ -186,20 +322,21 @@ impl Verifier for CommandVerifier {
                         check.output_tail
                     );
                     checks.push(check);
-                    return Ok(Verdict {
-                        passed: false,
-                        checks,
-                        judge: None,
-                        reason,
-                    });
+                    return Ok(Verdict::fail(checks, reason));
                 }
                 checks.push(check);
+            }
+            if let Some(judge) = &self.judge
+                && !node.acceptance.is_empty()
+            {
+                return self.judge(judge, node, sandbox, checks).await;
             }
             Ok(Verdict {
                 passed: true,
                 checks,
                 judge: None,
                 reason: String::new(),
+                decisions: Vec::new(),
             })
         })
     }
@@ -362,6 +499,86 @@ mod tests {
         let verdict = v.verify(&node(&["test -f a.txt"]), &id).await.unwrap();
         assert!(verdict.passed, "{verdict:?}");
         assert!(rec.seen.lock().unwrap().is_empty());
+    }
+
+    fn judged(
+        p_yes: f64,
+    ) -> (
+        Arc<aos_model::decide::FakeDecider>,
+        Arc<aos_model::decide::FakeDecider>,
+    ) {
+        (
+            Arc::new(aos_model::decide::FakeDecider::yes_with(
+                "low",
+                p_yes,
+                aos_core::MicroUsd(2),
+            )),
+            Arc::new(aos_model::decide::FakeDecider::yes_with(
+                "high",
+                0.99,
+                aos_core::MicroUsd(5),
+            )),
+        )
+    }
+
+    #[tokio::test]
+    async fn judge_asks_one_question_per_acceptance_item() {
+        let (_dir, v, id) = setup().await;
+        let (low, high) = judged(0.8);
+        let v = v.with_judge(low.clone(), DEFAULT_JUDGE_THRESHOLD, high.clone());
+        let mut n = node(&["echo built"]);
+        n.acceptance = vec!["a".into(), "b".into()];
+        let verdict = v.verify(&n, &id).await.unwrap();
+        assert!(verdict.passed, "{verdict:?}");
+        assert_eq!(verdict.judge.as_deref(), Some("low"));
+        assert_eq!(verdict.decisions.len(), 2);
+        let asked = low.questions();
+        assert_eq!(asked.len(), 2);
+        assert_eq!(asked[0].name, "accept-1");
+        assert!(asked[0].prompt.ends_with(": a"));
+        assert!(asked[0].evidence.iter().any(|e| e.contains("built")));
+        assert!(high.questions().is_empty());
+    }
+
+    #[tokio::test]
+    async fn judge_below_threshold_fails_and_high_risk_uses_other_decider() {
+        let (_dir, v, id) = setup().await;
+        let (low, high) = judged(0.3);
+        let v = v.with_judge(low.clone(), DEFAULT_JUDGE_THRESHOLD, high.clone());
+        let verdict = v.verify(&node(&["true"]), &id).await.unwrap();
+        assert!(!verdict.passed);
+        assert!(verdict.reason.contains("P(yes) 0.30"), "{}", verdict.reason);
+        let mut risky = node(&["true"]);
+        risky.risk = Risk::High;
+        let verdict = v.verify(&risky, &id).await.unwrap();
+        assert!(verdict.passed, "{verdict:?}");
+        assert_eq!(verdict.judge.as_deref(), Some("high"));
+    }
+
+    #[tokio::test]
+    async fn judge_error_fails_and_failed_command_skips_judge() {
+        let (_dir, v, id) = setup().await;
+        let broken = Arc::new(aos_model::decide::FakeDecider::new("broken", |_| {
+            Err(aos_model::Error::Busy("429".into()))
+        }));
+        let v = v.with_judge(broken.clone(), DEFAULT_JUDGE_THRESHOLD, broken.clone());
+        let verdict = v.verify(&node(&["true"]), &id).await.unwrap();
+        assert!(!verdict.passed);
+        assert!(
+            verdict.reason.contains("judge unavailable"),
+            "{}",
+            verdict.reason
+        );
+        let before = broken.questions().len();
+        let verdict = v.verify(&node(&["false"]), &id).await.unwrap();
+        assert!(!verdict.passed);
+        assert_eq!(broken.questions().len(), before);
+    }
+
+    #[test]
+    fn head_keeps_first_bytes_on_char_boundary() {
+        assert_eq!(head("abc", 5), "abc");
+        assert_eq!(head("aé", 2), "a");
     }
 
     #[test]

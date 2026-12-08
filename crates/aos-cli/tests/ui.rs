@@ -727,7 +727,7 @@ async fn solve_plans_runs_verifies_and_reports() {
     let (st, v) = ui
         .post(
             "/api/solve",
-            json!({"text": "make a.txt", "workdir": ui.work.path(), "planner_model": MODEL}),
+            json!({"text": "make a.txt", "workdir": ui.work.path(), "planner_model": MODEL, "judge": "none"}),
         )
         .await;
     assert_eq!(st, StatusCode::CREATED, "{v}");

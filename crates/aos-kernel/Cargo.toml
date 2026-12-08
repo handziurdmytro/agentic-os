@@ -17,13 +17,13 @@ aos-harness = { workspace = true }
 aos-verify = { workspace = true }
 aos-planner = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["macros", "sync"] }
 
 [dev-dependencies]
 aos-model = { workspace = true, features = ["fake"] }
 aos-tools = { workspace = true }
-serde_json = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 tempfile = { workspace = true }
 

@@ -443,6 +443,21 @@ impl Run<'_> {
                 }
                 v = self.deps.verifier.verify(node, &self.deps.sandbox) => v.map_err(Error::from)?,
             };
+            for d in &verdict.decisions {
+                result.cost = result.cost.saturating_add(d.cost);
+                self.outcome.cost = self.outcome.cost.saturating_add(d.cost);
+                self.emit(
+                    Some(node.id.clone()),
+                    EventKind::Decided {
+                        question: d.question.clone(),
+                        backend: d.backend.clone(),
+                        value: serde_json::to_value(&d.value).unwrap_or_default(),
+                        probability: d.probability,
+                        cost: d.cost,
+                    },
+                )
+                .await?;
+            }
             result.passed = verdict.passed;
             result.reason = verdict.reason;
             verdict.passed

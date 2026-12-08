@@ -113,6 +113,14 @@ struct Harness {
 }
 
 async fn harness(provider: Arc<dyn ModelProvider>, ledger: Arc<SpendLedger>) -> Harness {
+    harness_with(provider, ledger, None).await
+}
+
+async fn harness_with(
+    provider: Arc<dyn ModelProvider>,
+    ledger: Arc<SpendLedger>,
+    judge: Option<Arc<dyn aos_model::Decider>>,
+) -> Harness {
     let dir = tempfile::tempdir().unwrap();
     let workdir = dir.path().to_string_lossy().into_owned();
     let sandbox = Arc::new(LocalSandbox::default());
@@ -148,7 +156,10 @@ async fn harness(provider: Arc<dyn ModelProvider>, ledger: Arc<SpendLedger>) -> 
         router: Arc::new(PolicyRouter::new(move |m| {
             caps_provider.capabilities(m).is_some()
         })),
-        verifier: Arc::new(CommandVerifier::new(sandbox)),
+        verifier: Arc::new(match judge {
+            Some(j) => CommandVerifier::new(sandbox).with_judge(j.clone(), 0.5, j),
+            None => CommandVerifier::new(sandbox),
+        }),
         sandbox: id,
         log: log.clone(),
         ledger,
@@ -342,4 +353,46 @@ async fn cancelled_before_start_stops() {
         .unwrap();
     assert_eq!(out.status, SolveStatus::Cancelled);
     assert!(f.requests().is_empty());
+}
+
+#[tokio::test]
+async fn judge_decisions_are_logged_and_counted() {
+    let f = fake();
+    f.push(text(&plan(vec![node("a", &[], 1, "true")]), 100));
+    f.push(text("ok", 10));
+    let judge = Arc::new(aos_model::decide::FakeDecider::yes_with(
+        "jev:test",
+        0.9,
+        MicroUsd(7),
+    ));
+    let h = harness_with(f, ledger(5_000_000), Some(judge.clone())).await;
+    let (out, _) = solve(&h, "req-judge").await;
+    assert!(out.verified, "{out:?}");
+    assert_eq!(out.cost, MicroUsd(117));
+    assert_eq!(out.nodes[0].attempts[0].cost, MicroUsd(17));
+    let session = aos_core::SessionId::new("req-judge").unwrap();
+    let events = h.log.read(&session, 0).await.unwrap();
+    let decided: Vec<_> = events
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EventKind::Decided {
+                question,
+                backend,
+                probability,
+                cost,
+                ..
+            } => Some((question.clone(), backend.clone(), *probability, *cost)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        decided,
+        [(
+            "accept-1".to_owned(),
+            "jev:test".to_owned(),
+            0.9,
+            MicroUsd(7)
+        )]
+    );
+    assert_eq!(judge.questions().len(), 1);
 }

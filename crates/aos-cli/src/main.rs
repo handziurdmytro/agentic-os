@@ -130,6 +130,9 @@ async fn dispatch(cli: Cli) -> Result<i32, Failure> {
                 workdir: a.workdir,
                 planner_model: a.planner_model,
                 request: None,
+                judge: a
+                    .judge
+                    .unwrap_or_else(|| solve::JudgeChoice::auto(|k| std::env::var(k).ok())),
             };
             solve::solve_with(opts, &cfg, deps, &db, &mut out).await?
         }
@@ -142,12 +145,9 @@ async fn dispatch(cli: Cli) -> Result<i32, Failure> {
 
 #[tokio::main]
 async fn main() {
-    let code = match dispatch(Cli::parse()).await {
-        Ok(code) => code,
-        Err(f) => {
-            eprintln!("aos: {}", f.text);
-            f.code
-        }
-    };
+    let code = dispatch(Cli::parse()).await.unwrap_or_else(|f| {
+        eprintln!("aos: {}", f.text);
+        f.code
+    });
     std::process::exit(code);
 }

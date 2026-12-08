@@ -108,6 +108,8 @@ pub struct SolveRequest {
     pub workdir: String,
     #[serde(default)]
     pub planner_model: Option<String>,
+    #[serde(default)]
+    pub judge: Option<solve::JudgeChoice>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -547,6 +549,9 @@ impl UiState {
             workdir: workdir.clone(),
             planner_model: req.planner_model,
             request: Some(request.clone()),
+            judge: req
+                .judge
+                .unwrap_or_else(|| solve::JudgeChoice::auto(|k| std::env::var(k).ok())),
         };
         let prepared = solve::prepare(opts, &self.sandbox, &deps, &self.db, hooks).await?;
         let guard = self.register(&request, workdir, cancel.clone())?;

@@ -24,6 +24,7 @@ aos-harness = { path = "crates/aos-harness" }
 aos-verify = { path = "crates/aos-verify" }
 aos-planner = { path = "crates/aos-planner" }
 aos-kernel = { path = "crates/aos-kernel" }
+aos-jev = { path = "crates/aos-jev" }
 
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
