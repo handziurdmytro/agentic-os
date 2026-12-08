@@ -1,0 +1,13 @@
+diff --git a/src/ring.rs b/src/ring.rs
+index 8efbe1b..f89af73 100644
+--- a/src/ring.rs
++++ b/src/ring.rs
+@@ -52,7 +52,7 @@ impl<T> RingBuffer<T> {
+             self.len += 1;
+             None
+         } else {
+-            let index = (self.start + self.len - 1) % cap;
++            let index = self.start;
+             let evicted = self.slots[index].replace(item);
+             self.start = (self.start + 1) % cap;
+             evicted

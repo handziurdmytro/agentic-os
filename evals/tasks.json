@@ -28,7 +28,7 @@
       "prompt": "Registry is used from many tokio tasks and currently panics with a BorrowMutError. Make it safe to share across threads and tasks without holding a lock across an .await.",
       "check": ["cargo clippy -- -D clippy::await_holding_lock", "cargo test --test hidden_registry"] },
     { "id": "E09", "complexity": 4, "kind": "refactor", "fixture": "evals/fixtures/E09", "allowed_paths": ["src/**", "tests/**"],
-      "prompt": "Introduce a Clock trait (src/clock.rs) and inject it into the scheduler, cache and rate_limit modules instead of calling SystemTime::now() directly; add a FakeClock for tests.",
+      "prompt": "Introduce a Clock trait (src/clock.rs) and inject it into the scheduler, cache and rate_limit modules instead of calling SystemTime::now() directly; add a FakeClock for tests. Follow the API in CONVENTIONS.md.",
       "check": ["cargo test --test hidden_clock", "! rg 'SystemTime::now' src --glob '!clock.rs'"] },
     { "id": "E10", "complexity": 5, "kind": "debug", "fixture": "evals/fixtures/E10", "allowed_paths": ["src/**"],
       "prompt": "tests/shutdown.rs fails roughly once in 50 runs. Find the root cause and fix it; do not add sleeps or retries to the test.",

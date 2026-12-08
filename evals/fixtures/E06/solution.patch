@@ -1,0 +1,61 @@
+diff --git a/src/sse.rs b/src/sse.rs
+index c6cdf6f..34c22f8 100644
+--- a/src/sse.rs
++++ b/src/sse.rs
+@@ -8,6 +8,9 @@ pub struct Event {
+ #[derive(Debug, Default)]
+ pub struct SseParser {
+     buf: Vec<u8>,
++    event: Option<String>,
++    id: Option<String>,
++    data: Vec<String>,
+ }
+ 
+ impl SseParser {
+@@ -17,6 +20,45 @@ impl SseParser {
+ 
+     pub fn feed(&mut self, bytes: &[u8]) -> Vec<Event> {
+         self.buf.extend_from_slice(bytes);
+-        Vec::new()
++        let mut events = Vec::new();
++        while let Some(pos) = self.buf.iter().position(|&b| b == b'\n') {
++            let mut line: Vec<u8> = self.buf.drain(..=pos).collect();
++            line.pop();
++            if line.last() == Some(&b'\r') {
++                line.pop();
++            }
++            let line = String::from_utf8_lossy(&line).into_owned();
++            if let Some(event) = self.line(&line) {
++                events.push(event);
++            }
++        }
++        events
++    }
++
++    fn line(&mut self, line: &str) -> Option<Event> {
++        if line.is_empty() {
++            let has_data = !self.data.is_empty();
++            let event = Event {
++                event: self.event.take(),
++                data: self.data.join("\n"),
++                id: self.id.take(),
++            };
++            self.data.clear();
++            return has_data.then_some(event);
++        }
++        if line.starts_with(':') {
++            return None;
++        }
++        let (field, value) = match line.split_once(':') {
++            Some((field, value)) => (field, value.strip_prefix(' ').unwrap_or(value)),
++            None => (line, ""),
++        };
++        match field {
++            "event" => self.event = Some(value.to_string()),
++            "id" => self.id = Some(value.to_string()),
++            "data" => self.data.push(value.to_string()),
++            _ => {}
++        }
++        None
+     }
+ }

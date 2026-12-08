@@ -1,0 +1,13 @@
+[package]
+name = "e07"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+httpdate = "1"
+tokio = { version = "1", features = ["macros", "rt", "time"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt", "test-util", "time"] }
+
+[workspace]

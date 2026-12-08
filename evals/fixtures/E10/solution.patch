@@ -1,0 +1,73 @@
+diff --git a/src/worker.rs b/src/worker.rs
+index d5af9a7..4af0ab9 100644
+--- a/src/worker.rs
++++ b/src/worker.rs
+@@ -1,28 +1,20 @@
+-use std::sync::Arc;
+-use std::sync::atomic::{AtomicBool, Ordering};
+-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
++use std::sync::mpsc::{self, Receiver, Sender};
+ use std::thread::{self, JoinHandle};
+ 
+ type Job = Box<dyn FnOnce() + Send + 'static>;
+ 
+ #[derive(Debug)]
+ pub struct Worker {
+-    tx: Sender<Job>,
+-    stop: Arc<AtomicBool>,
++    tx: Option<Sender<Job>>,
+     handle: Option<JoinHandle<()>>,
+ }
+ 
+ impl Worker {
+     pub fn spawn() -> Worker {
+         let (tx, rx) = mpsc::channel::<Job>();
+-        let stop = Arc::new(AtomicBool::new(false));
+-        let handle = {
+-            let stop = stop.clone();
+-            thread::spawn(move || run(rx, stop))
+-        };
++        let handle = thread::spawn(move || run(rx));
+         Worker {
+-            tx,
+-            stop,
++            tx: Some(tx),
+             handle: Some(handle),
+         }
+     }
+@@ -31,28 +23,21 @@ impl Worker {
+     where
+         F: FnOnce() + Send + 'static,
+     {
+-        let _ = self.tx.send(Box::new(job));
++        if let Some(tx) = &self.tx {
++            let _ = tx.send(Box::new(job));
++        }
+     }
+ 
+     pub fn shutdown(mut self) {
+-        self.stop.store(true, Ordering::SeqCst);
++        self.tx.take();
+         if let Some(handle) = self.handle.take() {
+             let _ = handle.join();
+         }
+     }
+ }
+ 
+-fn run(rx: Receiver<Job>, stop: Arc<AtomicBool>) {
+-    loop {
+-        match rx.try_recv() {
+-            Ok(job) => job(),
+-            Err(TryRecvError::Empty) => {
+-                thread::yield_now();
+-                if stop.load(Ordering::SeqCst) {
+-                    break;
+-                }
+-            }
+-            Err(TryRecvError::Disconnected) => break,
+-        }
++fn run(rx: Receiver<Job>) {
++    while let Ok(job) = rx.recv() {
++        job();
+     }
+ }

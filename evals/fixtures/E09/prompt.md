@@ -1,0 +1,1 @@
+Introduce a Clock trait (src/clock.rs) and inject it into the scheduler, cache and rate_limit modules instead of calling SystemTime::now() directly; add a FakeClock for tests. Follow the API in CONVENTIONS.md.

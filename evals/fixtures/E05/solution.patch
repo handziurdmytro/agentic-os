@@ -1,0 +1,90 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index a50962d..f9eff31 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -4,5 +4,6 @@ version = "0.1.0"
+ edition = "2024"
+ 
+ [dependencies]
++thiserror = "2"
+ 
+ [workspace]
+diff --git a/src/store.rs b/src/store.rs
+index b39a44b..5ee3d04 100644
+--- a/src/store.rs
++++ b/src/store.rs
+@@ -1,19 +1,35 @@
+ use std::collections::BTreeMap;
+ 
++use thiserror::Error;
++
++#[derive(Debug, Error, PartialEq, Eq)]
++pub enum StoreError {
++    #[error("malformed line without '=': {0}")]
++    MalformedLine(String),
++    #[error("missing key: {0}")]
++    MissingKey(String),
++    #[error("value of {key} is not an integer: {value}")]
++    NotAnInteger { key: String, value: String },
++    #[error("store is empty")]
++    Empty,
++}
++
+ #[derive(Debug, Clone, Default)]
+ pub struct Store {
+     items: BTreeMap<String, String>,
+ }
+ 
+ impl Store {
+-    pub fn load(text: &str) -> Result<Store, String> {
++    pub fn load(text: &str) -> Result<Store, StoreError> {
+         let mut items = BTreeMap::new();
+         for line in text.lines() {
+             let line = line.trim();
+             if line.is_empty() || line.starts_with('#') {
+                 continue;
+             }
+-            let (key, value) = line.split_once('=').unwrap();
++            let (key, value) = line
++                .split_once('=')
++                .ok_or_else(|| StoreError::MalformedLine(line.to_string()))?;
+             items.insert(key.trim().to_string(), value.trim().to_string());
+         }
+         Ok(Store { items })
+@@ -27,12 +43,18 @@ impl Store {
+         self.items.is_empty()
+     }
+ 
+-    pub fn get_int(&self, key: &str) -> Result<i64, String> {
+-        let raw = self.items.get(key).unwrap();
+-        Ok(raw.parse::<i64>().unwrap())
++    pub fn get_int(&self, key: &str) -> Result<i64, StoreError> {
++        let raw = self
++            .items
++            .get(key)
++            .ok_or_else(|| StoreError::MissingKey(key.to_string()))?;
++        raw.parse::<i64>().map_err(|_| StoreError::NotAnInteger {
++            key: key.to_string(),
++            value: raw.clone(),
++        })
+     }
+ 
+-    pub fn sum(&self, keys: &[&str]) -> Result<i64, String> {
++    pub fn sum(&self, keys: &[&str]) -> Result<i64, StoreError> {
+         let mut total = 0;
+         for key in keys {
+             total += self.get_int(key)?;
+@@ -40,7 +62,11 @@ impl Store {
+         Ok(total)
+     }
+ 
+-    pub fn first_key(&self) -> Result<&str, String> {
+-        Ok(self.items.keys().next().unwrap().as_str())
++    pub fn first_key(&self) -> Result<&str, StoreError> {
++        self.items
++            .keys()
++            .next()
++            .map(String::as_str)
++            .ok_or(StoreError::Empty)
+     }
+ }

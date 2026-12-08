@@ -1,0 +1,1 @@
+Implement retry_with_backoff in src/retry.rs: exponential backoff with a cap and jitter, honour Retry-After (seconds or HTTP-date) on 429/529/5xx, stop after max_attempts, never retry 4xx other than 408/409/429.

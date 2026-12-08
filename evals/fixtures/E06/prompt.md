@@ -1,0 +1,1 @@
+Implement the incremental SSE parser in src/sse.rs: feed(bytes) returns complete events. Handle CRLF and LF, multi-line data fields, comments, UTF-8 code points split across chunks, and ignore unknown fields.

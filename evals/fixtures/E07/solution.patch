@@ -1,0 +1,58 @@
+diff --git a/src/retry.rs b/src/retry.rs
+index 8a10a84..9927d01 100644
+--- a/src/retry.rs
++++ b/src/retry.rs
+@@ -1,5 +1,7 @@
++use std::collections::hash_map::RandomState;
+ use std::future::Future;
+-use std::time::Duration;
++use std::hash::{BuildHasher, Hasher};
++use std::time::{Duration, SystemTime};
+ 
+ #[derive(Debug, Clone, PartialEq, Eq)]
+ pub struct Response {
+@@ -35,6 +37,42 @@ where
+     F: FnMut() -> Fut,
+     Fut: Future<Output = Response>,
+ {
+-    let _ = policy.max_attempts;
+-    op().await
++    let mut attempt = 1;
++    loop {
++        let response = op().await;
++        if attempt >= policy.max_attempts || !is_retryable(response.status) {
++            return response;
++        }
++        let delay = server_delay(&response).unwrap_or_else(|| backoff(policy, attempt));
++        tokio::time::sleep(delay).await;
++        attempt += 1;
++    }
++}
++
++fn is_retryable(status: u16) -> bool {
++    matches!(status, 408 | 409 | 429 | 529) || (500..600).contains(&status)
++}
++
++fn server_delay(response: &Response) -> Option<Duration> {
++    let honoured = response.status == 429 || response.status == 529 || response.status >= 500;
++    if !honoured {
++        return None;
++    }
++    let value = response.retry_after.as_deref()?.trim();
++    if let Ok(seconds) = value.parse::<u64>() {
++        return Some(Duration::from_secs(seconds));
++    }
++    let date = httpdate::parse_http_date(value).ok()?;
++    date.duration_since(SystemTime::now()).ok()
++}
++
++fn backoff(policy: &RetryPolicy, attempt: u32) -> Duration {
++    let factor = 2u32.saturating_pow(attempt - 1);
++    let ceiling = policy
++        .base_delay
++        .saturating_mul(factor)
++        .min(policy.max_delay);
++    let half = ceiling / 2;
++    let span = half.as_nanos() as u64 + 1;
++    half + Duration::from_nanos(RandomState::new().build_hasher().finish() % span)
+ }

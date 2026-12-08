@@ -1,0 +1,69 @@
+diff --git a/src/registry.rs b/src/registry.rs
+index 4936c4a..e3cd015 100644
+--- a/src/registry.rs
++++ b/src/registry.rs
+@@ -1,5 +1,5 @@
+-use std::cell::RefCell;
+ use std::collections::HashMap;
++use std::sync::{Mutex, MutexGuard};
+ 
+ #[derive(Debug, Default)]
+ struct Inner {
+@@ -10,7 +10,7 @@ struct Inner {
+ 
+ #[derive(Debug, Default)]
+ pub struct Registry {
+-    inner: RefCell<Inner>,
++    inner: Mutex<Inner>,
+ }
+ 
+ impl Registry {
+@@ -18,24 +18,31 @@ impl Registry {
+         Registry::default()
+     }
+ 
++    fn lock(&self) -> MutexGuard<'_, Inner> {
++        self.inner.lock().unwrap_or_else(|e| e.into_inner())
++    }
++
+     pub async fn register(&self, name: &str) -> u64 {
+-        let mut inner = self.inner.borrow_mut();
+-        let next = inner.next;
+-        let id = *inner.ids.entry(name.to_string()).or_insert(next);
+-        if id == next {
+-            inner.next += 1;
+-        }
++        let id = {
++            let mut inner = self.lock();
++            let next = inner.next;
++            let id = *inner.ids.entry(name.to_string()).or_insert(next);
++            if id == next {
++                inner.next += 1;
++            }
++            id
++        };
+         tokio::task::yield_now().await;
+-        inner.registrations += 1;
++        self.lock().registrations += 1;
+         id
+     }
+ 
+     pub fn get(&self, name: &str) -> Option<u64> {
+-        self.inner.borrow().ids.get(name).copied()
++        self.lock().ids.get(name).copied()
+     }
+ 
+     pub fn len(&self) -> usize {
+-        self.inner.borrow().ids.len()
++        self.lock().ids.len()
+     }
+ 
+     pub fn is_empty(&self) -> bool {
+@@ -43,6 +50,6 @@ impl Registry {
+     }
+ 
+     pub fn registrations(&self) -> u64 {
+-        self.inner.borrow().registrations
++        self.lock().registrations
+     }
+ }
