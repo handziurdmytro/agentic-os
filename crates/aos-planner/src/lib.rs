@@ -62,6 +62,8 @@ pub struct PlanRequest {
     pub request: RequestId,
     pub text: String,
     pub budget: Budget,
+    #[serde(default)]
+    pub passed: Vec<NodeId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -516,7 +518,8 @@ impl Planner for LlmPlanner {
                 "Request:\n{}\n\nDecompose it into task nodes.",
                 request.text
             );
-            self.ask(&request.request, prompt, &BTreeSet::new()).await
+            let passed: BTreeSet<NodeId> = request.passed.iter().cloned().collect();
+            self.ask(&request.request, prompt, &passed).await
         })
     }
 
@@ -563,8 +566,13 @@ Plan all the remaining work as a new graph. Use new ids that differ from all ids
                 request.reason,
                 or_none(pending)
             );
-            let external: BTreeSet<NodeId> =
-                request.graph.nodes.iter().map(|n| n.id.clone()).collect();
+            let external: BTreeSet<NodeId> = request
+                .graph
+                .nodes
+                .iter()
+                .map(|n| n.id.clone())
+                .chain(request.plan.passed.iter().cloned())
+                .collect();
             let mut plan = self.ask(&request.plan.request, prompt, &external).await?;
             for node in &mut plan.graph.nodes {
                 node.deps.retain(|d| {
@@ -630,6 +638,7 @@ mod tests {
             request: RequestId::new("r1").unwrap(),
             text: "make it so".into(),
             budget: Budget::default(),
+            passed: Vec::new(),
         }
     }
 
@@ -835,6 +844,23 @@ mod tests {
             panic!("expected text");
         };
         assert!(text.contains("boom"));
+    }
+
+    #[tokio::test]
+    async fn plan_may_depend_on_earlier_passed_nodes_but_not_reuse_their_ids() {
+        let f = fake();
+        f.push(reply(&plan_text(vec![node_json("a", &[])]), 1));
+        f.push(reply(&plan_text(vec![node_json("b", &["a"])]), 1));
+        let planner = LlmPlanner::new(f.clone()).unwrap();
+        let mut request = req();
+        request.passed = vec![NodeId::new("a").unwrap()];
+        let plan = planner.plan(request).await.unwrap();
+        assert_eq!(plan.graph.nodes[0].deps, vec![NodeId::new("a").unwrap()]);
+        assert_eq!(f.requests().len(), 2);
+        let Part::Text { text } = &f.requests()[1].messages[2].parts[0] else {
+            panic!("expected text");
+        };
+        assert!(text.contains("duplicate node id a"), "{text}");
     }
 
     #[test]

@@ -164,10 +164,21 @@ pub struct ResumeArgs {
 
 #[derive(Debug, Args)]
 pub struct SolveArgs {
-    #[arg(help = "The request to plan and solve")]
+    #[arg(help = "The request to plan and solve, or with --follow-up the follow-up message")]
     pub request: String,
-    #[arg(long, help = "Directory every node works in and is verified in")]
-    pub workdir: PathBuf,
+    #[arg(
+        long,
+        required_unless_present = "follow_up",
+        conflicts_with = "follow_up",
+        help = "Directory every node works in and is verified in"
+    )]
+    pub workdir: Option<PathBuf>,
+    #[arg(
+        long,
+        value_name = "REQUEST",
+        help = "Continue an ended request with a new planning round in the same request session and workdir; the earlier spend counts toward the cap"
+    )]
+    pub follow_up: Option<String>,
     #[arg(
         long,
         help = "Planner model id (default claude-opus-5-5 at high effort; sonnet runs at medium)"
@@ -306,6 +317,18 @@ mod tests {
             panic!("expected solve");
         };
         assert_eq!(a.router, crate::solve::RouterChoice::Policy);
+        let cli =
+            Cli::try_parse_from(["aos", "solve", "--follow-up", "req-1", "add a test"]).unwrap();
+        let Command::Solve(a) = cli.command else {
+            panic!("expected solve");
+        };
+        assert_eq!(a.follow_up.as_deref(), Some("req-1"));
+        assert_eq!(a.request, "add a test");
+        assert!(a.workdir.is_none());
+        assert!(
+            Cli::try_parse_from(["aos", "solve", "--follow-up", "r", "x", "--workdir", "/w"])
+                .is_err()
+        );
     }
 
     #[test]

@@ -63,6 +63,18 @@ pub struct SolveRunOpts {
     pub request: Option<String>,
     pub judge: JudgeChoice,
     pub router: RouterChoice,
+    pub follow_up: bool,
+}
+
+pub async fn follow_up_workdir(db: &Path, request: &str) -> Result<PathBuf, AppError> {
+    let id = RequestId::new(request).map_err(|e| AppError::InvalidArgument(e.to_string()))?;
+    let log = app::open_log(db).await?;
+    match aos_kernel::request_workdir(log.as_ref(), &id).await? {
+        Some(w) => Ok(PathBuf::from(w)),
+        None => Err(AppError::InvalidArgument(format!(
+            "request {request} logs no workdir: it predates the workdir field and ran no attempt"
+        ))),
+    }
 }
 
 fn model_judge(
@@ -129,6 +141,11 @@ pub async fn prepare(
     }
     let workdir = app::canonical_workdir(&opts.workdir)?;
     app::check_db_outside(db, &workdir)?;
+    if opts.follow_up && opts.request.is_none() {
+        return Err(AppError::InvalidArgument(
+            "a follow-up needs the request id".to_owned(),
+        ));
+    }
     let request = RequestId::new(opts.request.unwrap_or_else(new_request_id))
         .map_err(|e| AppError::InvalidArgument(e.to_string()))?;
     let planner = match opts.planner_model.filter(|m| !m.is_empty()) {
@@ -292,9 +309,11 @@ pub async fn solve_with(
     out: &mut (dyn Write + Send),
 ) -> Result<i32, AppError> {
     let prepared = prepare(opts.clone(), cfg, &deps, db, RunHooks::default()).await?;
+    let follow_up = opts.follow_up;
     writeln!(
         out,
-        "request {}, judge {}, budget {}, db {}",
+        "{}request {}, judge {}, budget {}, db {}",
+        if follow_up { "follow-up of " } else { "" },
         prepared.request,
         prepared.judge,
         format_usd(deps.ledger.limit().cap),
@@ -304,7 +323,7 @@ pub async fn solve_with(
         path: PathBuf::from("<output>"),
         kind: e.kind(),
     })?;
-    let shared = Mutex::new((&mut *out, 0usize, false));
+    let shared = Mutex::new((&mut *out, 0usize, false, None::<usize>));
     let observer = |p: Progress<'_>| {
         let Ok(mut guard) = shared.lock() else {
             return;
@@ -320,10 +339,18 @@ pub async fn solve_with(
                 return;
             }
         };
-        let (w, printed, planned) = &mut *guard;
-        if !*planned && !o.nodes.is_empty() {
+        let (w, printed, planned, base) = &mut *guard;
+        let base = *base.get_or_insert_with(|| {
+            if follow_up {
+                *printed = o.nodes.iter().map(|n| n.attempts.len()).sum();
+                o.nodes.len()
+            } else {
+                0
+            }
+        });
+        if !*planned && o.nodes.len() > base {
             *planned = true;
-            let ids: Vec<&str> = o.nodes.iter().map(|n| n.id.as_str()).collect();
+            let ids: Vec<&str> = o.nodes[base..].iter().map(|n| n.id.as_str()).collect();
             let _ = writeln!(w, "plan: {} nodes: {}", ids.len(), ids.join(", "));
         }
         let attempts: Vec<(&str, &aos_kernel::AttemptResult)> = o
@@ -354,10 +381,17 @@ pub async fn solve_with(
             cancel.cancel();
         }
     });
-    let outcome = prepared
-        .kernel
-        .solve(&opts.text, &prepared.workdir, solve_opts, &observer)
-        .await;
+    let outcome = if follow_up {
+        prepared
+            .kernel
+            .follow_up(&opts.text, &prepared.workdir, solve_opts, &observer)
+            .await
+    } else {
+        prepared
+            .kernel
+            .solve(&opts.text, &prepared.workdir, solve_opts, &observer)
+            .await
+    };
     ctrl_c.abort();
     let outcome = outcome?;
     writeln!(out, "{}", summary_line(&outcome)).map_err(|e| AppError::Io {

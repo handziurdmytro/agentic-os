@@ -16,6 +16,7 @@ aos stats [--db PATH] [--json]
 aos stats import <DB>... [--db PATH]
 aos solve <REQUEST> --workdir <DIR> [--planner-model ID] [--judge jev|model|none] [--router policy|stats] [--db PATH]
         [--sandbox bwrap|none] [--ro-path PATH]... [--network] [--allow-cmd PREFIX]...
+aos solve --follow-up <REQUEST_ID> <MESSAGE> [same options, no --workdir]
 ```
 
 ## aos solve
@@ -49,6 +50,21 @@ Output: the plan, one line per attempt (`node <id> [<model>/<effort>] PASS|FAIL 
 (`request_received`, `node_routed`, `decided` per judge question, `verified`, `run_ended`) are logged under the request id;
 attempt sessions are `<request>-<node>-<n>` (`aos events` reads both). Exit 0 iff every node
 verified; 3 when the budget ran out; 130 on Ctrl-C; 1 otherwise.
+
+### Follow-ups
+
+`aos solve --follow-up <REQUEST_ID> "<message>"` continues an ended request (its log ends with
+`run_ended`; a running or interrupted one is refused) in the same request session and the same
+workdir, read from `request_received.workdir` (requests logged before that field: the first
+attempt session's `session_started.workdir`); `--workdir` is not accepted. It logs
+`follow_up_received {text}`, charges the earlier rounds' cost to the new ledger before any model
+call (if that alone exceeds `AOS_MAX_SPEND_USD` the round ends `budget_exceeded`), and plans a new
+round from the original request, the earlier follow-ups, the earlier nodes with their pass state,
+and the message. New node ids must differ from every earlier id and may depend only on earlier
+nodes that passed; anything else is an invalid plan. Earlier nodes that did not pass are marked
+`replaced`; the round then runs, escalates and re-plans like a first round and ends with its own
+`run_ended`. The outcome lists all rounds; `verified` means every node that is not replaced passed.
+Output lists only the new round's plan and attempts; the summary counts all rounds (ADR-0021).
 
 ## Sandbox modes
 
@@ -184,6 +200,7 @@ in a shadow repo under `<db dir>/checkpoints/`; the workdir's own `.git` is neve
 | POST | `/api/sessions/{id}/rollback` | `{at_seq, text?}` → 201 `{session, changes, started}`; 400 when not a point, no checkpoint, or `text` at a point that does not need a message; 409 when a run is live on the workdir |
 | POST | `/api/solve` | `{text, workdir, planner_model?, judge?, router?}` (`judge`: `jev`, `model` or `none`, default as `aos solve`; `router`: `policy` or `stats`, default `stats`) → 201 `{request}`; runs like `aos solve` in the background; stop it with `POST /api/sessions/{request}/stop`; approvals appear under the request id |
 | GET | `/api/stats` | `{buckets, picks}` as in `aos stats --json`; costs in micro-USD |
+| POST | `/api/requests/{id}/message` | `{text, planner_model?, judge?, router?}` → 202 `{request}`; a follow-up round of an ended request, as `aos solve --follow-up`, in the background; `GET /api/requests/{id}` and the request session's stream show it live; 400 empty text, 404 unknown request, 409 while the request runs or when its log does not end with `run_ended` |
 | GET | `/api/requests` | `[{id, text, status, verified, cost, started_at_unix_ms}]`, newest first, request sessions only |
 | GET | `/api/requests/{id}` | The solve outcome so far: `{request, status, nodes: [{id, title, passed, replaced, attempts: [{session, model, effort, passed, cost, reason}]}], verified, cost, detail}`; `status` is `planning`, `running`, `verified`, `failed`, `budget_exceeded` or `cancelled`; rebuilt from the event log when the request is not live, so it survives a restart; 404 for unknown ids and non-request sessions |
 

@@ -116,6 +116,17 @@ pub struct SolveRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FollowUpRequest {
+    pub text: String,
+    #[serde(default)]
+    pub planner_model: Option<String>,
+    #[serde(default)]
+    pub judge: Option<solve::JudgeChoice>,
+    #[serde(default)]
+    pub router: Option<solve::RouterChoice>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RollbackRequest {
     pub at_seq: u64,
     #[serde(default)]
@@ -592,12 +603,78 @@ impl UiState {
                 .judge
                 .unwrap_or_else(|| solve::JudgeChoice::auto(|k| std::env::var(k).ok())),
             router: req.router.unwrap_or_default(),
+            follow_up: false,
         };
         let prepared = solve::prepare(opts, &self.sandbox, &deps, &self.db, hooks).await?;
         let guard = self.register(&request, workdir, cancel.clone())?;
-        lock(&self.requests).insert(request.clone(), SolveOutcome::new(prepared.request.clone()));
+        let initial = SolveOutcome::new(prepared.request.clone());
+        self.spawn_solve(prepared, guard, cancel, text, false, initial);
+        Ok(request)
+    }
+
+    pub async fn follow_up(&self, id: &str, req: FollowUpRequest) -> Result<String, UiError> {
+        if req.text.trim().is_empty() {
+            return Err(UiError::BadRequest("text is empty".to_owned()));
+        }
+        let session = session_id(id)?;
+        if self.is_live(id) {
+            return Err(UiError::Conflict(format!("request {id} is running")));
+        }
+        let events = self.log.read(&session, 0).await.map_err(internal)?;
+        let Some(EventKind::RequestReceived { request, .. }) = events.first().map(|e| &e.kind)
+        else {
+            return Err(UiError::NotFound(format!("request {id} not found")));
+        };
+        if !matches!(
+            events.last().map(|e| &e.kind),
+            Some(EventKind::RunEnded { .. })
+        ) {
+            return Err(UiError::Conflict(format!(
+                "request {id} has not ended: it is running elsewhere or was interrupted"
+            )));
+        }
+        let initial = outcome_from_events(request, &events);
+        let workdir = aos_kernel::request_workdir(self.log.as_ref(), request)
+            .await
+            .map_err(internal)?
+            .ok_or_else(|| {
+                UiError::BadRequest(format!("request {id} logs no workdir to continue in"))
+            })?;
+        let workdir = app::canonical_workdir(Path::new(&workdir))?;
+        app::check_db_outside(&self.db, &workdir)?;
+        let cancel = CancelToken::default();
+        let hooks = self.hooks(&workdir, &cancel)?;
+        let deps = self.deps(id)?;
+        let text = req.text.clone();
+        let opts = SolveRunOpts {
+            text: req.text,
+            workdir: workdir.clone(),
+            planner_model: req.planner_model,
+            request: Some(id.to_owned()),
+            judge: req
+                .judge
+                .unwrap_or_else(|| solve::JudgeChoice::auto(|k| std::env::var(k).ok())),
+            router: req.router.unwrap_or_default(),
+            follow_up: true,
+        };
+        let prepared = solve::prepare(opts, &self.sandbox, &deps, &self.db, hooks).await?;
+        let guard = self.register(id, workdir, cancel.clone())?;
+        self.spawn_solve(prepared, guard, cancel, text, true, initial);
+        Ok(id.to_owned())
+    }
+
+    fn spawn_solve(
+        &self,
+        prepared: solve::Prepared,
+        guard: LiveGuard,
+        cancel: CancelToken,
+        text: String,
+        follow_up: bool,
+        initial: SolveOutcome,
+    ) {
+        let id = prepared.request.to_string();
+        lock(&self.requests).insert(id.clone(), initial);
         let requests = self.requests.clone();
-        let id = request.clone();
         tokio::spawn(async move {
             let observer = |p: Progress<'_>| {
                 if let Progress::Outcome(o) = p {
@@ -606,10 +683,17 @@ impl UiState {
             };
             let mut opts = SolveOpts::new(prepared.request.clone());
             opts.cancel = cancel;
-            let result = prepared
-                .kernel
-                .solve(&text, &prepared.workdir, opts, &observer)
-                .await;
+            let result = if follow_up {
+                prepared
+                    .kernel
+                    .follow_up(&text, &prepared.workdir, opts, &observer)
+                    .await
+            } else {
+                prepared
+                    .kernel
+                    .solve(&text, &prepared.workdir, opts, &observer)
+                    .await
+            };
             if let Err(e) = result {
                 eprintln!("aos ui: request {id}: {e}");
                 if let Some(o) = lock(&requests).get_mut(&id) {
@@ -619,7 +703,6 @@ impl UiState {
             }
             drop(guard);
         });
-        Ok(request)
     }
 
     fn live_outcome(&self, id: &str) -> Option<SolveOutcome> {
@@ -633,7 +716,8 @@ impl UiState {
         let session = session_id(id)?;
         let events = self.log.read(&session, 0).await.map_err(internal)?;
         let not_found = || UiError::NotFound(format!("request {id} not found"));
-        let Some(EventKind::RequestReceived { request, text }) = events.first().map(|e| &e.kind)
+        let Some(EventKind::RequestReceived { request, text, .. }) =
+            events.first().map(|e| &e.kind)
         else {
             return Err(not_found());
         };

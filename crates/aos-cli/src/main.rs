@@ -126,11 +126,17 @@ async fn dispatch(cli: Cli) -> Result<i32, Failure> {
                 network: a.network,
                 allow_cmds: a.allow_cmds,
             };
+            let workdir = match (&a.follow_up, a.workdir) {
+                (Some(request), _) => solve::follow_up_workdir(&db, request).await?,
+                (None, Some(w)) => w,
+                (None, None) => return Err(config("--workdir is required".to_owned())),
+            };
             let opts = SolveRunOpts {
                 text: a.request,
-                workdir: a.workdir,
+                workdir,
                 planner_model: a.planner_model,
-                request: None,
+                follow_up: a.follow_up.is_some(),
+                request: a.follow_up,
                 judge: a
                     .judge
                     .unwrap_or_else(|| solve::JudgeChoice::auto(|k| std::env::var(k).ok())),

@@ -1367,3 +1367,198 @@ async fn unknown_pricing_does_not_skip_any_rung() {
     let routed = sources(request_events(&h, "req-fit-nopricing").await);
     assert_eq!(routed[0].0, "policy");
 }
+
+async fn follow_up(h: &Harness, request: &str, msg: &str) -> aos_kernel::Result<SolveOutcome> {
+    let mut opts = SolveOpts::new(RequestId::new(request).unwrap());
+    opts.attempt_input_tokens = 0;
+    opts.max_output_tokens = 1;
+    h.kernel.follow_up(msg, &h.workdir, opts, &|_| {}).await
+}
+
+fn planner_text(f: &FakeProvider, index: usize) -> String {
+    let Part::Text { text } = &f.requests()[index].messages[0].parts[0] else {
+        panic!("expected text");
+    };
+    text.clone()
+}
+
+#[tokio::test]
+async fn follow_up_after_a_verified_request_runs_a_new_round_in_the_same_session() {
+    let f = fake();
+    f.push(text(&plan(vec![node("a", &[], 1, "true")]), 100));
+    f.push(text("done a", 10));
+    let l = ledger(5_000_000);
+    let h = harness(f.clone(), l.clone()).await;
+    let (first, _) = solve_cheap(&h, "req-fu1").await;
+    assert!(first.verified && first.cost == MicroUsd(110));
+    f.push(text(&plan(vec![node("b", &["a"], 1, "true")]), 50));
+    f.push(text("done b", 20));
+    let out = follow_up(&h, "req-fu1", "also add b").await.unwrap();
+    assert_eq!(out.status, SolveStatus::Verified, "{out:?}");
+    assert!(out.verified);
+    assert_eq!(out.cost, MicroUsd(180));
+    assert_eq!(l.charged(), MicroUsd(110));
+    let ids: Vec<&str> = out.nodes.iter().map(|n| n.id.as_str()).collect();
+    assert_eq!(ids, ["a", "b"]);
+    assert_eq!(out.nodes[1].attempts[0].session.as_str(), "req-fu1-b-1");
+    let asked = planner_text(&f, 2);
+    assert!(
+        asked.contains("Original request:\nbuild the thing"),
+        "{asked}"
+    );
+    assert!(asked.contains("- a: node a (passed)"), "{asked}");
+    assert!(asked.contains("Follow-up request"), "{asked}");
+    assert!(asked.contains("also add b"), "{asked}");
+    let events = request_events(&h, "req-fu1").await;
+    assert!(events.iter().enumerate().all(|(i, e)| e.seq == i as u64));
+    let kinds: Vec<&str> = events
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EventKind::RequestReceived { .. } => Some("received"),
+            EventKind::FollowUpReceived { .. } => Some("follow_up"),
+            EventKind::Planned { .. } => Some("planned"),
+            EventKind::RunEnded { .. } => Some("ended"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "received",
+            "planned",
+            "ended",
+            "follow_up",
+            "planned",
+            "ended"
+        ]
+    );
+    assert_eq!(
+        aos_kernel::outcome_from_events(&RequestId::new("req-fu1").unwrap(), &events),
+        out
+    );
+}
+
+#[tokio::test]
+async fn follow_up_after_a_failed_request_replaces_the_failed_nodes() {
+    let f = fake();
+    let h = harness(f.clone(), ledger(5_000_000)).await;
+    failed_request(&f, &h, "req-fu2").await;
+    f.push(text(&plan(vec![node("c", &[], 1, "true")]), 0));
+    f.push(text("ok", 1));
+    let out = follow_up(&h, "req-fu2", "try it another way")
+        .await
+        .unwrap();
+    assert!(out.verified, "{out:?}");
+    assert_eq!(out.detail, None);
+    assert!(out.nodes[0].replaced && out.nodes[1].replaced);
+    assert!(out.nodes[2].passed && !out.nodes[2].replaced);
+    assert_eq!(out.counted().count(), 1);
+    let events = request_events(&h, "req-fu2").await;
+    assert_eq!(
+        aos_kernel::outcome_from_events(&RequestId::new("req-fu2").unwrap(), &events),
+        out
+    );
+}
+
+async fn failed_request(f: &FakeProvider, h: &Harness, request: &str) {
+    f.push(text(&plan(vec![node("a", &[], 4, "false")]), 0));
+    for _ in 0..3 {
+        f.push(text("tried", 1));
+    }
+    f.push(text(&plan(vec![node("a2", &[], 5, "false")]), 0));
+    for _ in 0..2 {
+        f.push(text("tried again", 1));
+    }
+    let (first, _) = solve(h, request).await;
+    assert_eq!(first.status, SolveStatus::Failed);
+}
+
+#[tokio::test]
+async fn follow_up_plan_reusing_an_earlier_id_is_an_invalid_plan() {
+    let f = fake();
+    let h = harness(f.clone(), ledger(5_000_000)).await;
+    failed_request(&f, &h, "req-fu3").await;
+    let before = f.requests().len();
+    f.push(text(&plan(vec![node("a", &[], 1, "true")]), 7));
+    let out = follow_up(&h, "req-fu3", "more").await.unwrap();
+    assert_eq!(out.status, SolveStatus::Failed, "{out:?}");
+    assert!(!out.verified);
+    let detail = out.detail.clone().unwrap_or_default();
+    assert!(detail.contains("invalid plan"), "{detail}");
+    assert!(detail.contains("duplicate node id a"), "{detail}");
+    assert_eq!(f.requests().len(), before + 1);
+    let events = request_events(&h, "req-fu3").await;
+    assert!(matches!(
+        events[events.len() - 2].kind,
+        EventKind::Planned {
+            accepted: false,
+            ..
+        }
+    ));
+    assert_eq!(
+        aos_kernel::outcome_from_events(&RequestId::new("req-fu3").unwrap(), &events),
+        out
+    );
+}
+
+#[tokio::test]
+async fn follow_up_refuses_unknown_and_unfinished_requests() {
+    let f = fake();
+    let h = harness(f.clone(), ledger(5_000_000)).await;
+    let err = follow_up(&h, "req-none", "x").await.unwrap_err();
+    assert!(
+        matches!(err, aos_kernel::Error::RequestNotFound(_)),
+        "{err}"
+    );
+    h.log
+        .append(vec![aos_core::Event {
+            session: aos_core::SessionId::new("req-open").unwrap(),
+            seq: 0,
+            at_unix_ms: 1,
+            node: None,
+            kind: EventKind::RequestReceived {
+                request: RequestId::new("req-open").unwrap(),
+                text: "t".into(),
+                workdir: h.workdir.clone(),
+            },
+        }])
+        .await
+        .unwrap();
+    let err = follow_up(&h, "req-open", "x").await.unwrap_err();
+    assert!(
+        matches!(err, aos_kernel::Error::RequestNotEnded(_)),
+        "{err}"
+    );
+    assert!(f.requests().is_empty());
+}
+
+#[tokio::test]
+async fn follow_up_whose_earlier_cost_exceeds_the_cap_ends_on_the_budget() {
+    let f = fake();
+    f.push(text(&plan(vec![node("a", &[], 1, "true")]), 100));
+    f.push(text("done a", 10));
+    let h = harness(f.clone(), ledger(100)).await;
+    let (first, _) = solve_cheap(&h, "req-fu4").await;
+    assert!(first.verified && first.cost == MicroUsd(110));
+    let out = follow_up(&h, "req-fu4", "more").await.unwrap();
+    assert_eq!(out.status, SolveStatus::BudgetExceeded, "{out:?}");
+    assert_eq!(f.requests().len(), 2);
+    let events = request_events(&h, "req-fu4").await;
+    assert_eq!(
+        aos_kernel::outcome_from_events(&RequestId::new("req-fu4").unwrap(), &events),
+        out
+    );
+}
+
+#[tokio::test]
+async fn request_received_carries_the_workdir() {
+    let f = fake();
+    f.push(text(&plan(vec![node("a", &[], 1, "true")]), 0));
+    f.push(text("done a", 0));
+    let h = harness(f, ledger(5_000_000)).await;
+    solve_cheap(&h, "req-fu5").await;
+    let found = aos_kernel::request_workdir(h.log.as_ref(), &RequestId::new("req-fu5").unwrap())
+        .await
+        .unwrap();
+    assert_eq!(found.as_deref(), Some(h.workdir.as_str()));
+}

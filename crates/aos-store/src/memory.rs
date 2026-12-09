@@ -5,18 +5,12 @@ use aos_core::{BoxFuture, Event, SessionId};
 
 use crate::{EventLog, Result, check_batch};
 
-/// In-memory [`EventLog`] with no I/O; its futures complete on the first poll, so no runtime is
-/// needed (test: src/memory.rs::tests::append_then_read_in_order).
-/// Invariant: a session's events are stored in seq order, gap-free from 0, and a batch is either
-/// fully stored or not at all (test: src/memory.rs::tests::non_contiguous_batch_rejected_atomically).
 #[derive(Debug, Default)]
 pub struct MemoryEventLog {
     sessions: Mutex<HashMap<SessionId, Vec<Event>>>,
 }
 
 impl MemoryEventLog {
-    /// A poisoned lock is recovered: every mutation is validated before it touches the map, so a
-    /// panic leaves no half-appended batch (unchecked).
     fn lock(&self) -> MutexGuard<'_, HashMap<SessionId, Vec<Event>>> {
         self.sessions.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -95,6 +89,7 @@ mod tests {
             kind: EventKind::RequestReceived {
                 request: RequestId::new("req-1").unwrap(),
                 text: format!("event {seq}"),
+                workdir: String::new(),
             },
         }
     }

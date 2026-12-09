@@ -17,6 +17,8 @@ pub enum EventKind {
     RequestReceived {
         request: RequestId,
         text: String,
+        #[serde(default)]
+        workdir: String,
     },
     NodeRouted {
         choice: Option<ModelChoice>,
@@ -124,6 +126,9 @@ pub enum EventKind {
         interrupted: bool,
         #[serde(default)]
         budget: MicroUsd,
+    },
+    FollowUpReceived {
+        text: String,
     },
     #[serde(other)]
     Unknown,
@@ -292,6 +297,14 @@ mod tests {
                 interrupted: false,
                 budget: MicroUsd(150_000),
             },
+            EventKind::FollowUpReceived {
+                text: "also add a test".into(),
+            },
+            EventKind::RequestReceived {
+                request: RequestId::new("req-1").unwrap(),
+                text: "build it".into(),
+                workdir: "/work/repo".into(),
+            },
         ]
     }
 
@@ -330,6 +343,8 @@ mod tests {
                 "decided",
                 "planned",
                 "attempt_recorded",
+                "follow_up_received",
+                "request_received",
             ]
         );
     }
@@ -368,6 +383,28 @@ mod tests {
                 advisor: None,
                 interrupted: false,
                 budget: MicroUsd(0),
+            }
+        );
+    }
+
+    #[test]
+    fn follow_up_and_request_without_workdir_deserialize() {
+        let raw = r#"{"type":"request_received","request":"r","text":"t"}"#;
+        let kind: EventKind = serde_json::from_str(raw).unwrap();
+        assert_eq!(
+            kind,
+            EventKind::RequestReceived {
+                request: RequestId::new("r").unwrap(),
+                text: "t".into(),
+                workdir: String::new(),
+            }
+        );
+        let raw = r#"{"type":"follow_up_received","text":"more","extra":1}"#;
+        let kind: EventKind = serde_json::from_str(raw).unwrap();
+        assert_eq!(
+            kind,
+            EventKind::FollowUpReceived {
+                text: "more".into()
             }
         );
     }

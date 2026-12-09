@@ -18,6 +18,7 @@ fn event(seq: u64) -> Event {
         kind: EventKind::RequestReceived {
             request: RequestId::new("req-1").unwrap(),
             text: format!("event {seq}"),
+            workdir: String::new(),
         },
     }
 }
@@ -281,6 +282,7 @@ fn event_in(session: &str, seq: u64) -> Event {
         kind: EventKind::RequestReceived {
             request: RequestId::new("req-1").unwrap(),
             text: "t".into(),
+            workdir: String::new(),
         },
     }
 }

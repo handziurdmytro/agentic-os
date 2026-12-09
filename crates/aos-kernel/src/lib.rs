@@ -40,6 +40,10 @@ pub enum Error {
     NoModelRung,
     #[error("request session {0} already has events")]
     RequestExists(RequestId),
+    #[error("request {0} not found")]
+    RequestNotFound(RequestId),
+    #[error("request {0} has not ended: it is still running or was interrupted")]
+    RequestNotEnded(RequestId),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -123,6 +127,17 @@ impl SolveOutcome {
 
     fn node_mut(&mut self, id: &NodeId) -> Option<&mut NodeResult> {
         self.nodes.iter_mut().rev().find(|n| &n.id == id)
+    }
+
+    fn start_round(&mut self) {
+        for n in &mut self.nodes {
+            if !n.passed {
+                n.replaced = true;
+            }
+        }
+        self.status = SolveStatus::Planning;
+        self.verified = false;
+        self.detail = None;
     }
 
     fn add_nodes(&mut self, graph: &TaskGraph) {
@@ -298,6 +313,8 @@ struct Run<'a> {
     session: SessionId,
     seq: u64,
     outcome: SolveOutcome,
+    earlier: BTreeSet<NodeId>,
+    earlier_passed: BTreeSet<NodeId>,
 }
 
 struct AttemptTag {
@@ -500,6 +517,10 @@ pub fn outcome_from_events(request: &RequestId, events: &[Event]) -> SolveOutcom
                     n.passed = *passed;
                 }
             }
+            EventKind::FollowUpReceived { .. } => {
+                ended = false;
+                outcome.start_round();
+            }
             EventKind::RunEnded { reason, detail } => {
                 ended = true;
                 outcome.detail = detail.clone();
@@ -523,6 +544,78 @@ pub fn outcome_from_events(request: &RequestId, events: &[Event]) -> SolveOutcom
     outcome.verified =
         outcome.status == SolveStatus::Verified && outcome.counted().all(|n| n.passed);
     outcome
+}
+
+fn check_plan(
+    graph: &TaskGraph,
+    taken: &BTreeSet<NodeId>,
+    done: &BTreeSet<NodeId>,
+) -> std::result::Result<(), Vec<String>> {
+    let mut issues: Vec<String> = match aos_planner::validate_against(graph, taken) {
+        Ok(()) => Vec::new(),
+        Err(errors) => errors.iter().map(ToString::to_string).collect(),
+    };
+    for n in &graph.nodes {
+        for d in &n.deps {
+            if taken.contains(d) && !done.contains(d) {
+                issues.push(format!(
+                    "node {} depends on earlier node {d}, which did not pass",
+                    n.id
+                ));
+            }
+        }
+    }
+    if issues.is_empty() {
+        Ok(())
+    } else {
+        Err(issues)
+    }
+}
+
+fn follow_up_text(
+    original: &str,
+    earlier: &[String],
+    outcome: &SolveOutcome,
+    text: &str,
+) -> String {
+    let mut t = format!("Original request:\n{original}\n");
+    if !earlier.is_empty() {
+        t.push_str("\nEarlier follow-ups, in order:\n");
+        for f in earlier {
+            t.push_str(&format!("- {f}\n"));
+        }
+    }
+    t.push_str("\nNodes already run for this request (their ids are taken: give new nodes new ids; deps may name only passed nodes):\n");
+    for n in &outcome.nodes {
+        let state = if n.passed { "passed" } else { "not passed" };
+        t.push_str(&format!("- {}: {} ({state})\n", n.id, n.title));
+    }
+    t.push_str(&format!(
+        "\nFollow-up request (plan only the work it asks for, on top of what passed):\n{text}\n"
+    ));
+    t
+}
+
+pub async fn request_workdir(log: &dyn EventLog, request: &RequestId) -> Result<Option<String>> {
+    let session = SessionId::new(request.as_str()).map_err(|e| Error::BadId(e.to_string()))?;
+    let events = log.read(&session, 0).await?;
+    let Some(EventKind::RequestReceived { workdir, .. }) = events.first().map(|e| &e.kind) else {
+        return Err(Error::RequestNotFound(request.clone()));
+    };
+    if !workdir.is_empty() {
+        return Ok(Some(workdir.clone()));
+    }
+    for e in &events {
+        if let EventKind::AttemptRecorded { session, .. } = &e.kind {
+            let attempt = log.read(session, 0).await?;
+            if let Some(EventKind::SessionStarted { workdir, .. }) =
+                attempt.first().map(|e| &e.kind)
+            {
+                return Ok(Some(workdir.clone()));
+            }
+        }
+    }
+    Ok(None)
 }
 
 fn now_ms() -> i64 {
@@ -675,6 +768,29 @@ impl Run<'_> {
         Ok(replan)
     }
 
+    async fn finish(mut self, result: std::result::Result<(), Stop>) -> Result<SolveOutcome> {
+        let (status, reason, detail) = match result {
+            Ok(()) => (SolveStatus::Verified, RunEndReason::Completed, None),
+            Err(Stop::Cancelled) => (SolveStatus::Cancelled, RunEndReason::Cancelled, None),
+            Err(Stop::Budget(d)) => (
+                SolveStatus::BudgetExceeded,
+                RunEndReason::BudgetExceeded,
+                Some(d),
+            ),
+            Err(Stop::Failed(d)) => (SolveStatus::Failed, RunEndReason::Error, Some(d)),
+        };
+        self.outcome.status = status;
+        self.outcome.verified =
+            status == SolveStatus::Verified && self.outcome.counted().all(|n| n.passed);
+        self.outcome.detail = detail.clone();
+        let ended = self
+            .emit(None, EventKind::RunEnded { reason, detail })
+            .await;
+        self.publish();
+        ended?;
+        Ok(self.outcome)
+    }
+
     fn publish(&self) {
         (self.observer)(Progress::Outcome(&self.outcome));
     }
@@ -694,6 +810,7 @@ impl Run<'_> {
             request: self.opts.request.clone(),
             text: self.text.to_owned(),
             budget: Budget::default(),
+            passed: self.earlier_passed.iter().cloned().collect(),
         }
     }
 
@@ -707,20 +824,17 @@ impl Run<'_> {
         };
         self.outcome.cost = self.outcome.cost.saturating_add(planned.cost);
         let mut graph = planned.graph;
-        let valid = aos_planner::validate(&graph);
+        let valid = check_plan(&graph, &self.earlier, &self.earlier_passed);
         self.emit(
             None,
             planned_event(&graph, planned.cost, false, valid.is_ok()),
         )
         .await?;
-        valid.map_err(|errors| {
-            let text: Vec<String> = errors.iter().map(ToString::to_string).collect();
-            Stop::Failed(format!("invalid plan: {}", text.join("; ")))
-        })?;
+        valid.map_err(|issues| Stop::Failed(format!("invalid plan: {}", issues.join("; "))))?;
         self.outcome.add_nodes(&graph);
         self.outcome.status = SolveStatus::Running;
         self.publish();
-        let mut done: BTreeSet<NodeId> = BTreeSet::new();
+        let mut done: BTreeSet<NodeId> = self.earlier_passed.clone();
         let mut replanned = false;
         while let Some(node) = graph.ready(&done).first().map(|n| (*n).clone()) {
             match self.run_node(&node, replanned).await? {
@@ -749,15 +863,15 @@ impl Run<'_> {
                         p = self.deps.planner.replan(request) => p.map_err(Error::from)?,
                     };
                     self.outcome.cost = self.outcome.cost.saturating_add(plan.cost);
-                    let valid = aos_planner::validate_against(&plan.graph, &done);
+                    let taken: BTreeSet<NodeId> = done.union(&self.earlier).cloned().collect();
+                    let valid = check_plan(&plan.graph, &taken, &done);
                     self.emit(
                         None,
                         planned_event(&plan.graph, plan.cost, true, valid.is_ok()),
                     )
                     .await?;
-                    valid.map_err(|errors| {
-                        let text: Vec<String> = errors.iter().map(ToString::to_string).collect();
-                        Stop::Failed(format!("invalid re-plan: {}", text.join("; ")))
+                    valid.map_err(|issues| {
+                        Stop::Failed(format!("invalid re-plan: {}", issues.join("; ")))
                     })?;
                     for n in &mut self.outcome.nodes {
                         if !n.passed {
@@ -1120,33 +1234,93 @@ impl LocalKernel {
             session,
             seq: 0,
             outcome: SolveOutcome::new(opts.request.clone()),
+            earlier: BTreeSet::new(),
+            earlier_passed: BTreeSet::new(),
         };
         run.emit(
             None,
             EventKind::RequestReceived {
                 request: opts.request.clone(),
                 text: text.to_owned(),
+                workdir: workdir.to_owned(),
             },
         )
         .await?;
         run.publish();
-        let (status, reason, detail) = match run.drive().await {
-            Ok(()) => (SolveStatus::Verified, RunEndReason::Completed, None),
-            Err(Stop::Cancelled) => (SolveStatus::Cancelled, RunEndReason::Cancelled, None),
-            Err(Stop::Budget(d)) => (
-                SolveStatus::BudgetExceeded,
-                RunEndReason::BudgetExceeded,
-                Some(d),
-            ),
-            Err(Stop::Failed(d)) => (SolveStatus::Failed, RunEndReason::Error, Some(d)),
+        let result = run.drive().await;
+        run.finish(result).await
+    }
+
+    pub async fn follow_up(
+        &self,
+        text: &str,
+        workdir: &str,
+        opts: SolveOpts,
+        observer: Observer<'_>,
+    ) -> Result<SolveOutcome> {
+        let session =
+            SessionId::new(opts.request.as_str()).map_err(|e| Error::BadId(e.to_string()))?;
+        let events = self.deps.log.read(&session, 0).await?;
+        let Some(EventKind::RequestReceived { text: original, .. }) =
+            events.first().map(|e| &e.kind)
+        else {
+            return Err(Error::RequestNotFound(opts.request.clone()));
         };
-        run.outcome.status = status;
-        run.outcome.verified =
-            status == SolveStatus::Verified && run.outcome.counted().all(|n| n.passed);
-        run.outcome.detail = detail.clone();
-        let ended = run.emit(None, EventKind::RunEnded { reason, detail }).await;
+        let Some(last) = events
+            .last()
+            .filter(|e| matches!(e.kind, EventKind::RunEnded { .. }))
+        else {
+            return Err(Error::RequestNotEnded(opts.request.clone()));
+        };
+        let earlier_texts: Vec<String> = events
+            .iter()
+            .filter_map(|e| match &e.kind {
+                EventKind::FollowUpReceived { text } => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        let mut outcome = outcome_from_events(&opts.request, &events);
+        let prior = outcome.cost;
+        let plan_text = follow_up_text(original, &earlier_texts, &outcome, text);
+        let earlier = outcome.nodes.iter().map(|n| n.id.clone()).collect();
+        let earlier_passed = outcome
+            .nodes
+            .iter()
+            .filter(|n| n.passed && !n.replaced)
+            .map(|n| n.id.clone())
+            .collect();
+        outcome.start_round();
+        let mut run = Run {
+            deps: &self.deps,
+            opts: &opts,
+            text: &plan_text,
+            workdir,
+            observer,
+            decider: self.decider.clone(),
+            session,
+            seq: last.seq + 1,
+            outcome,
+            earlier,
+            earlier_passed,
+        };
+        run.emit(
+            None,
+            EventKind::FollowUpReceived {
+                text: text.to_owned(),
+            },
+        )
+        .await?;
         run.publish();
-        ended?;
-        Ok(run.outcome)
+        let result = match self.deps.ledger.reserve_unmetered(prior) {
+            Ok(r) => {
+                r.settle(prior);
+                run.drive().await
+            }
+            Err(e) => Err(Stop::Budget(format!(
+                "the earlier rounds of this request already spent {}: {e}",
+                usd(prior)
+            ))),
+        };
+        run.finish(result).await
     }
 }

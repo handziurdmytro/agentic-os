@@ -4,11 +4,11 @@ type: module
 title: aos-cli
 summary: Binary `aos`: run, resume, events, solve (with Jev/model judge) and `aos ui`; bubblewrap default, bash Reversible when confined; composition root for Anthropic and Jev.
 tags: [module, cli, sandbox]
-related: [aos-kernel, aos-api, aos-ui, aos-harness, aos-tools, aos-store, aos-model, aos-llm-provider, aos-jev, aos-verify, aos-sandbox, adr-0009-provider-neutral-model-seam, adr-0011-per-run-spend-ledger, adr-0014-irreversible-tool-approval-and-sandbox-policy, adr-0015-spend-carried-across-resume, adr-0018-jev-first-for-typed-judgments, resume-sandbox-flags-not-logged]
+related: [aos-kernel, aos-api, aos-ui, adr-0021-request-follow-ups, aos-harness, aos-tools, aos-store, aos-model, aos-llm-provider, aos-jev, aos-verify, aos-sandbox, adr-0009-provider-neutral-model-seam, adr-0011-per-run-spend-ledger, adr-0014-irreversible-tool-approval-and-sandbox-policy, adr-0015-spend-carried-across-resume, adr-0018-jev-first-for-typed-judgments, resume-sandbox-flags-not-logged]
 sources: [crates/aos-cli/src/lib.rs, crates/aos-cli/src/main.rs, crates/aos-cli/src/app.rs, crates/aos-cli/src/args.rs, crates/aos-cli/src/approve.rs, crates/aos-cli/src/render.rs, crates/aos-cli/src/solve.rs, crates/aos-cli/src/stats.rs, crates/aos-cli/tests/stats.rs, crates/aos-cli/src/ui.rs, crates/aos-cli/README.md, crates/aos-cli/Cargo.toml, crates/aos-cli/tests/e2e.rs, crates/aos-cli/tests/solve.rs, crates/aos-cli/tests/fixtures, tasks/T-0050.json, tasks/T-0051.json, tasks/T-0052.json]
 status: active
 confidence: verified
-last_verified: 2026-12-09@4b17ea9
+last_verified: 2026-12-09@030c17d
 ---
 # aos-cli
 
@@ -82,9 +82,7 @@ the network.
   - The library `resume_task` wrapper defaults to `SandboxChoice::None`. Only tests/e2e.rs calls it, so
     the library default is unconfined while the CLI default is bwrap.
   - No test covers the bubblewrap-unavailable path (`AppError::SandboxUnavailable`, exit 2).
-- `Target` (`InProcess` | `Remote { url }`, lib.rs) is defined but unused in the crate (rg, T-0061,
-  2026-12-04). Inferred: reserved for a remote mode over aos-api. Keep or remove is open.
-- No live run exists: tests/e2e.rs (T-0051) uses wiremock, so a real-key run is still owner-only.
+- `Target` (`InProcess` | `Remote { url }`, lib.rs) is unused in the crate (rg, T-0061, 2026-12-04); inferred: reserved for a remote mode over aos-api. No live run exists either: tests/e2e.rs uses wiremock (T-0051).
 
 ## Decisions (cheap to reverse)
 - Approval prompt and errors go to stderr; stdout stays free for the final outcome — T-0049, 2026-11-30.
@@ -115,6 +113,7 @@ the network.
 - `aos stats [--db PATH] [--json]` (`stats.rs::show`): table of buckets (kind, complexity, rung `tier/effort+advisor`, n, pass rate, mean cost USD) then per (kind, complexity) the pick of a default `StatsRouter` over an all-usable ladder with exploration off (source, expected cost, n); kinds with complexity outside 1-5 get no pick; empty db prints `no observations yet` (test: tests/stats.rs::stats_prints_buckets_and_picks_as_a_table, tests/stats.rs::stats_json_matches_the_report, tests/stats.rs::stats_on_an_empty_database_says_so). `GET /api/stats` returns the same `StatsReport`.
 - `--router policy|stats` (default `stats`; optional `router` in `POST /api/solve`): `prepare` aggregates `routing_observations()` of the same db into a `StatsRouter` over the policy, so an empty db routes by policy (2026-12-09, M4 part B; test: tests/solve.rs::solve_with_an_empty_db_routes_by_policy).
 - 2026-12-08: default db stays `$XDG_STATE_HOME`-based for all commands (M4 part A).
+- 2026-12-09 (ADR-0021): `aos solve --follow-up <REQUEST> "<text>"` (flag, not a subcommand, so all solve options stay; conflicts with `--workdir`) runs `LocalKernel::follow_up` in the workdir from `aos_kernel::request_workdir` (`solve::follow_up_workdir`); output shows only the new round's plan and attempts. `POST /api/requests/{id}/message` shares `prepare` and `spawn_solve` with `/api/solve`. (test: tests/solve.rs::follow_up_continues_the_request_in_its_workdir, tests/ui.rs::follow_up_message_runs_a_new_round_of_an_ended_request)
 
 ## Status
 M2 (`run`, `resume`, `events`) + M3 (`solve` with planner/router/verifier/judge, `ui`). Plain lines, no TUI. Tests offline (wiremock + FakeProvider); user docs in `crates/aos-cli/README.md`.

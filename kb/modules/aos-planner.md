@@ -35,6 +35,8 @@ Seam: `Planner` (plan, replan) returning `Plan {graph, cost}`; `validate`, `vali
   remaining work with fresh ids; deps may name passed nodes (validated with `validate_against`
   and the old ids as external), deps on old non-passed nodes are dropped. (test: src/lib.rs::tests::replan_keeps_deps_on_passed_nodes_only)
 
+- `PlanRequest.passed` (`#[serde(default)]`, 2026-12-09, ADR-0021): earlier passed node ids of a follow-up round; `plan` validates against them (deps allowed, reuse is a DuplicateId and retries) and `replan` adds them to its external ids. (test: src/lib.rs::tests::plan_may_depend_on_earlier_passed_nodes_but_not_reuse_their_ids)
+
 ## validate
 - Reports: Empty, TooManyNodes (> 8), DuplicateId, UnknownDep, Cycle (Kahn; lists the nodes left
   on a cycle or behind one), NoVerify, NoAcceptance. Unknown variants deserialize to `Unknown`.

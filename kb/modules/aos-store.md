@@ -46,6 +46,7 @@ failures; `UnsupportedSchema` by `SqliteEventLog::open`. `MemoryEventLog` return
   runtime: they drive futures with a no-op-waker `block_on` (pattern in `aos-model/src/fake.rs::tests`).
 - A poisoned lock is recovered with `PoisonError::into_inner`. Not yet tested (open, see T-0038 follow-ups).
 - Insert happens only after `check_batch` passes, so a rejected batch leaves no empty session entry.
+- A session's events are stored in seq order, gap-free from 0; a batch is fully stored or not at all (test: crates/aos-store/src/memory.rs::tests::non_contiguous_batch_rejected_atomically, crates/aos-store/src/memory.rs::tests::append_then_read_in_order). Moved from the code docs 2026-12-09.
 - Always compiled, not behind a feature: the workspace gate would skip a feature-gated test
   (gotcha feature-gated-tests-skipped-by-workspace).
 - Seven tests in `memory::tests`: append_then_read_in_order, wrong_first_seq_conflicts,

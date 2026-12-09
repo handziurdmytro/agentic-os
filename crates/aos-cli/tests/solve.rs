@@ -107,6 +107,7 @@ async fn solve_at(
         request: Some("req-cli".into()),
         judge,
         router,
+        follow_up: false,
     };
     let mut out = Vec::new();
     let code = solve_with(
@@ -275,4 +276,72 @@ async fn solve_with_an_empty_db_routes_by_policy() {
         assert!(out.contains("node a [claude-haiku-5-5/low] PASS"), "{out}");
         assert_eq!(routed_sources(&db).await, ["policy"]);
     }
+}
+
+#[tokio::test]
+async fn follow_up_continues_the_request_in_its_workdir() {
+    let fake = fake();
+    let node = |id: &str, deps: &[&str]| {
+        json!({"nodes": [{
+            "id": id, "title": format!("node {id}"), "goal": "g", "acceptance": ["ok"],
+            "verify": ["true"], "complexity": 1, "risk": "low", "deps": deps
+        }]})
+        .to_string()
+    };
+    fake.push(reply(&node("a", &[]), 1000));
+    fake.push(reply("done", 10));
+    fake.push(reply(&node("b", &["a"]), 500));
+    fake.push(reply("done", 20));
+    let state = tempfile::tempdir().unwrap();
+    let db = state.path().join("events.db");
+    let work = tempfile::tempdir().unwrap();
+    let deps = || Deps {
+        provider: fake.clone(),
+        ledger: Arc::new(SpendLedger::new(SpendLimit {
+            cap: MicroUsd(5_000_000),
+            max_requests_per_minute: 1_000,
+        })),
+        approver: Arc::new(TerminalApprover::new(
+            Box::new(std::io::empty()),
+            Box::new(std::io::sink()),
+            false,
+        )),
+    };
+    let opts = |text: &str, workdir: std::path::PathBuf, follow_up: bool| SolveRunOpts {
+        text: text.into(),
+        workdir,
+        planner_model: None,
+        request: Some("req-fu".into()),
+        judge: JudgeChoice::None,
+        router: RouterChoice::Policy,
+        follow_up,
+    };
+    let cfg = SandboxConfig::new(SandboxChoice::None);
+    let mut out = Vec::new();
+    let first = opts("make a", work.path().to_path_buf(), false);
+    assert_eq!(
+        solve_with(first, &cfg, deps(), &db, &mut out)
+            .await
+            .unwrap(),
+        0
+    );
+    let workdir = aos_cli::solve::follow_up_workdir(&db, "req-fu")
+        .await
+        .unwrap();
+    assert_eq!(workdir, work.path().canonicalize().unwrap());
+    let mut out = Vec::new();
+    let second = opts("also b", workdir, true);
+    let code = solve_with(second, &cfg, deps(), &db, &mut out)
+        .await
+        .unwrap();
+    let out = String::from_utf8(out).unwrap();
+    assert_eq!(code, 0, "{out}");
+    assert!(out.starts_with("follow-up of request req-fu"), "{out}");
+    assert!(out.contains("plan: 1 nodes: b"), "{out}");
+    assert!(!out.contains("node a ["), "{out}");
+    assert!(out.contains("node b [claude-haiku-5-5/low] PASS"), "{out}");
+    assert!(
+        out.contains("verified: verified 2/2, total cost $0.001530, request req-fu"),
+        "{out}"
+    );
 }

@@ -30,6 +30,7 @@ async fn source(path: &std::path::Path, request: &str) {
             EventKind::RequestReceived {
                 request: RequestId::new("r").unwrap(),
                 text: "t".into(),
+                workdir: String::new(),
             },
         ),
         ev(request, 1, old_attempt()),
@@ -42,6 +43,7 @@ async fn source(path: &std::path::Path, request: &str) {
         EventKind::RequestReceived {
             request: RequestId::new("u").unwrap(),
             text: "t".into(),
+            workdir: String::new(),
         },
     )])
     .await
@@ -108,6 +110,7 @@ async fn seeded(path: &std::path::Path) {
         EventKind::RequestReceived {
             request: RequestId::new("r").unwrap(),
             text: "t".into(),
+            workdir: String::new(),
         },
     )];
     for i in 0..20u64 {

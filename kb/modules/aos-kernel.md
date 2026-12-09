@@ -4,11 +4,11 @@ type: module
 title: aos-kernel
 summary: LocalKernel::solve - plan, complexity check, route, attempt, verify, escalate-or-replan decision, escalate (max 2), one re-plan - sequentially under one spend ledger, logging a request session.
 tags: [module, kernel]
-related: [adr-0002-event-log-source-of-truth, adr-0004-routing-ladder, adr-0018-jev-first-for-typed-judgments, aos-planner, aos-router, aos-verify, aos-harness]
+related: [adr-0002-event-log-source-of-truth, adr-0021-request-follow-ups, adr-0004-routing-ladder, adr-0018-jev-first-for-typed-judgments, aos-planner, aos-router, aos-verify, aos-harness]
 sources: [crates/aos-kernel/src/lib.rs::outcome_from_events, crates/aos-kernel/src/lib.rs, crates/aos-kernel/Cargo.toml, crates/aos-kernel/tests/solve.rs]
 status: active
 confidence: verified
-last_verified: 2026-12-08@a08b88f
+last_verified: 2026-12-09@030c17d
 ---
 # aos-kernel
 
@@ -85,6 +85,13 @@ removed on 2026-12-07; it had no implementation or user.
 - 2026-12-08: `attempt_recorded` carries the routing bucket and an `interrupted` flag, so the statistical router can aggregate from the log (M4 part A).
 
 - 2026-12-09 (M4 part B): the kernel calls `Router::route_with_reason` for the first rung and logs `NodeRouted { source, expected_cost, observations }`; escalated rungs log source `policy`, and a zero expected cost is replaced by `SolveOpts.expected_cost`. The attempt cap still uses the `SolveOpts.expected_cost` fn pointer, not the router's c_k, which a fn pointer cannot carry. (test: crates/aos-kernel/tests/solve.rs::node_routed_carries_the_policy_source, crates/aos-kernel/tests/solve.rs::node_routed_carries_the_stats_source)
+
+## Follow-ups (ADR-0021, 2026-12-09)
+- `LocalKernel::follow_up(text, workdir, opts, observer)` continues an ended request (`opts.request`) in the same session, seq continued; `RequestNotFound` / `RequestNotEnded` otherwise. Logs `follow_up_received`, charges the earlier cost (`reserve_unmetered` + settle) before any model call, plans with `PlanRequest.passed` = earlier passed ids, runs `drive`, ends with `run_ended`. (test: crates/aos-kernel/tests/solve.rs::follow_up_after_a_verified_request_runs_a_new_round_in_the_same_session, crates/aos-kernel/tests/solve.rs::follow_up_refuses_unknown_and_unfinished_requests, crates/aos-kernel/tests/solve.rs::follow_up_whose_earlier_cost_exceeds_the_cap_ends_on_the_budget)
+- `check_plan` (plan and re-plan of every round): `validate_against` with all taken ids, plus no dep on a taken id that did not pass; a first `solve` has no taken ids, so it equals `validate`. (test: crates/aos-kernel/tests/solve.rs::follow_up_plan_reusing_an_earlier_id_is_an_invalid_plan)
+- `outcome_from_events`: `follow_up_received` marks unpassed nodes replaced, status `planning`, detail cleared, and needs a later `run_ended`. (test: crates/aos-kernel/tests/solve.rs::follow_up_after_a_failed_request_replaces_the_failed_nodes)
+- `request_workdir(log, request)`: `request_received.workdir`, else the first attempt session's `session_started.workdir`, else `None` (test: crates/aos-kernel/tests/solve.rs::request_received_carries_the_workdir; the fallback is unchecked).
+- Decision 2026-12-09: follow-ups reuse the request session and carry spend (ADR-0021, proposed).
 
 ## Not done (M3 gaps)
 - No parallelism (`max_concurrency`), no worktrees or integrator; all nodes share one workdir.

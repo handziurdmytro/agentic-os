@@ -20,7 +20,8 @@ use serde_json::json;
 use tokio::net::TcpListener;
 
 use super::{
-    MessageRequest, ResumeRequest, RollbackRequest, RunRequest, SolveRequest, UiError, UiState,
+    FollowUpRequest, MessageRequest, ResumeRequest, RollbackRequest, RunRequest, SolveRequest,
+    UiError, UiState,
 };
 use crate::app::AppError;
 
@@ -240,6 +241,20 @@ async fn start_solve(State(st): State<Arc<UiState>>, bytes: Bytes) -> ApiResult 
     ))
 }
 
+async fn follow_up(
+    State(st): State<Arc<UiState>>,
+    id: Result<Path<String>, PathRejection>,
+    bytes: Bytes,
+) -> ApiResult {
+    let id = path(id)?;
+    let req: FollowUpRequest = body(&bytes)?;
+    let request = st.follow_up(&id, req).await?;
+    Ok(json_with(
+        StatusCode::ACCEPTED,
+        json!({ "request": request }),
+    ))
+}
+
 async fn request(
     State(st): State<Arc<UiState>>,
     id: Result<Path<String>, PathRejection>,
@@ -363,6 +378,7 @@ pub fn router(state: Arc<UiState>) -> Router {
         .route("/api/solve", post(start_solve))
         .route("/api/requests", get(requests))
         .route("/api/requests/{id}", get(request))
+        .route("/api/requests/{id}/message", post(follow_up))
         .route("/api/stats", get(stats))
         .route("/api/approvals", get(approvals))
         .route("/api/approvals/{session}/{call_id}", post(decide))

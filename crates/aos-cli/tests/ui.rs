@@ -1100,3 +1100,99 @@ async fn stream_needs_token_and_known_session() {
     let v: Value = r.json().await.unwrap();
     assert!(v["error"].is_string());
 }
+
+#[tokio::test]
+async fn follow_up_message_runs_a_new_round_of_an_ended_request() {
+    let ui = start(SandboxChoice::None).await;
+    let (id, first) = ui.solve_file("a.txt").await;
+    assert_eq!(first["verified"], true, "{first}");
+    let path = format!("/api/requests/{id}/message");
+    let (st, v) = ui.post(&path, json!({"text": "  "})).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
+    let (st, _) = ui
+        .post("/api/requests/nope/message", json!({"text": "more"}))
+        .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let plan = json!({"nodes": [{
+        "id": "b", "title": "make b", "goal": "write b.txt", "acceptance": ["b.txt exists"],
+        "verify": ["test -f a.txt && test -f b.txt"], "complexity": 1, "risk": "low", "deps": ["a"]
+    }]});
+    ui.fake.push(done(&plan.to_string()));
+    ui.fake.push(tool(
+        "w2",
+        "write_file",
+        json!({"path": "b.txt", "content": "y"}),
+    ));
+    ui.fake.push(done("written"));
+    let (st, v) = ui
+        .post(
+            &path,
+            json!({"text": "also make b.txt", "planner_model": MODEL, "judge": "none"}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{v}");
+    assert_eq!(v["request"], id.as_str());
+    let mut outcome = Value::Null;
+    for _ in 0..400 {
+        let (st, o) = ui.get(&format!("/api/requests/{id}")).await;
+        assert_eq!(st, StatusCode::OK, "{o}");
+        if o["nodes"].as_array().map_or(0, Vec::len) == 2
+            && o["status"] != "planning"
+            && o["status"] != "running"
+        {
+            outcome = o;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(outcome["status"], "verified", "{outcome}");
+    assert_eq!(outcome["verified"], true);
+    assert_eq!(
+        outcome["nodes"][1]["attempts"][0]["session"],
+        format!("{id}-b-1")
+    );
+    assert_eq!(read(ui.work.path(), "b.txt"), "y");
+    ui.wait_state(&id, "completed").await;
+    let events = ui.events(&id).await;
+    let kinds: Vec<&str> = events.iter().map(kind).collect();
+    assert_eq!(kinds.iter().filter(|k| **k == "planned").count(), 2);
+    assert_eq!(kinds.iter().filter(|k| **k == "run_ended").count(), 2);
+    assert!(kinds.contains(&"follow_up_received"));
+    assert!(events.iter().enumerate().all(|(i, e)| e["seq"] == i as u64));
+    let ui = ui.restart().await;
+    let (_, rebuilt) = ui.get(&format!("/api/requests/{id}")).await;
+    assert_eq!(rebuilt, outcome);
+}
+
+#[tokio::test]
+async fn follow_up_message_refused_while_the_request_runs() {
+    let ui = start(SandboxChoice::None).await;
+    let plan = json!({"nodes": [{
+        "id": "a", "title": "net", "goal": "fetch", "acceptance": ["fetched"],
+        "verify": ["true"], "complexity": 1, "risk": "low", "deps": []
+    }]});
+    ui.fake.push(done(&plan.to_string()));
+    ui.fake
+        .push(tool("b1", "bash", json!({"command": "curl x"})));
+    let (st, v) = ui
+        .post(
+            "/api/solve",
+            json!({"text": "fetch", "workdir": ui.work.path(), "planner_model": MODEL, "judge": "none"}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    let id = v["request"].as_str().unwrap().to_owned();
+    ui.wait_approvals().await;
+    let (st, _) = ui
+        .post(
+            &format!("/api/requests/{id}/message"),
+            json!({"text": "more"}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    let (st, _) = ui
+        .post(&format!("/api/sessions/{id}/stop"), json!({}))
+        .await;
+    assert_eq!(st, StatusCode::ACCEPTED);
+    ui.wait_state(&id, "cancelled").await;
+}
