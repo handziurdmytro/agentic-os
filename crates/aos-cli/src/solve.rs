@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use aos_core::{Effort, EventKind, MicroUsd, RequestId};
+use aos_core::{Effort, EventKind, MicroUsd, RequestId, aggregate};
 use aos_harness::agent::DEFAULT_GUARD_THRESHOLD;
 use aos_harness::approval::Approver;
 use aos_kernel::{
@@ -12,7 +12,7 @@ use aos_kernel::{
 use aos_model::spend::SpendLedger;
 use aos_model::{Decider, ModelDecider, ModelProvider};
 use aos_planner::LlmPlanner;
-use aos_router::PolicyRouter;
+use aos_router::{PolicyRouter, Router, StatsConfig, StatsRouter};
 use aos_store::EventLog;
 use aos_verify::{CommandVerifier, DEFAULT_JUDGE_THRESHOLD, Unconfined};
 use serde::{Deserialize, Serialize};
@@ -43,6 +43,18 @@ impl JudgeChoice {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum RouterChoice {
+    #[value(help = "Start rung from the complexity table only")]
+    Policy,
+    #[default]
+    #[value(
+        help = "Choose by observed pass rate and cost once a bucket has 20 observations; the policy otherwise"
+    )]
+    Stats,
+}
+
 #[derive(Debug, Clone)]
 pub struct SolveRunOpts {
     pub text: String,
@@ -50,6 +62,7 @@ pub struct SolveRunOpts {
     pub planner_model: Option<String>,
     pub request: Option<String>,
     pub judge: JudgeChoice,
+    pub router: RouterChoice,
 }
 
 fn model_judge(
@@ -140,6 +153,17 @@ pub async fn prepare(
                 .is_ok()
         },
     );
+    let router: Arc<dyn Router> = match opts.router {
+        RouterChoice::Policy => Arc::new(router),
+        RouterChoice::Stats => {
+            let observations = log.routing_observations().await?;
+            Arc::new(StatsRouter::new(
+                router,
+                aggregate(&observations),
+                StatsConfig::new(Arc::new(fastrand::f64)),
+            ))
+        }
+    };
     let mut verifier = CommandVerifier::new(sandbox.clone());
     let decider = match judge(opts.judge, deps)? {
         Some((low, high)) => {
@@ -169,7 +193,7 @@ pub async fn prepare(
     );
     let kernel = LocalKernel::new(KernelDeps {
         planner: Arc::new(planner),
-        router: Arc::new(router),
+        router,
         verifier: Arc::new(verifier),
         sandbox: id,
         log,

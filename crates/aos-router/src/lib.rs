@@ -1,6 +1,9 @@
 #![forbid(unsafe_code)]
 
-use aos_core::{Complexity, Effort, ModelChoice, Risk, Rung, Tier};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use aos_core::{BucketStats, Complexity, Effort, MicroUsd, ModelChoice, Risk, Rung, RungKey, Tier};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, thiserror::Error)]
@@ -51,8 +54,48 @@ pub struct RouteInput {
     pub failed_attempts: u8,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RouteSource {
+    Policy,
+    Stats,
+    Pooled,
+    Explore,
+}
+
+impl RouteSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RouteSource::Policy => "policy",
+            RouteSource::Stats => "stats",
+            RouteSource::Pooled => "pooled",
+            RouteSource::Explore => "explore",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RouteReason {
+    pub source: RouteSource,
+    pub expected_cost: MicroUsd,
+    pub n: u32,
+}
+
+impl RouteReason {
+    pub fn policy() -> Self {
+        Self {
+            source: RouteSource::Policy,
+            expected_cost: MicroUsd(0),
+            n: 0,
+        }
+    }
+}
+
 pub trait Router: Send + Sync {
     fn route(&self, input: &RouteInput) -> Result<Rung>;
+    fn route_with_reason(&self, input: &RouteInput) -> Result<(Rung, RouteReason)> {
+        Ok((self.route(input)?, RouteReason::policy()))
+    }
     fn escalate(&self, input: &RouteInput, current: Rung) -> Result<Option<Rung>>;
 }
 
@@ -90,6 +133,13 @@ impl PolicyRouter {
         Self { usable }
     }
 
+    pub fn usable(&self) -> Vec<Rung> {
+        self.usable
+            .iter()
+            .filter_map(|&i| LADDER.get(i).copied())
+            .collect()
+    }
+
     fn position_at_or_above(&self, ladder_index: usize) -> Result<usize> {
         if let Some(p) = self.usable.iter().position(|&i| i >= ladder_index) {
             return Ok(p);
@@ -123,6 +173,286 @@ impl Router for PolicyRouter {
             .iter()
             .find(|&&i| i > current_index)
             .and_then(|&i| LADDER.get(i).copied()))
+    }
+}
+
+pub const MIN_OBSERVATIONS: u64 = 20;
+
+pub const EXPLORE_RATE: f64 = 0.05;
+
+pub const DEFAULT_VERIFY_COST: MicroUsd = MicroUsd(2_000);
+
+const TOP_PASS_FLOOR: f64 = 0.05;
+
+const TIE_EPSILON: f64 = 1e-9;
+
+pub fn default_rung_cost(choice: &ModelChoice) -> MicroUsd {
+    let tier = |t: Tier| match t {
+        Tier::Haiku => 10_000,
+        Tier::Sonnet => 50_000,
+        Tier::Opus => 100_000,
+        Tier::Fable => 300_000,
+    };
+    MicroUsd(tier(choice.tier) + choice.advisor.map_or(0, tier))
+}
+
+pub type Draw = Arc<dyn Fn() -> f64 + Send + Sync>;
+
+pub fn seeded_draw(seed: u64) -> Draw {
+    let state = Mutex::new(seed ^ 0x9E37_79B9_7F4A_7C15);
+    Arc::new(move || {
+        let mut x = state.lock().unwrap_or_else(PoisonError::into_inner);
+        if *x == 0 {
+            *x = 0x9E37_79B9_7F4A_7C15;
+        }
+        *x ^= *x << 13;
+        *x ^= *x >> 7;
+        *x ^= *x << 17;
+        (*x >> 11) as f64 / (1u64 << 53) as f64
+    })
+}
+
+#[derive(Clone)]
+pub struct StatsConfig {
+    pub min_obs: u64,
+    pub explore: f64,
+    pub verify_cost: MicroUsd,
+    pub default_cost: fn(&ModelChoice) -> MicroUsd,
+    pub draw: Draw,
+}
+
+impl StatsConfig {
+    pub fn new(draw: Draw) -> Self {
+        Self {
+            min_obs: MIN_OBSERVATIONS,
+            explore: EXPLORE_RATE,
+            verify_cost: DEFAULT_VERIFY_COST,
+            default_cost: default_rung_cost,
+            draw,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct Agg {
+    n: u64,
+    passed: u64,
+    cost_sum: u64,
+}
+
+impl Agg {
+    fn add(&mut self, s: &BucketStats) {
+        self.n = self.n.saturating_add(s.n);
+        self.passed = self.passed.saturating_add(s.passed);
+        self.cost_sum = self.cost_sum.saturating_add(s.cost_sum.0);
+    }
+
+    fn pass_probability(&self) -> f64 {
+        (self.passed as f64 + 1.0) / (self.n as f64 + 2.0)
+    }
+
+    fn mean_cost(&self, fallback: MicroUsd) -> f64 {
+        if self.n == 0 {
+            fallback.0 as f64
+        } else {
+            self.cost_sum as f64 / self.n as f64
+        }
+    }
+}
+
+struct Pick {
+    position: usize,
+    cost: f64,
+    n: u64,
+}
+
+pub struct StatsRouter {
+    policy: PolicyRouter,
+    usable: Vec<ModelChoice>,
+    by_kind: HashMap<(String, u8, RungKey), Agg>,
+    pooled: HashMap<(u8, RungKey), Agg>,
+    config: StatsConfig,
+}
+
+fn key_of(choice: &ModelChoice) -> RungKey {
+    RungKey {
+        tier: choice.tier,
+        effort: choice.effort,
+        advisor: choice.advisor,
+    }
+}
+
+fn clamp_u32(n: u64) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+fn micro(value: f64) -> MicroUsd {
+    MicroUsd(value.max(0.0).round() as u64)
+}
+
+impl StatsRouter {
+    pub fn new(policy: PolicyRouter, stats: Vec<BucketStats>, config: StatsConfig) -> Self {
+        let usable = policy
+            .usable()
+            .into_iter()
+            .filter_map(|r| match r {
+                Rung::Model(c) => Some(c),
+                Rung::NoLlm => None,
+            })
+            .collect();
+        let mut by_kind: HashMap<(String, u8, RungKey), Agg> = HashMap::new();
+        let mut pooled: HashMap<(u8, RungKey), Agg> = HashMap::new();
+        for s in &stats {
+            by_kind
+                .entry((s.kind.clone(), s.complexity, s.rung))
+                .or_default()
+                .add(s);
+            pooled.entry((s.complexity, s.rung)).or_default().add(s);
+        }
+        Self {
+            policy,
+            usable,
+            by_kind,
+            pooled,
+            config,
+        }
+    }
+
+    fn floor(&self, input: &RouteInput) -> Result<usize> {
+        if !(input.irreversible || input.risk == Risk::High || input.failed_attempts > 0) {
+            return Ok(0);
+        }
+        let mut floor_input = input.clone();
+        floor_input.kb_pattern = false;
+        floor_input.irreversible = input.irreversible || input.risk == Risk::High;
+        let rung = self.policy.route(&floor_input)?;
+        Ok(self
+            .usable
+            .iter()
+            .position(|c| Rung::Model(*c) == rung)
+            .unwrap_or(0))
+    }
+
+    fn agg(&self, kind: Option<&str>, complexity: u8, choice: &ModelChoice) -> Agg {
+        let rung = key_of(choice);
+        match kind {
+            Some(k) => self.by_kind.get(&(k.to_owned(), complexity, rung)),
+            None => self.pooled.get(&(complexity, rung)),
+        }
+        .copied()
+        .unwrap_or_default()
+    }
+
+    fn evaluate(&self, kind: Option<&str>, complexity: u8, floor: usize) -> Option<Pick> {
+        let aggs: Vec<Agg> = self
+            .usable
+            .iter()
+            .map(|c| self.agg(kind, complexity, c))
+            .collect();
+        if !aggs.iter().any(|a| a.n >= self.config.min_obs) {
+            return None;
+        }
+        let verify = self.config.verify_cost.0 as f64;
+        let mut expected = vec![0.0_f64; self.usable.len()];
+        let mut next: Option<f64> = None;
+        for (i, (choice, agg)) in self.usable.iter().zip(&aggs).enumerate().rev() {
+            let c = agg.mean_cost((self.config.default_cost)(choice));
+            let p = agg.pass_probability();
+            let e = match next {
+                None => c / p.max(TOP_PASS_FLOOR),
+                Some(up) => c + (1.0 - p) * (verify + up),
+            };
+            if let Some(slot) = expected.get_mut(i) {
+                *slot = e;
+            }
+            next = Some(e);
+        }
+        let mut best: Option<(usize, f64)> = None;
+        for (i, agg) in aggs.iter().enumerate().skip(floor) {
+            if agg.n < self.config.min_obs {
+                continue;
+            }
+            let e = expected.get(i).copied().unwrap_or(f64::MAX);
+            if best.is_none_or(|(_, b)| e < b * (1.0 - TIE_EPSILON)) {
+                best = Some((i, e));
+            }
+        }
+        let (position, _) = best?;
+        let choice = self.usable.get(position)?;
+        let agg = aggs.get(position)?;
+        Some(Pick {
+            position,
+            cost: agg.mean_cost((self.config.default_cost)(choice)),
+            n: agg.n,
+        })
+    }
+
+    fn reason_for(&self, kind: Option<&str>, complexity: u8, position: usize) -> RouteReason {
+        let choice = self.usable.get(position);
+        let agg = choice.map_or_else(Agg::default, |c| self.agg(kind, complexity, c));
+        let fallback = choice.map_or(MicroUsd(0), self.config.default_cost);
+        RouteReason {
+            source: RouteSource::Explore,
+            expected_cost: micro(agg.mean_cost(fallback)),
+            n: clamp_u32(agg.n),
+        }
+    }
+}
+
+impl Router for StatsRouter {
+    fn route(&self, input: &RouteInput) -> Result<Rung> {
+        self.route_with_reason(input).map(|(rung, _)| rung)
+    }
+
+    fn route_with_reason(&self, input: &RouteInput) -> Result<(Rung, RouteReason)> {
+        let floor = self.floor(input)?;
+        let complexity = input.complexity.get();
+        let scopes = [
+            (Some(input.kind.as_str()), RouteSource::Stats),
+            (None, RouteSource::Pooled),
+        ];
+        for (kind, source) in scopes {
+            let Some(pick) = self.evaluate(kind, complexity, floor) else {
+                continue;
+            };
+            let explore_position = pick
+                .position
+                .checked_sub(1)
+                .filter(|&lower| lower >= floor)
+                .filter(|_| (self.config.draw)() < self.config.explore);
+            if let Some(lower) = explore_position
+                && let Some(choice) = self.usable.get(lower)
+            {
+                let reason = self.reason_for(kind, complexity, lower);
+                return Ok((Rung::Model(*choice), reason));
+            }
+            let choice = self.usable.get(pick.position).ok_or(Error::NoUsableRung)?;
+            let reason = RouteReason {
+                source,
+                expected_cost: micro(pick.cost),
+                n: clamp_u32(pick.n),
+            };
+            return Ok((Rung::Model(*choice), reason));
+        }
+        let mut effective = input.clone();
+        effective.irreversible = input.irreversible || input.risk == Risk::High;
+        let rung = self.policy.route(&effective)?;
+        let expected = match rung {
+            Rung::Model(c) => (self.config.default_cost)(&c),
+            Rung::NoLlm => MicroUsd(0),
+        };
+        Ok((
+            rung,
+            RouteReason {
+                source: RouteSource::Policy,
+                expected_cost: expected,
+                n: 0,
+            },
+        ))
+    }
+
+    fn escalate(&self, input: &RouteInput, current: Rung) -> Result<Option<Rung>> {
+        self.policy.escalate(input, current)
     }
 }
 
@@ -298,5 +628,190 @@ mod tests {
         );
         let opus = r.escalate(&i, advisor_rung).unwrap().unwrap();
         assert_eq!(advised(opus), (Tier::Opus, Effort::Medium, None));
+    }
+
+    fn bucket(
+        kind: &str,
+        complexity: u8,
+        rung: Rung,
+        n: u64,
+        passed: u64,
+        cost_sum: u64,
+    ) -> BucketStats {
+        let Rung::Model(c) = rung else {
+            panic!("NoLlm bucket")
+        };
+        BucketStats {
+            kind: kind.into(),
+            complexity,
+            rung: key_of(&c),
+            n,
+            passed,
+            cost_sum: MicroUsd(cost_sum),
+        }
+    }
+
+    const HAIKU_LOW: Rung = m(Tier::Haiku, Effort::Low, None);
+    const HAIKU_HIGH: Rung = m(Tier::Haiku, Effort::High, None);
+    const SONNET_MEDIUM: Rung = m(Tier::Sonnet, Effort::Medium, None);
+    const OPUS_MEDIUM: Rung = m(Tier::Opus, Effort::Medium, None);
+    const OPUS_HIGH: Rung = m(Tier::Opus, Effort::High, None);
+
+    fn constant(value: f64) -> StatsConfig {
+        StatsConfig::new(Arc::new(move || value))
+    }
+
+    fn stats_router(stats: Vec<BucketStats>, draw: f64) -> StatsRouter {
+        StatsRouter::new(all(), stats, constant(draw))
+    }
+
+    #[test]
+    fn below_min_observations_routes_by_policy() {
+        let thin = vec![bucket("agent", 3, HAIKU_HIGH, 19, 19, 57_000)];
+        let r = stats_router(thin, 0.99);
+        let (rung, reason) = r.route_with_reason(&input(3)).unwrap();
+        assert_eq!(rung, all().route(&input(3)).unwrap());
+        assert_eq!(reason.source, RouteSource::Policy);
+        assert_eq!(reason.n, 0);
+        assert_eq!(reason.expected_cost, MicroUsd(50_000));
+        let none = stats_router(Vec::new(), 0.0);
+        assert_eq!(none.route(&input(1)).unwrap(), HAIKU_LOW);
+    }
+
+    #[test]
+    fn cheap_rung_with_high_pass_rate_beats_the_policy_start() {
+        let r = stats_router(
+            vec![
+                bucket("agent", 3, HAIKU_HIGH, 20, 20, 60_000),
+                bucket("agent", 3, SONNET_MEDIUM, 20, 20, 1_000_000),
+            ],
+            0.99,
+        );
+        let (rung, reason) = r.route_with_reason(&input(3)).unwrap();
+        assert_eq!(rung, HAIKU_HIGH);
+        assert_eq!(
+            (reason.source, reason.n, reason.expected_cost),
+            (RouteSource::Stats, 20, MicroUsd(3_000))
+        );
+    }
+
+    #[test]
+    fn unreliable_cheap_rung_loses_to_an_expensive_reliable_one() {
+        let r = stats_router(
+            vec![
+                bucket("agent", 3, HAIKU_HIGH, 20, 2, 60_000),
+                bucket("agent", 3, SONNET_MEDIUM, 20, 20, 1_000_000),
+            ],
+            0.99,
+        );
+        assert_eq!(r.route(&input(3)).unwrap(), SONNET_MEDIUM);
+    }
+
+    #[test]
+    fn exploration_routes_one_rung_lower_at_the_draw() {
+        let data = vec![bucket("agent", 3, HAIKU_HIGH, 20, 20, 60_000)];
+        let r = stats_router(data.clone(), 0.0);
+        let (rung, reason) = r.route_with_reason(&input(3)).unwrap();
+        assert_eq!(rung, HAIKU_LOW);
+        assert_eq!(reason.source, RouteSource::Explore);
+        assert_eq!(reason.n, 0);
+        assert_eq!(reason.expected_cost, MicroUsd(10_000));
+        let calm = stats_router(data, 0.05);
+        assert_eq!(calm.route(&input(3)).unwrap(), HAIKU_HIGH);
+        let bottom = stats_router(vec![bucket("agent", 3, HAIKU_LOW, 20, 20, 60_000)], 0.0);
+        let (rung, reason) = bottom.route_with_reason(&input(3)).unwrap();
+        assert_eq!((rung, reason.source), (HAIKU_LOW, RouteSource::Stats));
+    }
+
+    #[test]
+    fn seeded_draw_is_deterministic_and_in_unit_range() {
+        let (a, b) = (seeded_draw(7), seeded_draw(7));
+        let first: Vec<f64> = (0..50).map(|_| a()).collect();
+        let second: Vec<f64> = (0..50).map(|_| b()).collect();
+        assert_eq!(first, second);
+        assert!(first.iter().all(|v| (0.0..1.0).contains(v)));
+        assert!(first.windows(2).any(|w| w[0] != w[1]));
+        assert!(seeded_draw(0)() < 1.0);
+    }
+
+    #[test]
+    fn irreversible_floor_is_never_undercut() {
+        let mut i = input(3);
+        i.irreversible = true;
+        let cheap = stats_router(vec![bucket("agent", 3, HAIKU_HIGH, 20, 20, 60_000)], 0.99);
+        let (rung, reason) = cheap.route_with_reason(&i).unwrap();
+        assert_eq!((rung, reason.source), (OPUS_MEDIUM, RouteSource::Policy));
+        let at_floor = stats_router(
+            vec![bucket("agent", 3, OPUS_MEDIUM, 20, 20, 2_000_000)],
+            0.0,
+        );
+        let (rung, reason) = at_floor.route_with_reason(&i).unwrap();
+        assert_eq!((rung, reason.source), (OPUS_MEDIUM, RouteSource::Stats));
+        let mut high = input(3);
+        high.risk = Risk::High;
+        assert_eq!(cheap.route(&high).unwrap(), OPUS_MEDIUM);
+    }
+
+    #[test]
+    fn pooled_bucket_covers_a_thin_kind() {
+        let other = vec![bucket("other", 3, HAIKU_HIGH, 20, 20, 60_000)];
+        let r = stats_router(other, 0.99);
+        let (rung, reason) = r.route_with_reason(&input(3)).unwrap();
+        assert_eq!(
+            (rung, reason.source, reason.n),
+            (HAIKU_HIGH, RouteSource::Pooled, 20)
+        );
+        let (rung, reason) = r.route_with_reason(&input(2)).unwrap();
+        assert_eq!((rung, reason.source), (HAIKU_HIGH, RouteSource::Policy));
+        let mixed = stats_router(
+            vec![
+                bucket("other", 3, HAIKU_HIGH, 12, 12, 36_000),
+                bucket("agent", 3, HAIKU_HIGH, 8, 8, 24_000),
+            ],
+            0.99,
+        );
+        let (_, reason) = mixed.route_with_reason(&input(3)).unwrap();
+        assert_eq!((reason.source, reason.n), (RouteSource::Pooled, 20));
+        let both = stats_router(
+            vec![
+                bucket("other", 3, HAIKU_HIGH, 20, 20, 60_000),
+                bucket("agent", 3, SONNET_MEDIUM, 20, 20, 1_000_000),
+            ],
+            0.99,
+        );
+        let (rung, reason) = both.route_with_reason(&input(3)).unwrap();
+        assert_eq!((rung, reason.source), (SONNET_MEDIUM, RouteSource::Stats));
+    }
+
+    #[test]
+    fn equal_expected_cost_picks_the_cheaper_rung() {
+        let only_opus = PolicyRouter::new(|id| id == "claude-opus-5-5", |_, _| false);
+        let mut config = constant(0.99);
+        config.verify_cost = MicroUsd(0);
+        let r = StatsRouter::new(
+            only_opus,
+            vec![
+                bucket("agent", 5, OPUS_MEDIUM, 20, 10, 22_000),
+                bucket("agent", 5, OPUS_HIGH, 20, 20, 42_000),
+            ],
+            config,
+        );
+        assert_eq!(r.route(&input(5)).unwrap(), OPUS_MEDIUM);
+    }
+
+    #[test]
+    fn stats_router_escalates_like_the_policy() {
+        let r = stats_router(Vec::new(), 0.99);
+        let i = input(3);
+        assert_eq!(
+            r.escalate(&i, SONNET_MEDIUM).unwrap(),
+            all().escalate(&i, SONNET_MEDIUM).unwrap()
+        );
+        let none = StatsRouter::new(
+            PolicyRouter::new(|_| false, |_, _| true),
+            Vec::new(),
+            constant(0.5),
+        );
+        assert!(matches!(none.route(&i), Err(Error::NoUsableRung)));
     }
 }

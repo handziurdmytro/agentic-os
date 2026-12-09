@@ -15,7 +15,7 @@ use aos_model::{
     SpendError, SpendLedger,
 };
 use aos_planner::{PlanRequest, Planner, ReplanRequest};
-use aos_router::{RouteInput, Router, model_id};
+use aos_router::{RouteInput, RouteReason, Router, model_id};
 use aos_sandbox::SandboxId;
 use aos_store::EventLog;
 use aos_verify::{CheckResult, Verdict, Verifier};
@@ -176,13 +176,7 @@ pub const ATTEMPT_MULTIPLIER: u64 = 3;
 pub const ATTEMPT_INPUT_TOKENS: u64 = 20_000;
 
 pub fn default_expected_cost(choice: &ModelChoice) -> MicroUsd {
-    let tier = |t: Tier| match t {
-        Tier::Haiku => 10_000,
-        Tier::Sonnet => 50_000,
-        Tier::Opus => 100_000,
-        Tier::Fable => 300_000,
-    };
-    MicroUsd(tier(choice.tier) + choice.advisor.map_or(0, tier))
+    aos_router::default_rung_cost(choice)
 }
 
 pub fn worst_case_single_call(
@@ -794,7 +788,11 @@ impl Run<'_> {
             kb_pattern: false,
             failed_attempts: 0,
         };
-        let mut rung = self.deps.router.route(&input).map_err(Error::from)?;
+        let (mut rung, mut reason) = self
+            .deps
+            .router
+            .route_with_reason(&input)
+            .map_err(Error::from)?;
         let mut previous: Option<String> = None;
         for attempt in 1..=MAX_ESCALATIONS + 1 {
             self.check_stop()?;
@@ -802,7 +800,14 @@ impl Run<'_> {
                 return Err(Error::NoModelRung.into());
             };
             let tried = self
-                .attempt(node, attempt, choice, complexity, previous.as_deref())
+                .attempt(
+                    node,
+                    attempt,
+                    choice,
+                    reason,
+                    complexity,
+                    previous.as_deref(),
+                )
                 .await?;
             if tried.passed {
                 return Ok(NodeEnd::Passed);
@@ -823,7 +828,10 @@ impl Run<'_> {
                 .escalate(&input, rung)
                 .map_err(Error::from)?
             {
-                Some(next) => rung = next,
+                Some(next) => {
+                    rung = next;
+                    reason = RouteReason::policy();
+                }
                 None => break,
             }
         }
@@ -835,6 +843,7 @@ impl Run<'_> {
         node: &TaskNode,
         attempt: usize,
         choice: ModelChoice,
+        reason: RouteReason,
         complexity: Complexity,
         previous: Option<&str>,
     ) -> std::result::Result<Tried, Stop> {
@@ -857,6 +866,13 @@ impl Run<'_> {
             Some(node.id.clone()),
             EventKind::NodeRouted {
                 choice: Some(choice),
+                source: reason.source.as_str().to_owned(),
+                expected_cost: if reason.expected_cost == MicroUsd(0) {
+                    (self.opts.expected_cost)(&choice)
+                } else {
+                    reason.expected_cost
+                },
+                observations: reason.n,
             },
         )
         .await?;

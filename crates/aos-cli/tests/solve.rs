@@ -5,7 +5,7 @@ use std::sync::Arc;
 use aos_cli::app::{Deps, SandboxConfig};
 use aos_cli::approve::TerminalApprover;
 use aos_cli::args::SandboxChoice;
-use aos_cli::solve::{JudgeChoice, SolveRunOpts, solve_with};
+use aos_cli::solve::{JudgeChoice, RouterChoice, SolveRunOpts, solve_with};
 use aos_core::{MicroUsd, ModelRef, ProviderId};
 use aos_model::fake::FakeProvider;
 use aos_model::{
@@ -71,8 +71,23 @@ fn level(confidence: f64) -> String {
 }
 
 async fn solve(fake: Arc<FakeProvider>, judge: JudgeChoice) -> (i32, String) {
-    let work = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
+    solve_at(
+        fake,
+        judge,
+        RouterChoice::default(),
+        &state.path().join("events.db"),
+    )
+    .await
+}
+
+async fn solve_at(
+    fake: Arc<FakeProvider>,
+    judge: JudgeChoice,
+    router: RouterChoice,
+    db: &std::path::Path,
+) -> (i32, String) {
+    let work = tempfile::tempdir().unwrap();
     let deps = Deps {
         provider: fake,
         ledger: Arc::new(SpendLedger::new(SpendLimit {
@@ -91,13 +106,14 @@ async fn solve(fake: Arc<FakeProvider>, judge: JudgeChoice) -> (i32, String) {
         planner_model: None,
         request: Some("req-cli".into()),
         judge,
+        router,
     };
     let mut out = Vec::new();
     let code = solve_with(
         opts,
         &SandboxConfig::new(SandboxChoice::None),
         deps,
-        &state.path().join("events.db"),
+        db,
         &mut out,
     )
     .await
@@ -220,4 +236,43 @@ async fn model_decider_guards_attempt_tool_calls() {
         "{content:?}"
     );
     assert!(out.contains("PASS cost $0.000004"), "{out}");
+}
+
+fn one_node_plan() -> String {
+    json!({"nodes": [{
+        "id": "a", "title": "check", "goal": "g", "acceptance": ["ok"],
+        "verify": ["true"], "complexity": 1, "risk": "low", "deps": []
+    }]})
+    .to_string()
+}
+
+async fn routed_sources(db: &std::path::Path) -> Vec<String> {
+    use aos_store::EventLog;
+    let log = aos_store::SqliteEventLog::open(db).await.unwrap();
+    let events = log
+        .read(&aos_core::SessionId::new("req-cli").unwrap(), 0)
+        .await
+        .unwrap();
+    events
+        .into_iter()
+        .filter_map(|e| match e.kind {
+            aos_core::EventKind::NodeRouted { source, .. } => Some(source),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn solve_with_an_empty_db_routes_by_policy() {
+    for router in [RouterChoice::Stats, RouterChoice::Policy] {
+        let fake = fake();
+        fake.push(reply(&one_node_plan(), 1000));
+        fake.push(reply("done", 10));
+        let state = tempfile::tempdir().unwrap();
+        let db = state.path().join("events.db");
+        let (code, out) = solve_at(fake, JudgeChoice::None, router, &db).await;
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains("node a [claude-haiku-5-5/low] PASS"), "{out}");
+        assert_eq!(routed_sources(&db).await, ["policy"]);
+    }
 }

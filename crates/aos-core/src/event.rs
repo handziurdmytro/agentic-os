@@ -20,6 +20,12 @@ pub enum EventKind {
     },
     NodeRouted {
         choice: Option<ModelChoice>,
+        #[serde(default)]
+        source: String,
+        #[serde(default)]
+        expected_cost: MicroUsd,
+        #[serde(default)]
+        observations: u32,
     },
     ModelCalled {
         choice: ModelChoice,
@@ -325,6 +331,21 @@ mod tests {
                 "planned",
                 "attempt_recorded",
             ]
+        );
+    }
+
+    #[test]
+    fn node_routed_without_reason_deserializes() {
+        let raw = r#"{"type":"node_routed","choice":null}"#;
+        let kind: EventKind = serde_json::from_str(raw).unwrap();
+        assert_eq!(
+            kind,
+            EventKind::NodeRouted {
+                choice: None,
+                source: String::new(),
+                expected_cost: MicroUsd(0),
+                observations: 0,
+            }
         );
     }
 

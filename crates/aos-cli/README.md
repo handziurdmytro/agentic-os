@@ -12,11 +12,16 @@ aos run <TASK> --workdir <DIR> [--model claude-sonnet-5-5] [--effort low|medium|
 aos resume <SESSION> [--max-turns 30] [--db PATH] [--sandbox bwrap|none] [--ro-path PATH]...
         [--network] [--allow-cmd PREFIX]...
 aos events <SESSION> [--db PATH]
-aos solve <REQUEST> --workdir <DIR> [--planner-model ID] [--judge jev|model|none] [--db PATH]
+aos solve <REQUEST> --workdir <DIR> [--planner-model ID] [--judge jev|model|none] [--router policy|stats] [--db PATH]
         [--sandbox bwrap|none] [--ro-path PATH]... [--network] [--allow-cmd PREFIX]...
 ```
 
 ## aos solve
+
+`--router stats` (the default) reads the routing observations in the event database and, for a
+bucket (node kind, complexity, rung) with at least 20 of them, picks the rung with the lowest
+expected cost per verified node; 5% of nodes go one rung lower to keep learning. Without enough
+data it routes like `--router policy`, which uses the complexity table only.
 
 Plans the request into 1 to 8 verifiable nodes (planner: `claude-opus-5-5` at high effort by
 default; `--planner-model claude-sonnet-5-5` runs at medium), then runs the ready nodes one by one
@@ -168,7 +173,7 @@ in a shadow repo under `<db dir>/checkpoints/`; the workdir's own `.git` is neve
 | GET | `/api/sessions/{id}/rollback-points` | `[{seq, checkpoint, needs_message}]` |
 | GET | `/api/sessions/{id}/rollback-plan?at_seq=N` | 200 `{changes}` (no side effects); 400 when `N` is not a point or has no checkpoint |
 | POST | `/api/sessions/{id}/rollback` | `{at_seq, text?}` → 201 `{session, changes, started}`; 400 when not a point, no checkpoint, or `text` at a point that does not need a message; 409 when a run is live on the workdir |
-| POST | `/api/solve` | `{text, workdir, planner_model?, judge?}` (`judge`: `jev`, `model` or `none`, default as `aos solve`) → 201 `{request}`; runs like `aos solve` in the background; stop it with `POST /api/sessions/{request}/stop`; approvals appear under the request id |
+| POST | `/api/solve` | `{text, workdir, planner_model?, judge?, router?}` (`judge`: `jev`, `model` or `none`, default as `aos solve`; `router`: `policy` or `stats`, default `stats`) → 201 `{request}`; runs like `aos solve` in the background; stop it with `POST /api/sessions/{request}/stop`; approvals appear under the request id |
 | GET | `/api/requests` | `[{id, text, status, verified, cost, started_at_unix_ms}]`, newest first, request sessions only |
 | GET | `/api/requests/{id}` | The solve outcome so far: `{request, status, nodes: [{id, title, passed, replaced, attempts: [{session, model, effort, passed, cost, reason}]}], verified, cost, detail}`; `status` is `planning`, `running`, `verified`, `failed`, `budget_exceeded` or `cancelled`; rebuilt from the event log when the request is not live, so it survives a restart; 404 for unknown ids and non-request sessions |
 

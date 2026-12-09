@@ -84,6 +84,8 @@ removed on 2026-12-07; it had no implementation or user.
 
 - 2026-12-08: `attempt_recorded` carries the routing bucket and an `interrupted` flag, so the statistical router can aggregate from the log (M4 part A).
 
+- 2026-12-09 (M4 part B): the kernel calls `Router::route_with_reason` for the first rung and logs `NodeRouted { source, expected_cost, observations }`; escalated rungs log source `policy`, and a zero expected cost is replaced by `SolveOpts.expected_cost`. The attempt cap still uses the `SolveOpts.expected_cost` fn pointer, not the router's c_k, which a fn pointer cannot carry. (test: crates/aos-kernel/tests/solve.rs::node_routed_carries_the_policy_source, crates/aos-kernel/tests/solve.rs::node_routed_carries_the_stats_source)
+
 ## Not done (M3 gaps)
 - No parallelism (`max_concurrency`), no worktrees or integrator; all nodes share one workdir.
 - No `wake`/resume of a request after a crash.

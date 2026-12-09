@@ -155,6 +155,17 @@ async fn build(
     decider: Option<Arc<dyn aos_model::Decider>>,
     advisor_ok: bool,
 ) -> Harness {
+    build_routed(provider, ledger, judge, decider, advisor_ok, None).await
+}
+
+async fn build_routed(
+    provider: Arc<dyn ModelProvider>,
+    ledger: Arc<SpendLedger>,
+    judge: Option<Arc<dyn aos_model::Decider>>,
+    decider: Option<Arc<dyn aos_model::Decider>>,
+    advisor_ok: bool,
+    router: Option<Arc<dyn aos_router::Router>>,
+) -> Harness {
     let dir = tempfile::tempdir().unwrap();
     let workdir = dir.path().to_string_lossy().into_owned();
     let sandbox = Arc::new(LocalSandbox::default());
@@ -187,10 +198,12 @@ async fn build(
     let caps_provider = provider.clone();
     let deps = KernelDeps {
         planner: Arc::new(LlmPlanner::new(provider.clone()).unwrap()),
-        router: Arc::new(PolicyRouter::new(
-            move |m| caps_provider.capabilities(m).is_some(),
-            move |_, _| advisor_ok,
-        )),
+        router: router.unwrap_or_else(|| {
+            Arc::new(PolicyRouter::new(
+                move |m| caps_provider.capabilities(m).is_some(),
+                move |_, _| advisor_ok,
+            ))
+        }),
         verifier: Arc::new(match judge {
             Some(j) => CommandVerifier::new(sandbox).with_judge(j.clone(), 0.5, j),
             None => CommandVerifier::new(sandbox),
@@ -1146,4 +1159,76 @@ async fn request_cap_inside_a_roomy_attempt_cap_still_ends_the_request() {
             ..
         }
     ));
+}
+
+fn routed_events(events: Vec<aos_core::Event>) -> Vec<(String, MicroUsd, u32)> {
+    events
+        .into_iter()
+        .filter_map(|e| match e.kind {
+            EventKind::NodeRouted {
+                source,
+                expected_cost,
+                observations,
+                ..
+            } => Some((source, expected_cost, observations)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn node_routed_carries_the_policy_source() {
+    let f = fake();
+    f.push(text(&plan(vec![node("a", &[], 1, "true")]), 0));
+    f.push(text("ok", 0));
+    let h = harness(f, ledger(5_000_000)).await;
+    let (out, _) = solve(&h, "req-src-policy").await;
+    assert!(out.verified);
+    let routed = routed_events(request_events(&h, "req-src-policy").await);
+    assert_eq!(routed, [("policy".to_owned(), MicroUsd(10_000), 0)]);
+}
+
+#[tokio::test]
+async fn node_routed_carries_the_stats_source() {
+    let f = fake();
+    f.push(text(&plan(vec![node("a", &[], 3, "true")]), 0));
+    f.push(text("ok", 0));
+    let caps_provider = f.clone();
+    let policy = PolicyRouter::new(
+        move |m| caps_provider.capabilities(m).is_some(),
+        |_, _| false,
+    );
+    let rung = aos_core::RungKey {
+        tier: Tier::Haiku,
+        effort: Effort::High,
+        advisor: None,
+    };
+    let stats = vec![aos_core::BucketStats {
+        kind: "agent".into(),
+        complexity: 3,
+        rung,
+        n: 20,
+        passed: 20,
+        cost_sum: MicroUsd(60_000),
+    }];
+    let router = aos_router::StatsRouter::new(
+        policy,
+        stats,
+        aos_router::StatsConfig::new(Arc::new(|| 0.99)),
+    );
+    let h = build_routed(
+        f,
+        ledger(5_000_000),
+        None,
+        None,
+        false,
+        Some(Arc::new(router)),
+    )
+    .await;
+    let (out, _) = solve(&h, "req-src-stats").await;
+    assert!(out.verified, "{out:?}");
+    assert_eq!(out.nodes[0].attempts[0].model, "claude-haiku-5-5");
+    assert_eq!(out.nodes[0].attempts[0].effort, Some(Effort::High));
+    let routed = routed_events(request_events(&h, "req-src-stats").await);
+    assert_eq!(routed, [("stats".to_owned(), MicroUsd(3_000), 20)]);
 }

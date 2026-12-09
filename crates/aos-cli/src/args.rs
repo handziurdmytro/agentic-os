@@ -177,6 +177,13 @@ pub struct SolveArgs {
     #[arg(
         long,
         value_enum,
+        default_value = "stats",
+        help = "How the first rung of each node is chosen; stats behaves like policy until the event database holds 20 observations of a bucket"
+    )]
+    pub router: crate::solve::RouterChoice,
+    #[arg(
+        long,
+        value_enum,
         default_value = "bwrap",
         help = "Where bash and the verify commands run; `none` is unconfined and every bash call then needs approval"
     )]
@@ -284,6 +291,14 @@ mod tests {
         assert_eq!(a.planner_model.as_deref(), Some("claude-sonnet-5-5"));
         assert_eq!(a.judge, Some(crate::solve::JudgeChoice::None));
         assert_eq!(a.sandbox, SandboxChoice::Bwrap);
+        assert_eq!(a.router, crate::solve::RouterChoice::Stats);
+        let cli =
+            Cli::try_parse_from(["aos", "solve", "x", "--workdir", "/w", "--router", "policy"])
+                .unwrap();
+        let Command::Solve(a) = cli.command else {
+            panic!("expected solve");
+        };
+        assert_eq!(a.router, crate::solve::RouterChoice::Policy);
     }
 
     #[test]

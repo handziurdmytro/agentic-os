@@ -113,6 +113,7 @@ the network.
   `POST /api/solve` shares `prepare`, so it gets the same; `aos run` and `aos ui` sessions have no guard.
   (test: tests/solve.rs::model_decider_guards_attempt_tool_calls)
 - `aos stats import <db>...` (`stats.rs`) copies every session holding an `attempt_recorded` from other event DBs into the main one (`--db`, default per-user); sessions already present are skipped, a missing source is an error and is not created (test: tests/stats.rs::import_copies_routing_sessions_once, tests/stats.rs::import_refuses_a_missing_source). `run`, `resume`, `events`, `solve` and `ui` share one default db via `db_path`.
+- `--router policy|stats` (default `stats`; optional `router` in `POST /api/solve`): `prepare` aggregates `routing_observations()` of the same db into a `StatsRouter` over the policy, so an empty db routes by policy (2026-12-09, M4 part B; test: tests/solve.rs::solve_with_an_empty_db_routes_by_policy).
 - 2026-12-08: default db stays `$XDG_STATE_HOME`-based for all commands (M4 part A).
 
 ## Status
