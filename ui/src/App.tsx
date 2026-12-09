@@ -1,24 +1,23 @@
 import { useCallback, useMemo, useState } from "react";
-import type { SessionEvent } from "./api/types";
+import type { SessionEvent, SessionSummary } from "./api/types";
 import { Toast } from "./components/Toast/Toast";
 import { computeStats, parseJsonl } from "./domain/sessionTree";
 import { AppHeader } from "./features/header/AppHeader";
 import { StatsBar } from "./features/header/StatsBar";
+import { RoutingView } from "./features/routing/RoutingView";
 import { RollbackModal } from "./features/rollback/RollbackModal";
 import { useRollback } from "./features/rollback/useRollback";
-import { NewRunModal } from "./features/runs/NewRunModal";
 import { SessionSidebar } from "./features/sessions/SessionSidebar";
-import { useRequests } from "./features/sessions/useRequests";
-import { useSessions } from "./features/sessions/useSessions";
-import { NewSolveModal } from "./features/solve/NewSolveModal";
+import { useSessionData } from "./features/sessions/useSessionData";
 import { useReplay } from "./features/timeline/useReplay";
 import { useSessionEvents } from "./features/timeline/useSessionEvents";
+import { StartModals } from "./StartModals";
 import { SessionWorkspace } from "./SessionWorkspace";
 import { useAppActions } from "./useAppActions";
 import styles from "./App.module.scss";
 
 function resolveActive(
-  sessions: ReturnType<typeof useSessions>["sessions"],
+  sessions: SessionSummary[],
   selectedId: string | null,
   hasLocalFile: boolean,
 ) {
@@ -32,16 +31,12 @@ function resolveActive(
 export function App() {
   const [toast, setToast] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [routingOpen, setRoutingOpen] = useState(false);
   const [modal, setModal] = useState<"none" | "run" | "solve">("none");
   const [localFile, setLocalFile] = useState<{ name: string; events: SessionEvent[] } | null>(null);
 
   const showToast = useCallback((msg: string) => setToast(msg), []);
-  const { config, sessions, offline, refresh: refreshSessionList } = useSessions(showToast);
-  const { requests, refresh: refreshRequests } = useRequests();
-  const refresh = useCallback(
-    () => Promise.all([refreshSessionList(), refreshRequests()]).then(() => undefined),
-    [refreshSessionList, refreshRequests],
-  );
+  const { config, sessions, offline, requests, refresh } = useSessionData(showToast);
   const { id: effectiveId, session: activeSession } = resolveActive(
     sessions,
     selectedId,
@@ -85,12 +80,18 @@ export function App() {
         config={config}
         offline={offline}
         activeSession={activeSession}
+        routingOpen={routingOpen}
+        onToggleRouting={() => setRoutingOpen((open) => !open)}
         onNewRun={() => setModal("run")}
         onNewSolve={() => setModal("solve")}
         onStop={actions.stop}
         onResume={actions.resume}
         onOpenFile={(text, name) => setLocalFile({ name, events: parseJsonl(text) })}
       />
+      {routingOpen ? (
+        <RoutingView />
+      ) : (
+        <>
       <StatsBar stats={stats} />
       <div className={styles.workspace}>
         <SessionSidebar sessions={sessions} requests={requests} selectedId={effectiveId} onSelect={selectSession} />
@@ -115,8 +116,9 @@ export function App() {
           onTogglePlay={replay.togglePlay}
         />
       </div>
-      <NewRunModal open={modal === "run"} config={config} submitting={actions.submitting} onClose={() => setModal("none")} onSubmit={(p) => void actions.startRun(p).then((ok) => ok && setModal("none"))} />
-      <NewSolveModal open={modal === "solve"} config={config} submitting={actions.submitting} onClose={() => setModal("none")} onSubmit={(p) => void actions.startSolve(p).then((ok) => ok && setModal("none"))} />
+        </>
+      )}
+      <StartModals modal={modal} config={config} actions={actions} onClose={() => setModal("none")} />
       <RollbackModal point={rollback.target} changes={rollback.changes} loading={rollback.loading} submitting={rollback.submitting} onClose={rollback.close} onConfirm={(seq, text) => void rollback.confirm(seq, text)} />
       <Toast message={toast} onDismiss={() => setToast(null)} />
     </div>

@@ -157,6 +157,10 @@ async fn requests(State(st): State<Arc<UiState>>) -> ApiResult {
     Ok(json_with(StatusCode::OK, st.requests().await?))
 }
 
+async fn stats(State(st): State<Arc<UiState>>) -> ApiResult {
+    Ok(json_with(StatusCode::OK, st.stats().await?))
+}
+
 async fn stop(
     State(st): State<Arc<UiState>>,
     id: Result<Path<String>, PathRejection>,
@@ -264,6 +268,7 @@ pub fn router(state: Arc<UiState>) -> Router {
         .route("/api/solve", post(start_solve))
         .route("/api/requests", get(requests))
         .route("/api/requests/{id}", get(request))
+        .route("/api/stats", get(stats))
         .route("/api/approvals", get(approvals))
         .route("/api/approvals/{session}/{call_id}", post(decide))
         .fallback(not_found)

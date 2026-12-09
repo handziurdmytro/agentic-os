@@ -8,6 +8,7 @@ import type {
   SessionSummary,
   SolveOutcome,
   SolveRequestPayload,
+  StatsReport,
   UiConfig,
 } from "./types";
 
@@ -90,6 +91,7 @@ export const api = {
   startSolve: (payload: SolveRequestPayload) =>
     request<{ request: string }>("POST", "/api/solve", payload),
   listRequests: () => request<RequestSummary[]>("GET", "/api/requests"),
+  listStats: () => request<StatsReport>("GET", "/api/stats"),
   getRequestOutcome: (id: string) =>
     request<SolveOutcome>("GET", `/api/requests/${encodeURIComponent(id)}`),
   stopSession: (session: string) =>

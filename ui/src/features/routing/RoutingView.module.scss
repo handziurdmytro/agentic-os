@@ -1,0 +1,50 @@
+@use "../../styles/tokens" as *;
+
+.view {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: $space-4;
+  background: $bg-canvas;
+}
+
+.heading {
+  margin: 0 0 $space-2;
+  font-size: 13px;
+  font-weight: 600;
+  color: $text-secondary;
+}
+
+.table {
+  width: 100%;
+  margin-bottom: $space-5;
+  border-collapse: collapse;
+  font-size: 12px;
+
+  th,
+  td {
+    padding: 6px $space-3;
+    border-bottom: 1px solid $border-subtle;
+    text-align: left;
+  }
+
+  th {
+    color: $text-muted;
+    font-weight: 500;
+  }
+
+  td {
+    font-family: $font-mono;
+    color: $text-primary;
+  }
+}
+
+.num {
+  text-align: right !important;
+}
+
+.empty {
+  margin: $space-4 0;
+  color: $text-muted;
+  font-size: 13px;
+}

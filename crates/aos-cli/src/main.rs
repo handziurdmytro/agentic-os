@@ -139,9 +139,14 @@ async fn dispatch(cli: Cli) -> Result<i32, Failure> {
             solve::solve_with(opts, &cfg, deps, &db, &mut out).await?
         }
         Command::Stats(a) => match a.command {
-            StatsCommand::Import(i) => {
+            Some(StatsCommand::Import(i)) => {
                 let db = db_path(i.db)?;
                 stats::import(&db, &i.sources, &mut out).await?;
+                0
+            }
+            None => {
+                let db = db_path(a.db)?;
+                stats::show(&db, a.json, &mut out).await?;
                 0
             }
         },

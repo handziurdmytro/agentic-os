@@ -29,14 +29,21 @@ pub enum Command {
         about = "Serve the local web UI on 127.0.0.1: start, watch, approve, stop, resume and roll back runs"
     )]
     Ui(UiArgs),
-    #[command(about = "Routing statistics: import attempts from other event databases")]
+    #[command(
+        about = "Routing statistics: buckets and router picks; `import` copies attempts from other event databases"
+    )]
     Stats(StatsArgs),
 }
 
 #[derive(Debug, Args)]
+#[command(args_conflicts_with_subcommands = true)]
 pub struct StatsArgs {
     #[command(subcommand)]
-    pub command: StatsCommand,
+    pub command: Option<StatsCommand>,
+    #[arg(long, help = "Event database; defaults to the per-user one")]
+    pub db: Option<PathBuf>,
+    #[arg(long, help = "Print the buckets and router picks as JSON")]
+    pub json: bool,
 }
 
 #[derive(Debug, Subcommand)]

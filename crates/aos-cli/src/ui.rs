@@ -640,6 +640,11 @@ impl UiState {
         Ok(out)
     }
 
+    pub async fn stats(&self) -> Result<crate::stats::StatsReport, UiError> {
+        let observations = self.log.routing_observations().await.map_err(internal)?;
+        Ok(crate::stats::report(&observations))
+    }
+
     pub fn stop(&self, session: &str) -> Result<(), UiError> {
         match lock(&self.live).get(session) {
             Some(l) => {

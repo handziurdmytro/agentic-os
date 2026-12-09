@@ -12,6 +12,8 @@ aos run <TASK> --workdir <DIR> [--model claude-sonnet-5-5] [--effort low|medium|
 aos resume <SESSION> [--max-turns 30] [--db PATH] [--sandbox bwrap|none] [--ro-path PATH]...
         [--network] [--allow-cmd PREFIX]...
 aos events <SESSION> [--db PATH]
+aos stats [--db PATH] [--json]
+aos stats import <DB>... [--db PATH]
 aos solve <REQUEST> --workdir <DIR> [--planner-model ID] [--judge jev|model|none] [--router policy|stats] [--db PATH]
         [--sandbox bwrap|none] [--ro-path PATH]... [--network] [--allow-cmd PREFIX]...
 ```
@@ -103,6 +105,12 @@ inside the workdir is refused so the agent's `bash` cannot tamper with the log. 
 
 ## Routing statistics
 
+`aos stats [--db PATH] [--json]` prints a table of routing buckets (kind, complexity, rung, number of
+attempts, pass rate, mean cost in USD) and, below it, the rung the statistical router would pick for
+each (kind, complexity) with its source (`stats`, `pooled` or `policy`), expected cost and
+observations; exploration is off in this view. `--json` prints the same data as JSON. An empty
+database prints `no observations yet`. `aos ui` shows it under the "Routing" button.
+
 `aos stats import <db>... [--db <main>]` copies request sessions with routing attempts from other
 event databases (for example `evals/.tmp/*.db`) into the main one. Sessions already present are
 skipped, so it can be rerun. Old attempts without a kind or complexity are kept as unknown.
@@ -174,6 +182,7 @@ in a shadow repo under `<db dir>/checkpoints/`; the workdir's own `.git` is neve
 | GET | `/api/sessions/{id}/rollback-plan?at_seq=N` | 200 `{changes}` (no side effects); 400 when `N` is not a point or has no checkpoint |
 | POST | `/api/sessions/{id}/rollback` | `{at_seq, text?}` → 201 `{session, changes, started}`; 400 when not a point, no checkpoint, or `text` at a point that does not need a message; 409 when a run is live on the workdir |
 | POST | `/api/solve` | `{text, workdir, planner_model?, judge?, router?}` (`judge`: `jev`, `model` or `none`, default as `aos solve`; `router`: `policy` or `stats`, default `stats`) → 201 `{request}`; runs like `aos solve` in the background; stop it with `POST /api/sessions/{request}/stop`; approvals appear under the request id |
+| GET | `/api/stats` | `{buckets, picks}` as in `aos stats --json`; costs in micro-USD |
 | GET | `/api/requests` | `[{id, text, status, verified, cost, started_at_unix_ms}]`, newest first, request sessions only |
 | GET | `/api/requests/{id}` | The solve outcome so far: `{request, status, nodes: [{id, title, passed, replaced, attempts: [{session, model, effort, passed, cost, reason}]}], verified, cost, detail}`; `status` is `planning`, `running`, `verified`, `failed`, `budget_exceeded` or `cancelled`; rebuilt from the event log when the request is not live, so it survives a restart; 404 for unknown ids and non-request sessions |
 

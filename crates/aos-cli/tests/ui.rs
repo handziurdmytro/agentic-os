@@ -863,3 +863,47 @@ async fn unknown_request_is_404_and_list_needs_token() {
         .unwrap();
     assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
 }
+
+#[tokio::test]
+async fn stats_route_returns_buckets_and_needs_the_token() {
+    let state = tempfile::tempdir().unwrap();
+    let log = aos_store::SqliteEventLog::open(&state.path().join("events.db"))
+        .await
+        .unwrap();
+    let events: Vec<aos_core::Event> = (0..3u64)
+        .map(|seq| aos_core::Event {
+            session: aos_core::SessionId::new("req").unwrap(),
+            seq,
+            at_unix_ms: 1,
+            node: None,
+            kind: serde_json::from_value(json!({
+                "type": "attempt_recorded",
+                "session": "req-n-1",
+                "model": "claude-haiku-5-5",
+                "effort": "low",
+                "passed": seq != 0,
+                "cost": 1000,
+                "kind": "rust-fn",
+                "complexity": 2
+            }))
+            .unwrap(),
+        })
+        .collect();
+    aos_store::EventLog::append(&log, events).await.unwrap();
+    drop(log);
+    let ui = start_in(SandboxChoice::None, state).await;
+    let (status, v) = ui.get("/api/stats").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(v["buckets"][0]["kind"], "rust-fn");
+    assert_eq!(v["buckets"][0]["n"], 3);
+    assert_eq!(v["buckets"][0]["rung"]["tier"], "haiku");
+    assert_eq!(v["buckets"][0]["mean_cost"], 1000);
+    assert_eq!(v["picks"][0]["source"], "policy");
+    let r = ui
+        .client
+        .get(format!("{}/api/stats", ui.base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+}

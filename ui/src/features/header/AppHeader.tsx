@@ -9,6 +9,8 @@ interface AppHeaderProps {
   config: UiConfig | null;
   offline: boolean;
   activeSession: SessionSummary | null;
+  routingOpen: boolean;
+  onToggleRouting: () => void;
   onNewRun: () => void;
   onNewSolve: () => void;
   onStop: () => void;
@@ -20,6 +22,8 @@ export function AppHeader({
   config,
   offline,
   activeSession,
+  routingOpen,
+  onToggleRouting,
   onNewRun,
   onNewSolve,
   onStop,
@@ -70,6 +74,14 @@ export function AppHeader({
             Resume
           </button>
         )}
+        <button
+          type="button"
+          className={styles.btn}
+          aria-pressed={routingOpen}
+          onClick={onToggleRouting}
+        >
+          {routingOpen ? "Sessions" : "Routing"}
+        </button>
         <button type="button" className={styles.btn} onClick={() => fileRef.current?.click()}>
           Open JSONL
         </button>

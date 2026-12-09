@@ -210,3 +210,35 @@ export const LIVE_STATES: ReadonlySet<SessionState> = new Set([
   "running",
   "awaiting_approval",
 ]);
+
+export type Tier = "haiku" | "sonnet" | "opus" | "fable";
+
+export interface RungKey {
+  tier: Tier;
+  effort: EffortLevel;
+  advisor: Tier | null;
+}
+
+export interface StatsBucket {
+  kind: string;
+  complexity: number;
+  rung: RungKey;
+  n: number;
+  passed: number;
+  pass_rate: number;
+  mean_cost: number;
+}
+
+export interface StatsPick {
+  kind: string;
+  complexity: number;
+  rung: RungKey;
+  source: "policy" | "stats" | "pooled" | "explore";
+  expected_cost: number;
+  n: number;
+}
+
+export interface StatsReport {
+  buckets: StatsBucket[];
+  picks: StatsPick[];
+}

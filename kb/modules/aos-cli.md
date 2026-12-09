@@ -8,7 +8,7 @@ related: [aos-kernel, aos-api, aos-ui, aos-harness, aos-tools, aos-store, aos-mo
 sources: [crates/aos-cli/src/lib.rs, crates/aos-cli/src/main.rs, crates/aos-cli/src/app.rs, crates/aos-cli/src/args.rs, crates/aos-cli/src/approve.rs, crates/aos-cli/src/render.rs, crates/aos-cli/src/solve.rs, crates/aos-cli/src/stats.rs, crates/aos-cli/tests/stats.rs, crates/aos-cli/src/ui.rs, crates/aos-cli/README.md, crates/aos-cli/Cargo.toml, crates/aos-cli/tests/e2e.rs, crates/aos-cli/tests/solve.rs, crates/aos-cli/tests/fixtures, tasks/T-0050.json, tasks/T-0051.json, tasks/T-0052.json]
 status: active
 confidence: verified
-last_verified: 2026-12-08@a08b88f
+last_verified: 2026-12-09@4b17ea9
 ---
 # aos-cli
 
@@ -93,9 +93,8 @@ the network.
   cut to its first line; the `RunEnded` detail is never cut (untested for multi-line detail) — T-0049,
   2026-11-30; corrected T-0061, 2026-12-04 (the first-line cut never applied to tool input).
 - clap help text lives in `#[command(about = ...)]`, `#[arg(help = ...)]` and `#[value(help = ...)]`, not in `///`, so code has no comments; `aos --help` output is unchanged (2026-12-07).
-- The db-inside-workdir check canonicalizes the deepest existing ancestor, so a db directory that does not
-  exist yet is still checked, without creating it first — T-0050, 2026-11-30.
-- `--effort` has no default; when absent the provider's own default applies — T-0050, 2026-11-30.
+- The db-inside-workdir check canonicalizes the deepest existing ancestor, so a missing db directory is still checked, uncreated — T-0050, 2026-11-30.
+- `--effort` has no default (the provider's applies) — T-0050, 2026-11-30.
 - `--sandbox` defaults to `bwrap` and `--network` defaults off; the sandbox flags are on both `run` and
   `resume` — T-0052, 2026-12-01.
 
@@ -112,7 +111,8 @@ the network.
   every solve attempt (`with_guard`, threshold 0.3); `--judge none` turns all off. No `--guard` flag.
   `POST /api/solve` shares `prepare`, so it gets the same; `aos run` and `aos ui` sessions have no guard.
   (test: tests/solve.rs::model_decider_guards_attempt_tool_calls)
-- `aos stats import <db>...` (`stats.rs`) copies every session holding an `attempt_recorded` from other event DBs into the main one (`--db`, default per-user); sessions already present are skipped, a missing source is an error and is not created (test: tests/stats.rs::import_copies_routing_sessions_once, tests/stats.rs::import_refuses_a_missing_source). `run`, `resume`, `events`, `solve` and `ui` share one default db via `db_path`.
+- `aos stats import <db>...` (`stats.rs`) copies sessions holding `attempt_recorded` from other event DBs into the main one (`--db`); present sessions are skipped, a missing source errors and is not created (test: tests/stats.rs::import_copies_routing_sessions_once, tests/stats.rs::import_refuses_a_missing_source). All commands share one default db via `db_path`. 2026-12-09 (M4 part E): the stats view assumes every tier and advisor pair is usable (no provider is built for it).
+- `aos stats [--db PATH] [--json]` (`stats.rs::show`): table of buckets (kind, complexity, rung `tier/effort+advisor`, n, pass rate, mean cost USD) then per (kind, complexity) the pick of a default `StatsRouter` over an all-usable ladder with exploration off (source, expected cost, n); kinds with complexity outside 1-5 get no pick; empty db prints `no observations yet` (test: tests/stats.rs::stats_prints_buckets_and_picks_as_a_table, tests/stats.rs::stats_json_matches_the_report, tests/stats.rs::stats_on_an_empty_database_says_so). `GET /api/stats` returns the same `StatsReport`.
 - `--router policy|stats` (default `stats`; optional `router` in `POST /api/solve`): `prepare` aggregates `routing_observations()` of the same db into a `StatsRouter` over the policy, so an empty db routes by policy (2026-12-09, M4 part B; test: tests/solve.rs::solve_with_an_empty_db_routes_by_policy).
 - 2026-12-08: default db stays `$XDG_STATE_HOME`-based for all commands (M4 part A).
 
