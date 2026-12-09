@@ -29,7 +29,33 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub const MAX_NODES: usize = 8;
 pub const DEFAULT_MODEL: &str = "claude-opus-5-5";
 const MAX_OUTPUT_TOKENS: u32 = 16000;
-const NODE_KIND: &str = "agent";
+const NODE_KIND: &str = "other";
+
+pub const NODE_KINDS: [&str; 14] = [
+    "rename",
+    "bugfix",
+    "feature",
+    "parser",
+    "types",
+    "errors",
+    "refactor",
+    "concurrency",
+    "client",
+    "debug",
+    "tests",
+    "docs",
+    "config",
+    "other",
+];
+
+fn node_kind(raw: &str) -> String {
+    let k = raw.trim().to_ascii_lowercase();
+    if NODE_KINDS.contains(&k.as_str()) {
+        k
+    } else {
+        NODE_KIND.to_owned()
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlanRequest {
@@ -212,6 +238,8 @@ Prefer the project's existing test or build commands (cargo test, npm test, make
 otherwise use test, grep -q, diff or a short script. Never use a command that always succeeds.\n\
 - `complexity` 1 to 5: 1 mechanical one-file edit, 2 known pattern in two files, 3 feature inside one module, \
 4 cross-module design or ambiguous spec, 5 architecture, security or concurrency.\n\
+- `kind`: one of rename, bugfix, feature, parser, types, errors, refactor, concurrency, client, debug, tests, docs, config, other; \
+the closest match for the kind of change the node makes.\n\
 - `risk`: low (local, easily reverted), medium (shared code or public API), high (irreversible operations or security).\n\
 Return only the JSON object described by the schema.";
 
@@ -227,10 +255,11 @@ pub fn plan_schema() -> Value {
                 "items": {
                     "type": "object",
                     "additionalProperties": false,
-                    "required": ["id", "title", "goal", "acceptance", "verify", "complexity", "risk", "deps"],
+                    "required": ["id", "title", "kind", "goal", "acceptance", "verify", "complexity", "risk", "deps"],
                     "properties": {
                         "id": {"type": "string"},
                         "title": {"type": "string"},
+                        "kind": {"type": "string", "enum": NODE_KINDS},
                         "goal": {"type": "string"},
                         "acceptance": strings,
                         "verify": strings,
@@ -254,6 +283,8 @@ struct DraftNode {
     id: String,
     #[serde(default)]
     title: String,
+    #[serde(default)]
+    kind: String,
     #[serde(default)]
     goal: String,
     #[serde(default)]
@@ -329,7 +360,7 @@ pub fn parse_plan(
         nodes.push(TaskNode {
             id,
             title,
-            kind: NODE_KIND.to_owned(),
+            kind: node_kind(&d.kind),
             goal: d.goal,
             acceptance: d.acceptance,
             scope: Scope::default(),
@@ -699,6 +730,31 @@ mod tests {
         let g = parse_plan(&RequestId::new("r").unwrap(), &text, &BTreeSet::new()).unwrap();
         assert_eq!(g.nodes.len(), 1);
         assert_eq!(g.nodes[0].kind, NODE_KIND);
+    }
+
+    #[test]
+    fn node_kind_comes_from_the_fixed_vocabulary() {
+        let mut known = node_json("a", &[]);
+        known["kind"] = json!("Bugfix");
+        let mut unknown = node_json("b", &[]);
+        unknown["kind"] = json!("frobnicate");
+        let g = parse_plan(
+            &RequestId::new("r").unwrap(),
+            &plan_text(vec![known, unknown, node_json("c", &[])]),
+            &BTreeSet::new(),
+        )
+        .unwrap();
+        let kinds: Vec<&str> = g.nodes.iter().map(|n| n.kind.as_str()).collect();
+        assert_eq!(kinds, ["bugfix", "other", "other"]);
+        let schema = plan_schema();
+        let item = &schema["properties"]["nodes"]["items"];
+        assert_eq!(item["properties"]["kind"]["enum"], json!(NODE_KINDS));
+        assert!(
+            item["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("kind"))
+        );
     }
 
     #[tokio::test]

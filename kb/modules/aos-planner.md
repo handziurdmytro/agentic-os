@@ -8,7 +8,7 @@ related: [adr-0006-structured-output-over-forced-tools, adr-0009-provider-neutra
 sources: [crates/aos-planner/src/lib.rs, crates/aos-planner/Cargo.toml]
 status: active
 confidence: verified
-last_verified: 2026-12-07@a49fb38
+last_verified: 2026-12-09@abe3a1b
 ---
 # aos-planner
 
@@ -30,7 +30,7 @@ Seam: `Planner` (plan, replan) returning `Plan {graph, cost}`; `validate`, `vali
 - Invalid JSON, bad fields, graph errors or a `max_tokens` stop: one retry with the previous
   answer and the error list appended; a second failure is `Error::InvalidPlan(issues)`.
   (test: src/lib.rs::tests::invalid_then_valid_retries_with_errors, src/lib.rs::tests::cycle_rejected_twice_is_typed_error)
-- Nodes get `kind = "agent"`, empty scope, kb_refs and budget.
+- Nodes get `kind` from the fixed vocabulary `NODE_KINDS` (rename, bugfix, feature, parser, types, errors, refactor, concurrency, client, debug, tests, docs, config, other), required and enum-constrained in the schema; a missing or unknown kind becomes `other`, never an error (2026-12-09: the eval showed every node labelled `agent`, which made the router's kind dimension useless). Scope, kb_refs and budget stay empty. (test: src/lib.rs::tests::node_kind_comes_from_the_fixed_vocabulary)
 - `replan(ReplanRequest {plan, graph, passed, failed, reason})` asks for a new graph of all
   remaining work with fresh ids; deps may name passed nodes (validated with `validate_against`
   and the old ids as external), deps on old non-passed nodes are dropped. (test: src/lib.rs::tests::replan_keeps_deps_on_passed_nodes_only)

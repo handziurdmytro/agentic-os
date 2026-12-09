@@ -1216,7 +1216,7 @@ async fn node_routed_carries_the_stats_source() {
         advisor: None,
     };
     let stats = vec![aos_core::BucketStats {
-        kind: "agent".into(),
+        kind: "other".into(),
         complexity: 3,
         rung,
         n: 20,
