@@ -2,7 +2,7 @@
 id: aos-ui
 type: module
 title: aos-ui (the aos ui page and its JSON API)
-summary: Frontend contract for `aos ui`: URL-fragment token, Host/Origin guard, 17 routes incl. solve and stats, session states, EventKind JSON, rollback points, approvals. Rewrite the page from this card.
+summary: Frontend contract for `aos ui`: URL-fragment token, Host/Origin guard, 18 routes incl. SSE stream, session states, EventKind JSON, rollback points, approvals. Rewrite the page from this card.
 tags: [module, ui, frontend, api, cli, approval, rollback]
 related: [aos-cli, aos-harness, aos-core, aos-store, aos-sandbox, aos-tools, aos-model, adr-0002-event-log-source-of-truth, adr-0013-event-vocabulary-tool-call-protocol, adr-0014-irreversible-tool-approval-and-sandbox-policy, adr-0015-spend-carried-across-resume, adr-0017-per-call-shell-risk-classification]
 sources: [crates/aos-cli/src/ui.rs, crates/aos-kernel/src/lib.rs::outcome_from_events, crates/aos-cli/src/ui/http.rs, crates/aos-cli/src/ui/approvals.rs, crates/aos-cli/src/main.rs, crates/aos-cli/README.md, crates/aos-core/src/event.rs::EventKind, crates/aos-harness/src/rollback.rs::rollback_points, crates/aos-sandbox/src/checkpoint.rs::FileChange, crates/aos-model/src/chat.rs::Part, ui/viewer.html, crates/aos-cli/tests/ui.rs, crates/aos-cli/tests/ui.rs::api_requires_token_and_local_host]
@@ -22,6 +22,7 @@ by `include_str!`: rebuild with `cargo build -p aos-cli` after editing it.
 - Token: 16 random bytes from `/dev/urandom`, hex, per launch, memory only (`ui.rs::random_token`).
 - Page: reads `#token=` from `location.hash`, keeps it in `sessionStorage`, strips it from the URL; sends header `x-aos-token` on every `/api/` call.
 - Guard on every route, `/` included (`http.rs::guard`): `Host` must be `127.0.0.1:<port>` or `localhost:<port>` (else 403 `forbidden host`); a present `Origin` must be `http://` plus one of those (else 403 `forbidden origin`); `/api` and `/api/*` need the token, constant-time compared (else 401). No CORS headers. Test: `tests/ui.rs::api_requires_token_and_local_host`.
+- Streaming: token only in the `x-aos-token` header, never in the query (it would reach logs). Browsers must use `fetch()` with a `ReadableStream` reader and parse SSE themselves: `EventSource` cannot send headers (2026-12-09). Uses `futures-util` (workspace dep) for the stream; no new axum feature.
 - Errors: `{"error": "<text>"}`; unknown routes and methods 404; bad input 400. Ctrl-C cancels live runs, waits up to 5 s (`http.rs::serve`).
 
 ## Routes (`GET /` returns the HTML page, `text/html`, `no-store`)
@@ -30,6 +31,7 @@ by `include_str!`: rebuild with `cargo build -p aos-cli` after editing it.
 | GET `/api/config` | - | 200 `{models: [str], sandbox: "bwrap"\|"none", network: bool, db: str}` | - |
 | GET `/api/sessions` | - | 200 `SessionSummary[]`, newest first | 500 on log error |
 | GET `/api/sessions/{id}/events?from=N` | query `from`, default 0 | 200 `Event[]` with `seq >= N` | 400 bad id |
+| GET `/api/sessions/{id}/stream?from=N` | query `from` (default 0); header `Last-Event-ID` = last seen seq, resume at max(`from`, id+1) | 200 `text/event-stream`, `no-store`: stored events with `seq >= N`, then new ones (log re-read every 250 ms); message `id: <seq>`, `event: event`, `data: <Event JSON as /events>`; `: keepalive` every 15 s; when the session is not live and a read finds nothing new: `event: end`, `data: {"state": "<as /api/sessions>"}`, then close; works for run and request sessions; stops on client disconnect and on shutdown (tests/ui.rs::stream_delivers_events_appended_while_open) | 400 bad id; 404 unknown session |
 | POST `/api/runs` | `{task, workdir, model?, effort?, max_turns?}` | 201 `{session}` | 400 empty task, `max_turns` 0, bad workdir or db inside workdir |
 | POST `/api/sessions/{id}/stop` | - | 202 `{}` | 409 not running |
 | POST `/api/sessions/{id}/resume` | `{max_turns?}` or empty body | 202 `{session}` | 400 bad id; 404 unknown session; 409 running, completed, waits for a message, or budget already exhausted |
@@ -88,11 +90,9 @@ Defaults: `max_turns` 30, `max_output_tokens` 16000, `model` = first served of `
 ## Rollback points and rollback
 `RollbackPoint`: `{"seq": 12, "checkpoint": "<hex>" | null, "needs_message": false}` (`crates/aos-harness/src/rollback.rs::RollbackPoint`).
 
-- A point is a seq after `run_started`, `run_ended`, `checkpoint`, `user_message`, a `model_responded`
-  without tool calls, or a `tool_finished` that closes its tool group. Never inside a pending group
+- A point is a seq after `run_started`, `run_ended`, `checkpoint`, `user_message`, a `model_responded` without tool calls, or a `tool_finished` that closes its tool group. Never inside a pending group
   (`rollback.rs::rollback_points`; test: `src/rollback.rs::tests::no_point_inside_pending_group`).
-- `checkpoint` is the commit of the latest `checkpoint` with `after_seq <= seq`; null means no file
-  checkpoint (logs from before checkpoints). A point with null cannot be rolled back.
+- `checkpoint` is the commit of the latest `checkpoint` with `after_seq <= seq`; null (logs from before checkpoints) cannot be rolled back.
 - `FileChange` (plan and rollback `changes`): `{"path": "src/a.rs", "kind": "modified", "added": 3, "removed": 1}`.
   `kind`: `added`, `modified`, `deleted`, `conflict`, or unknown. `added`/`removed` are line counts, null for binary or conflict.
 
@@ -114,7 +114,7 @@ create a new session = copy of the parent's events `seq <= at_seq` + `forked` at
 - Config: `GET /api/config` at load, retried every 2 s on error; a 401 ends the retry loop.
 - Session list: `GET /api/sessions` every 2000 ms.
 - Selected session: `GET events?from=0` on select, then every 700 ms `GET events?from=<last seq + 1>`, merged by seq; no requests while not `running`/`awaiting_approval` except one catch-up after a state change. While live, `GET /api/approvals` each tick.
-- Polling errors are silent except 401 (token rejected toast); action errors show their message. Stale: the run form says every bash call waits under `--sandbox none`; only unprovable calls do (ADR-0017).
+- Polling errors are silent except 401 (token rejected toast); action errors show their message.
 - Routing view: header button "Routing" (toggles to "Sessions") replaces the workspace with the buckets and picks tables from `GET /api/stats`, fetched once when the view opens, no interval (`ui/src/features/routing/RoutingView.tsx`). Costs in USD, pass rate in %, sorted by kind then complexity; empty text "No observations yet" (2026-12-09, M4 part E).
 - Requests view: sidebar section "Requests" above "Sessions": `GET /api/requests` polled every 2000 ms and refreshed with the session list and after a solve is submitted (`ui/src/features/sessions/useRequests.ts`). Row: status tag, request text (one line, ellipsis), cost, relative start time.
 - Clicking a row selects the session with the request id, so the existing views show the request session's events; `SolveOutcomeBar` (from `GET /api/requests/{id}`) shows status, verified, total cost, detail, and per node the title, pass state and attempts (model/effort, passed, cost, reason). Clicking an attempt opens its session `<request>-<node>-<n>`.

@@ -27,6 +27,7 @@ clap = { workspace = true }
 fastrand = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "sync", "signal"] }
 axum = { workspace = true }
+futures-util = { workspace = true }
 
 [dev-dependencies]
 wiremock = { workspace = true }

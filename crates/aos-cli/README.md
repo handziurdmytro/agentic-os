@@ -172,6 +172,7 @@ in a shadow repo under `<db dir>/checkpoints/`; the workdir's own `.git` is neve
 | GET | `/api/config` | `{models, sandbox, network, db}` |
 | GET | `/api/sessions` | Newest first: `{session, task, model, workdir, started_at_unix_ms, last_seq, cost_micro_usd, state, parent}` |
 | GET | `/api/sessions/{id}/events?from=N` | Events with `seq >= N` |
+| GET | `/api/sessions/{id}/stream?from=N` | SSE (`text/event-stream`): stored events with `seq >= N`, then new ones; messages `id: <seq>`, `event: event`, `data: <Event JSON>`; `: keepalive` every 15 s; `event: end` with `{"state"}` once the session is not live and nothing new arrived. `Last-Event-ID` resumes after that seq. Token header only; use `fetch()` with a stream reader, not `EventSource`. 404 for unknown sessions |
 | POST | `/api/runs` | `{task, workdir, model?, effort?, max_turns?}` → 201 `{session}` |
 | POST | `/api/sessions/{id}/stop` | 202; 409 when not running |
 | POST | `/api/sessions/{id}/resume` | `{max_turns?}` → 202; 409 when running, completed, or waiting for a user message |

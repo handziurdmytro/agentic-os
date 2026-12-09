@@ -1,3 +1,5 @@
+use std::collections::VecDeque;
+use std::convert::Infallible;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -8,8 +10,10 @@ use axum::extract::rejection::{PathRejection, QueryRejection};
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
+use axum::response::sse::{Event as Sse, KeepAlive, Sse as SseResponse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use futures_util::stream::{self, Stream};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::json;
@@ -22,6 +26,8 @@ use crate::app::AppError;
 
 const PAGE: &str = include_str!("../../../../ui/viewer.html");
 const TOKEN_HEADER: &str = "x-aos-token";
+const POLL: Duration = Duration::from_millis(250);
+const KEEPALIVE: Duration = Duration::from_secs(15);
 
 fn error(status: StatusCode, text: &str) -> Response {
     (status, axum::Json(json!({ "error": text }))).into_response()
@@ -126,6 +132,94 @@ async fn events(
     let id = path(id)?;
     let Query(q) = q.map_err(|e| UiError::BadRequest(e.body_text()))?;
     Ok(json_with(StatusCode::OK, st.events(&id, q.from).await?))
+}
+
+struct Tail {
+    st: Arc<UiState>,
+    id: String,
+    next: u64,
+    queue: VecDeque<Sse>,
+    first: bool,
+    done: bool,
+}
+
+async fn step(mut t: Tail) -> Option<(Result<Sse, Infallible>, Tail)> {
+    loop {
+        if let Some(message) = t.queue.pop_front() {
+            return Some((Ok(message), t));
+        }
+        if t.done {
+            return None;
+        }
+        if !t.first {
+            tokio::time::sleep(POLL).await;
+        }
+        t.first = false;
+        if t.st.is_closing() {
+            return None;
+        }
+        let live = t.st.is_live(&t.id);
+        let events = t.st.events(&t.id, t.next).await.ok()?;
+        if let Some(last) = events.last() {
+            t.next = last.seq + 1;
+            for e in &events {
+                if let Ok(message) = Sse::default()
+                    .id(e.seq.to_string())
+                    .event("event")
+                    .json_data(e)
+                {
+                    t.queue.push_back(message);
+                }
+            }
+        } else if !live {
+            let state = t.st.session_state(&t.id).await.ok()?;
+            if let Ok(message) = Sse::default()
+                .event("end")
+                .json_data(json!({ "state": state }))
+            {
+                t.queue.push_back(message);
+            }
+            t.done = true;
+        }
+    }
+}
+
+fn tail(st: Arc<UiState>, id: String, next: u64) -> impl Stream<Item = Result<Sse, Infallible>> {
+    stream::unfold(
+        Tail {
+            st,
+            id,
+            next,
+            queue: VecDeque::new(),
+            first: true,
+            done: false,
+        },
+        step,
+    )
+}
+
+async fn stream(
+    State(st): State<Arc<UiState>>,
+    id: Result<Path<String>, PathRejection>,
+    q: Result<Query<From>, QueryRejection>,
+    headers: HeaderMap,
+) -> ApiResult {
+    let id = path(id)?;
+    let Query(q) = q.map_err(|e| UiError::BadRequest(e.body_text()))?;
+    st.open_stream(&id).await?;
+    let resume = headers
+        .get("last-event-id")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map_or(0, |last| last.saturating_add(1));
+    let sse = SseResponse::new(tail(st, id, q.from.max(resume)))
+        .keep_alive(KeepAlive::new().interval(KEEPALIVE).text("keepalive"));
+    let mut response = sse.into_response();
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("no-store"),
+    );
+    Ok(response)
 }
 
 async fn start_run(State(st): State<Arc<UiState>>, bytes: Bytes) -> ApiResult {
@@ -258,6 +352,7 @@ pub fn router(state: Arc<UiState>) -> Router {
         .route("/api/config", get(config))
         .route("/api/sessions", get(sessions))
         .route("/api/sessions/{id}/events", get(events))
+        .route("/api/sessions/{id}/stream", get(stream))
         .route("/api/sessions/{id}/stop", post(stop))
         .route("/api/sessions/{id}/resume", post(resume))
         .route("/api/sessions/{id}/rollback", post(rollback))

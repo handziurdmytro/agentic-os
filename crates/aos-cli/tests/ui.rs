@@ -907,3 +907,196 @@ async fn stats_route_returns_buckets_and_needs_the_token() {
         .unwrap();
     assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
 }
+
+struct Message {
+    id: Option<String>,
+    event: String,
+    data: Value,
+}
+
+fn parse_messages(text: &str) -> Vec<Message> {
+    text.split("\n\n")
+        .filter(|block| block.lines().any(|l| l.starts_with("event:")))
+        .map(|block| {
+            let field = |name: &str| {
+                block
+                    .lines()
+                    .find_map(|l| l.strip_prefix(name))
+                    .map(|v| v.trim().to_owned())
+            };
+            Message {
+                id: field("id:"),
+                event: field("event:").unwrap(),
+                data: serde_json::from_str(&field("data:").unwrap()).unwrap(),
+            }
+        })
+        .collect()
+}
+
+impl Ui {
+    fn open(&self, path: &str, last_event_id: Option<&str>) -> reqwest::RequestBuilder {
+        let r = self
+            .client
+            .get(format!("{}{path}", self.base))
+            .header("x-aos-token", &self.token);
+        match last_event_id {
+            Some(id) => r.header("last-event-id", id),
+            None => r,
+        }
+    }
+
+    async fn drain(mut r: reqwest::Response, until_end: bool) -> String {
+        let mut text = String::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while tokio::time::Instant::now() < deadline {
+            if until_end && text.contains("event: end") && text.ends_with("\n\n") {
+                return text;
+            }
+            let chunk = tokio::time::timeout(Duration::from_secs(10), r.chunk())
+                .await
+                .unwrap()
+                .unwrap();
+            match chunk {
+                Some(c) => text.push_str(std::str::from_utf8(&c).unwrap()),
+                None => return text,
+            }
+        }
+        panic!("stream did not finish: {text}");
+    }
+}
+
+async fn finished(ui: &Ui) -> (String, Vec<Value>) {
+    ui.fake.push(tool(
+        "w1",
+        "write_file",
+        json!({"path": "a.txt", "content": "v1"}),
+    ));
+    ui.fake.push(done("wrote it"));
+    let session = ui.run("write a.txt").await;
+    ui.wait_state(&session, "completed").await;
+    let events = ui.events(&session).await;
+    (session, events)
+}
+
+async fn read_stream(ui: &Ui, path: &str, last_event_id: Option<&str>) -> (String, Vec<Message>) {
+    let r = ui.open(path, last_event_id).send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(r.headers()["content-type"], "text/event-stream");
+    assert_eq!(r.headers()["cache-control"], "no-store");
+    let text = Ui::drain(r, false).await;
+    let messages = parse_messages(&text);
+    (text, messages)
+}
+
+#[tokio::test]
+async fn stream_of_a_finished_session_replays_then_ends() {
+    let ui = start(SandboxChoice::None).await;
+    let (session, events) = finished(&ui).await;
+    let (_, messages) = read_stream(&ui, &format!("/api/sessions/{session}/stream"), None).await;
+    let (end, replay) = messages.split_last().unwrap();
+    assert_eq!(replay.len(), events.len());
+    for (m, e) in replay.iter().zip(&events) {
+        assert_eq!(m.event, "event");
+        assert_eq!(m.id.as_deref(), Some(e["seq"].to_string().as_str()));
+        assert_eq!(&m.data, e);
+    }
+    assert_eq!(end.event, "end");
+    assert_eq!(end.data, json!({"state": "completed"}));
+}
+
+#[tokio::test]
+async fn stream_from_and_last_event_id_skip_earlier_events() {
+    let ui = start(SandboxChoice::None).await;
+    let (session, events) = finished(&ui).await;
+    let path = format!("/api/sessions/{session}/stream");
+    let last = events.len() - 1;
+
+    let (_, messages) = read_stream(&ui, &format!("{path}?from=2"), None).await;
+    let seqs: Vec<u64> = messages
+        .iter()
+        .filter(|m| m.event == "event")
+        .map(|m| m.data["seq"].as_u64().unwrap())
+        .collect();
+    assert_eq!(seqs, (2..=last as u64).collect::<Vec<_>>());
+
+    let (_, messages) = read_stream(&ui, &path, Some("3")).await;
+    assert_eq!(messages.first().unwrap().data["seq"], 4);
+    assert_eq!(messages.len(), events.len() - 4 + 1);
+
+    let (_, messages) = read_stream(&ui, &format!("{path}?from=6"), Some("3")).await;
+    assert_eq!(messages.first().unwrap().data["seq"], 6);
+
+    let (_, messages) = read_stream(&ui, &path, Some(&last.to_string())).await;
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].event, "end");
+}
+
+#[tokio::test]
+async fn stream_delivers_events_appended_while_open() {
+    let ui = start(SandboxChoice::None).await;
+    ui.fake.push(tool(
+        "b1",
+        "bash",
+        json!({"command": "touch pwned && curl x"}),
+    ));
+    ui.fake.push(done("ok"));
+    let session = ui.run("run bash").await;
+    ui.wait_approvals().await;
+    let before = ui.events(&session).await.len();
+    let r = ui
+        .open(&format!("/api/sessions/{session}/stream"), None)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let reader = tokio::spawn(Ui::drain(r, true));
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert!(!reader.is_finished());
+    let (st, _) = ui
+        .post(
+            &format!("/api/approvals/{session}/b1"),
+            json!({"approved": false}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    let text = reader.await.unwrap();
+    let messages = parse_messages(&text);
+    let all = ui.events(&session).await;
+    assert!(all.len() > before);
+    let (end, replay) = messages.split_last().unwrap();
+    assert_eq!(replay.len(), all.len());
+    assert_eq!(replay.last().unwrap().data["kind"]["type"], "run_ended");
+    assert_eq!(end.event, "end");
+    assert_eq!(end.data, json!({"state": "completed"}));
+}
+
+#[tokio::test]
+async fn stream_needs_token_and_known_session() {
+    let ui = start(SandboxChoice::None).await;
+    let (session, _) = finished(&ui).await;
+    let r = ui
+        .client
+        .get(format!("{}/api/sessions/{session}/stream", ui.base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    let r = ui
+        .client
+        .get(format!(
+            "{}/api/sessions/{session}/stream?token={}",
+            ui.base, ui.token
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    let r = ui
+        .open("/api/sessions/nope-nothing/stream", None)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    let v: Value = r.json().await.unwrap();
+    assert!(v["error"].is_string());
+}

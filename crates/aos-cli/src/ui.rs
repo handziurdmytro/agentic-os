@@ -4,6 +4,7 @@ pub mod http;
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -214,6 +215,7 @@ pub struct UiState {
     checkpoints: Mutex<HashMap<PathBuf, Arc<GitCheckpoints>>>,
     summaries: Mutex<HashMap<String, Cached>>,
     requests: Arc<Mutex<HashMap<String, SolveOutcome>>>,
+    closing: AtomicBool,
 }
 
 fn random_token() -> Result<String, AppError> {
@@ -368,6 +370,7 @@ impl UiState {
             checkpoints: Mutex::default(),
             summaries: Mutex::default(),
             requests: Arc::default(),
+            closing: AtomicBool::new(false),
         }))
     }
 
@@ -407,6 +410,30 @@ impl UiState {
     pub async fn events(&self, session: &str, from: u64) -> Result<Vec<Event>, UiError> {
         let id = session_id(session)?;
         self.log.read(&id, from).await.map_err(internal)
+    }
+
+    pub fn is_live(&self, session: &str) -> bool {
+        lock(&self.live).contains_key(session)
+    }
+
+    pub fn is_closing(&self) -> bool {
+        self.closing.load(Ordering::Relaxed)
+    }
+
+    pub async fn open_stream(&self, session: &str) -> Result<(), UiError> {
+        let id = session_id(session)?;
+        let next = self.log.next_seq(&id).await.map_err(internal)?;
+        if next == 0 && !self.is_live(session) {
+            return Err(UiError::NotFound(format!("unknown session {session}")));
+        }
+        Ok(())
+    }
+
+    pub async fn session_state(&self, session: &str) -> Result<String, UiError> {
+        let id = session_id(session)?;
+        let events = self.log.read(&id, 0).await.map_err(internal)?;
+        let last = events.last().map(|e| e.seq).unwrap_or(0);
+        Ok(summarize(&events, last).summary.state)
     }
 
     pub async fn sessions(&self) -> Result<Vec<SessionSummary>, UiError> {
@@ -812,6 +839,7 @@ impl UiState {
     }
 
     pub async fn shutdown(&self, wait: Duration) {
+        self.closing.store(true, Ordering::Relaxed);
         for l in lock(&self.live).values() {
             l.cancel.cancel();
         }
