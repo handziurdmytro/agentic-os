@@ -15,7 +15,7 @@ use aos_model::{
     SpendError, SpendLedger,
 };
 use aos_planner::{PlanRequest, Planner, ReplanRequest};
-use aos_router::{RouteInput, RouteReason, Router, model_id};
+use aos_router::{RouteInput, RouteReason, RouteSource, Router, model_id};
 use aos_sandbox::SandboxId;
 use aos_store::EventLog;
 use aos_verify::{CheckResult, Verdict, Verifier};
@@ -793,6 +793,7 @@ impl Run<'_> {
             .router
             .route_with_reason(&input)
             .map_err(Error::from)?;
+        (rung, reason) = self.fit_rung(&input, rung, reason)?;
         let mut previous: Option<String> = None;
         for attempt in 1..=MAX_ESCALATIONS + 1 {
             self.check_stop()?;
@@ -829,13 +830,53 @@ impl Run<'_> {
                 .map_err(Error::from)?
             {
                 Some(next) => {
-                    rung = next;
-                    reason = RouteReason::policy();
+                    (rung, reason) = self.fit_rung(&input, next, RouteReason::policy())?;
                 }
                 None => break,
             }
         }
         Ok(NodeEnd::Failed(previous.unwrap_or_default()))
+    }
+
+    fn fit_rung(
+        &self,
+        input: &RouteInput,
+        mut rung: Rung,
+        mut reason: RouteReason,
+    ) -> std::result::Result<(Rung, RouteReason), Stop> {
+        let remaining = self.deps.ledger.remaining();
+        let mut skipped = false;
+        while let Rung::Model(choice) = rung {
+            let worst = worst_case_single_call(
+                self.deps.pricing.as_deref(),
+                &choice,
+                self.opts.attempt_input_tokens,
+                self.opts.max_output_tokens,
+            );
+            if worst <= remaining {
+                break;
+            }
+            skipped = true;
+            match self
+                .deps
+                .router
+                .escalate(input, rung)
+                .map_err(Error::from)?
+            {
+                Some(next) => rung = next,
+                None => {
+                    return Err(Stop::Budget("the request spend cap is used up".to_owned()));
+                }
+            }
+        }
+        if skipped {
+            reason = RouteReason {
+                source: RouteSource::Budget,
+                expected_cost: MicroUsd(0),
+                n: 0,
+            };
+        }
+        Ok((rung, reason))
     }
 
     async fn attempt(

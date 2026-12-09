@@ -250,6 +250,18 @@ async fn solve(h: &Harness, request: &str) -> (SolveOutcome, Vec<SolveOutcome>) 
     (out, seen.into_inner().unwrap())
 }
 
+async fn solve_cheap(h: &Harness, request: &str) -> (SolveOutcome, Vec<SolveOutcome>) {
+    let mut opts = SolveOpts::new(RequestId::new(request).unwrap());
+    opts.attempt_input_tokens = 0;
+    opts.max_output_tokens = 1;
+    let out = h
+        .kernel
+        .solve("build the thing", &h.workdir, opts, &|_| {})
+        .await
+        .unwrap();
+    (out, Vec::new())
+}
+
 #[tokio::test]
 async fn two_nodes_pass_first_try() {
     let f = fake();
@@ -330,7 +342,7 @@ async fn budget_exhausted_stops_cleanly() {
         worst: MicroUsd(1000),
     });
     let h = harness(metered, l).await;
-    let (out, _) = solve(&h, "req-3").await;
+    let (out, _) = solve_cheap(&h, "req-3").await;
     assert_eq!(out.status, SolveStatus::BudgetExceeded, "{out:?}");
     assert!(!out.verified);
     assert_eq!(f.requests().len(), 2);
@@ -987,7 +999,7 @@ async fn budget_stop_marks_the_attempt_interrupted() {
         worst: MicroUsd(1000),
     });
     let h = harness(metered, l).await;
-    let (out, _) = solve(&h, "req-int").await;
+    let (out, _) = solve_cheap(&h, "req-int").await;
     assert_eq!(out.status, SolveStatus::BudgetExceeded, "{out:?}");
     let events = recorded(&h, "req-int").await;
     let flags: Vec<bool> = events
@@ -1148,7 +1160,7 @@ async fn request_cap_inside_a_roomy_attempt_cap_still_ends_the_request() {
         worst: MicroUsd(1000),
     });
     let h = harness(metered, l).await;
-    let (out, _) = solve(&h, "req-roomy").await;
+    let (out, _) = solve_cheap(&h, "req-roomy").await;
     assert_eq!(out.status, SolveStatus::BudgetExceeded, "{out:?}");
     let events = recorded(&h, "req-roomy").await;
     let last = events.last().unwrap();
@@ -1231,4 +1243,127 @@ async fn node_routed_carries_the_stats_source() {
     assert_eq!(out.nodes[0].attempts[0].effort, Some(Effort::High));
     let routed = routed_events(request_events(&h, "req-src-stats").await);
     assert_eq!(routed, [("stats".to_owned(), MicroUsd(3_000), 20)]);
+}
+
+struct Unpriced(Arc<FakeProvider>);
+
+impl ModelProvider for Unpriced {
+    fn provider(&self) -> &ProviderId {
+        self.0.provider()
+    }
+
+    fn capabilities(&self, model: &str) -> Option<ModelCapabilities> {
+        self.0.capabilities(model)
+    }
+
+    fn send(&self, request: ChatRequest) -> BoxFuture<'_, aos_model::Result<ChatResponse>> {
+        self.0.send(request)
+    }
+
+    fn count_tokens(&self, request: ChatRequest) -> BoxFuture<'_, aos_model::Result<u64>> {
+        self.0.count_tokens(request)
+    }
+
+    fn worst_case_cost(&self, _: &str, _: u64, _: u32, _: Option<&str>) -> Option<MicroUsd> {
+        None
+    }
+}
+
+fn sources(events: Vec<aos_core::Event>) -> Vec<(String, Option<ModelChoice>)> {
+    events
+        .into_iter()
+        .filter_map(|e| match e.kind {
+            EventKind::NodeRouted { source, choice, .. } => Some((source, choice)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn escalation_skips_a_rung_whose_worst_call_exceeds_the_remaining_budget() {
+    let f = fake();
+    f.push(text(
+        &plan(vec![node(
+            "a",
+            &[],
+            3,
+            "test -f marker || { touch marker; exit 1; }",
+        )]),
+        0,
+    ));
+    f.push(text("first try", 0));
+    f.push(text("second try", 0));
+    let h = build(f.clone(), ledger(50_000), None, None, true).await;
+    let (out, _) = solve(&h, "req-fit-esc").await;
+    assert!(out.verified, "{out:?}");
+    let reqs = f.requests();
+    assert_eq!(reqs[1].model.model, "claude-sonnet-5-5");
+    assert_eq!(reqs[2].model.model, "claude-opus-5-5");
+    assert!(reqs[2].advisor.is_none());
+    let routed = sources(request_events(&h, "req-fit-esc").await);
+    let used: Vec<(&str, Tier, bool)> = routed
+        .iter()
+        .map(|(s, c)| {
+            let c = c.unwrap();
+            (s.as_str(), c.tier, c.advisor.is_some())
+        })
+        .collect();
+    assert_eq!(
+        used,
+        [
+            ("policy", Tier::Sonnet, false),
+            ("budget", Tier::Opus, false)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn first_route_skips_an_unaffordable_start_rung() {
+    let f = fake();
+    f.push(text(&plan(vec![node("a", &[], 4, "true")]), 0));
+    f.push(text("done", 0));
+    let h = build(f.clone(), ledger(50_000), None, None, true).await;
+    let (out, _) = solve(&h, "req-fit-first").await;
+    assert!(out.verified, "{out:?}");
+    let reqs = f.requests();
+    assert_eq!(reqs[1].model.model, "claude-opus-5-5");
+    assert!(reqs[1].advisor.is_none());
+    let routed = sources(request_events(&h, "req-fit-first").await);
+    assert_eq!(routed.len(), 1);
+    assert_eq!(routed[0].0, "budget");
+}
+
+#[tokio::test]
+async fn nothing_that_fits_ends_the_request_on_the_budget() {
+    let f = fake();
+    f.push(text(&plan(vec![node("a", &[], 1, "true")]), 0));
+    f.push(text("never sent", 0));
+    let h = build(f.clone(), ledger(30_000), None, None, true).await;
+    let (out, _) = solve(&h, "req-fit-none").await;
+    assert_eq!(out.status, SolveStatus::BudgetExceeded, "{out:?}");
+    assert!(!out.verified);
+    assert_eq!(f.requests().len(), 1);
+    assert!(out.nodes[0].attempts.is_empty());
+}
+
+#[tokio::test]
+async fn unknown_pricing_does_not_skip_any_rung() {
+    let f = fake();
+    f.push(text(&plan(vec![node("a", &[], 4, "true")]), 0));
+    f.push(text("done", 0));
+    let h = build(
+        Arc::new(Unpriced(f.clone())),
+        ledger(30_000),
+        None,
+        None,
+        true,
+    )
+    .await;
+    let (out, _) = solve(&h, "req-fit-nopricing").await;
+    assert!(out.verified, "{out:?}");
+    let reqs = f.requests();
+    assert_eq!(reqs[1].model.model, "claude-sonnet-5-5");
+    assert!(reqs[1].advisor.is_some());
+    let routed = sources(request_events(&h, "req-fit-nopricing").await);
+    assert_eq!(routed[0].0, "policy");
 }

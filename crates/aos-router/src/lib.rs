@@ -61,6 +61,7 @@ pub enum RouteSource {
     Stats,
     Pooled,
     Explore,
+    Budget,
 }
 
 impl RouteSource {
@@ -70,6 +71,7 @@ impl RouteSource {
             RouteSource::Stats => "stats",
             RouteSource::Pooled => "pooled",
             RouteSource::Explore => "explore",
+            RouteSource::Budget => "budget",
         }
     }
 }

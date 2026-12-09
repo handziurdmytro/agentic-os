@@ -24,7 +24,8 @@ ADR-0011 caps a whole run. One runaway attempt on an expensive rung can spend mo
 3. Prices are not duplicated: the worst-case figure comes from the provider seam, implemented in aos-llm from its cost table. Without a provider the cap uses `typical` only.
 4. An attempt that hits its own cap ends FAILED with reason "attempt budget exceeded ($X of $Y)" and the kernel escalates as for any failed attempt. Hitting the request cap is unchanged: the request ends budget-exceeded and the attempt is `interrupted`.
 5. `AttemptRecorded.budget` records the cap.
-6. Advisor iterations are priced and settled on usage (see [aos-llm-cost](../modules/aos-llm-cost.md)), so ADR-0011 item 8's "advisor requests settle at the full reservation" no longer holds when the response carries `iterations`.
+6. Before an attempt the kernel skips rungs whose one worst-case call exceeds the request remainder and takes the next rung up that fits (logged as `NodeRouted` source `budget`); if none fits the request ends budget-exceeded.
+7. Advisor iterations are priced and settled on usage (see [aos-llm-cost](../modules/aos-llm-cost.md)), so ADR-0011 item 8's "advisor requests settle at the full reservation" no longer holds when the response carries `iterations`.
 
 ## Consequences
 - A cheap rung cannot burn the run budget on one bad attempt.
