@@ -101,9 +101,29 @@ fn parse_usd(s: &str) -> Result<MicroUsd, SpendError> {
 }
 
 #[derive(Debug)]
+struct AttemptState {
+    id: u64,
+    cap: u64,
+    charged: u64,
+    refused: bool,
+}
+
+#[derive(Debug)]
 struct State {
     charged: u64,
     admitted: VecDeque<Instant>,
+    attempt: Option<AttemptState>,
+    next_attempt: u64,
+}
+
+impl State {
+    fn admit(&mut self, amount: u64) -> Option<u64> {
+        self.charged += amount;
+        self.attempt.as_mut().map(|a| {
+            a.charged += amount;
+            a.id
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -119,6 +139,8 @@ impl SpendLedger {
             state: Mutex::new(State {
                 charged: 0,
                 admitted: VecDeque::new(),
+                attempt: None,
+                next_attempt: 0,
             }),
         }
     }
@@ -145,6 +167,18 @@ impl SpendLedger {
         rate_counted: bool,
     ) -> Result<Reservation, SpendError> {
         let mut st = self.lock();
+        if let Some(a) = st.attempt.as_mut()
+            && a.charged
+                .checked_add(worst_case.0)
+                .is_none_or(|total| total > a.cap)
+        {
+            a.refused = true;
+            return Err(SpendError::BudgetExceeded {
+                cap: MicroUsd(a.cap),
+                spent: MicroUsd(a.charged),
+                requested: worst_case,
+            });
+        }
         let fits = st
             .charged
             .checked_add(worst_case.0)
@@ -157,11 +191,12 @@ impl SpendLedger {
             });
         }
         if !rate_counted {
-            st.charged += worst_case.0;
+            let scope = st.admit(worst_case.0);
             drop(st);
             return Ok(Reservation {
                 ledger: Arc::clone(self),
                 amount: worst_case,
+                scope,
             });
         }
         while let Some(&oldest) = st.admitted.front() {
@@ -183,11 +218,12 @@ impl SpendLedger {
             });
         }
         st.admitted.push_back(now);
-        st.charged += worst_case.0;
+        let scope = st.admit(worst_case.0);
         drop(st);
         Ok(Reservation {
             ledger: Arc::clone(self),
             amount: worst_case,
+            scope,
         })
     }
 
@@ -202,12 +238,70 @@ impl SpendLedger {
     pub fn limit(&self) -> SpendLimit {
         self.limit
     }
+
+    pub fn begin_attempt(self: &Arc<Self>, cap: MicroUsd) -> AttemptScope {
+        let mut st = self.lock();
+        st.next_attempt += 1;
+        let id = st.next_attempt;
+        st.attempt = Some(AttemptState {
+            id,
+            cap: cap.0,
+            charged: 0,
+            refused: false,
+        });
+        drop(st);
+        AttemptScope {
+            ledger: Arc::clone(self),
+            id,
+            cap,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct AttemptScope {
+    ledger: Arc<SpendLedger>,
+    id: u64,
+    cap: MicroUsd,
+}
+
+impl AttemptScope {
+    pub fn cap(&self) -> MicroUsd {
+        self.cap
+    }
+
+    pub fn charged(&self) -> MicroUsd {
+        let st = self.ledger.lock();
+        MicroUsd(
+            st.attempt
+                .as_ref()
+                .filter(|a| a.id == self.id)
+                .map_or(0, |a| a.charged),
+        )
+    }
+
+    pub fn cap_refused(&self) -> bool {
+        let st = self.ledger.lock();
+        st.attempt
+            .as_ref()
+            .is_some_and(|a| a.id == self.id && a.refused)
+    }
+}
+
+impl Drop for AttemptScope {
+    fn drop(&mut self) {
+        let mut st = self.ledger.lock();
+        if st.attempt.as_ref().is_some_and(|a| a.id == self.id) {
+            st.attempt = None;
+        }
+    }
 }
 
 #[derive(Debug)]
 pub struct Reservation {
     ledger: Arc<SpendLedger>,
     amount: MicroUsd,
+    scope: Option<u64>,
 }
 
 impl Reservation {
@@ -221,6 +315,14 @@ impl Reservation {
             .charged
             .saturating_sub(self.amount.0)
             .saturating_add(actual.0);
+        if let (Some(id), Some(a)) = (self.scope, st.attempt.as_mut())
+            && a.id == id
+        {
+            a.charged = a
+                .charged
+                .saturating_sub(self.amount.0)
+                .saturating_add(actual.0);
+        }
     }
 }
 
@@ -344,6 +446,58 @@ mod tests {
             l.reserve_unmetered(MicroUsd(5)),
             Err(SpendError::BudgetExceeded { .. })
         ));
+    }
+
+    #[test]
+    fn attempt_scope_caps_inside_and_settles_into_the_ledger() {
+        let l = ledger(1000, 100);
+        let scope = l.begin_attempt(MicroUsd(100));
+        let r = l.reserve(MicroUsd(80)).unwrap();
+        assert_eq!((scope.charged(), l.charged()), (MicroUsd(80), MicroUsd(80)));
+        r.settle(MicroUsd(30));
+        assert_eq!((scope.charged(), l.charged()), (MicroUsd(30), MicroUsd(30)));
+        assert!(!scope.cap_refused());
+        let err = l.reserve(MicroUsd(71)).unwrap_err();
+        assert_eq!(
+            err,
+            SpendError::BudgetExceeded {
+                cap: MicroUsd(100),
+                spent: MicroUsd(30),
+                requested: MicroUsd(71)
+            }
+        );
+        assert!(scope.cap_refused());
+        assert_eq!(l.charged(), MicroUsd(30));
+        assert!(l.reserve(MicroUsd(70)).is_ok());
+    }
+
+    #[test]
+    fn attempt_scope_ends_on_drop_and_parent_cap_still_holds() {
+        let l = ledger(100, 100);
+        let scope = l.begin_attempt(MicroUsd(500));
+        assert!(matches!(
+            l.reserve(MicroUsd(101)),
+            Err(SpendError::BudgetExceeded {
+                cap: MicroUsd(100),
+                ..
+            })
+        ));
+        assert!(!scope.cap_refused());
+        l.reserve(MicroUsd(60)).unwrap().settle(MicroUsd(60));
+        drop(scope);
+        assert!(l.reserve(MicroUsd(40)).is_ok());
+        assert!(l.reserve(MicroUsd(1)).is_err());
+        assert_eq!(l.charged(), MicroUsd(100));
+    }
+
+    #[test]
+    fn reservation_made_before_the_scope_does_not_count_in_it() {
+        let l = ledger(1000, 100);
+        let early = l.reserve(MicroUsd(50)).unwrap();
+        let scope = l.begin_attempt(MicroUsd(100));
+        early.settle(MicroUsd(10));
+        assert_eq!(scope.charged(), MicroUsd(0));
+        assert_eq!(l.charged(), MicroUsd(10));
     }
 
     #[test]

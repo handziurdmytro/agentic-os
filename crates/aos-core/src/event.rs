@@ -116,6 +116,8 @@ pub enum EventKind {
         advisor: Option<Tier>,
         #[serde(default)]
         interrupted: bool,
+        #[serde(default)]
+        budget: MicroUsd,
     },
     #[serde(other)]
     Unknown,
@@ -282,6 +284,7 @@ mod tests {
                 complexity: 4,
                 advisor: Some(Tier::Opus),
                 interrupted: false,
+                budget: MicroUsd(150_000),
             },
         ]
     }
@@ -343,6 +346,7 @@ mod tests {
                 complexity: 0,
                 advisor: None,
                 interrupted: false,
+                budget: MicroUsd(0),
             }
         );
     }

@@ -1,18 +1,13 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
 
-use aos_core::{BoxFuture, ProviderId};
+use aos_core::{BoxFuture, MicroUsd, ProviderId};
 
 use crate::capabilities::ModelCapabilities;
 use crate::chat::{ChatRequest, ChatResponse};
 use crate::error::{Error, Result};
 use crate::provider::ModelProvider;
 
-/// Runs the same provider/validate/capability checks as a real adapter: a request that fails them
-/// is neither recorded nor consumes a scripted result
-/// (test: src/fake.rs::tests::rejected_request_not_recorded_and_script_kept).
-/// An exhausted script returns a non-retryable `Provider` error
-/// (test: src/fake.rs::tests::script_replays_in_order_then_exhausted).
 pub struct FakeProvider {
     id: ProviderId,
     caps: HashMap<String, ModelCapabilities>,
@@ -22,8 +17,6 @@ pub struct FakeProvider {
 }
 
 impl FakeProvider {
-    /// A provider with no models; `count_tokens` returns `token_count`
-    /// (test: tests/seam.rs::fake_replays_and_records).
     pub fn new(id: ProviderId, token_count: u64) -> Self {
         Self {
             id,
@@ -45,7 +38,6 @@ impl FakeProvider {
         }
     }
 
-    /// Accepted requests in send order (test: crates/aos-harness/tests/agent.rs::runs_tool_then_completes).
     pub fn requests(&self) -> Vec<ChatRequest> {
         self.seen.lock().map(|s| s.clone()).unwrap_or_default()
     }
@@ -105,6 +97,20 @@ impl ModelProvider for FakeProvider {
             }
             Ok(self.token_count)
         })
+    }
+
+    fn worst_case_cost(
+        &self,
+        model: &str,
+        input_tokens: u64,
+        max_output_tokens: u32,
+        advisor: Option<&str>,
+    ) -> Option<MicroUsd> {
+        self.caps.get(model)?;
+        let calls = if advisor.is_some() { 2 } else { 1 };
+        Some(MicroUsd(
+            calls * (input_tokens + u64::from(max_output_tokens)),
+        ))
     }
 }
 

@@ -56,3 +56,4 @@ Resolved 2026-12-01 (T-0055): `argv[0]` in the `Exec` doc of src/capability.rs i
 - 2026-11-29: `Event.at_unix_ms` is supplied by the writer; aos-core reads no clock.
 - 2026-12-01: doc comments in crates/aos-core are for agents only (ADR-0016). Module orientation lives here, not in `//!`.
 - 2026-12-08: routing telemetry types live in aos-core so aos-router can use them without the store (M4 part A).
+- 2026-12-09 (M4 part D): `EventKind::AttemptRecorded.budget` (`MicroUsd`, `#[serde(default)]`, 0 for old logs) is the attempt's spend cap. (test: crates/aos-core/src/event.rs::tests::attempt_recorded_without_reason_deserializes)

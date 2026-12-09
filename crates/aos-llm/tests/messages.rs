@@ -20,7 +20,6 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const MESSAGES: &str = "/v1/messages";
 const COUNT_TOKENS: &str = "/v1/messages/count_tokens";
-/// `input_tokens` in `fixtures/count_tokens/response.json`.
 const FIXTURE_COUNT: u64 = 2095;
 
 fn ledger(cap: u64, rpm: u32) -> Arc<SpendLedger> {
@@ -327,6 +326,34 @@ async fn advisor_request_sends_beta_header() {
     let h = reqs[0].headers.get("anthropic-beta").unwrap();
     assert_eq!(h.to_str().unwrap(), ADVISOR_BETA);
     assert_eq!(ledger.charged(), full_worst(&req));
+}
+
+#[tokio::test]
+async fn advisor_response_settles_to_executor_plus_advisor_cost() {
+    let server = MockServer::start().await;
+    mount_count_tokens(&server).await;
+    mount_messages(
+        &server,
+        ResponseTemplate::new(200).set_body_raw(
+            fixture("messages/response_advisor.json"),
+            "application/json",
+        ),
+    )
+    .await;
+    let mut advisor = AdvisorTool::new(&Model::Sonnet55, Model::Opus55).unwrap();
+    advisor.max_uses = Some(2);
+    advisor.max_tokens = Some(512);
+    let req = MessagesRequest::builder(Model::Sonnet55, 256)
+        .message(user("hi"))
+        .tool(advisor)
+        .build()
+        .unwrap();
+    let ledger = generous();
+    client_with(&server, Arc::clone(&ledger), 0, "sk-test")
+        .create(&req)
+        .await
+        .unwrap();
+    assert_eq!(ledger.charged(), MicroUsd(17_000));
 }
 
 #[tokio::test]

@@ -19,4 +19,4 @@ pub use decide::{
 };
 pub use error::{Error, Result};
 pub use provider::ModelProvider;
-pub use spend::{Reservation, SpendError, SpendLedger, SpendLimit};
+pub use spend::{AttemptScope, Reservation, SpendError, SpendLedger, SpendLimit};

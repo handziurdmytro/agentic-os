@@ -205,6 +205,7 @@ fn attempt(seq: u64, passed: bool, reason: &str, interrupted: bool, model: &str)
             complexity: 3,
             advisor: Some(Tier::Opus),
             interrupted,
+            budget: MicroUsd(0),
         },
     }
 }
@@ -232,6 +233,7 @@ async fn routing_observations_skip_interrupted_attempts() {
             complexity: 0,
             advisor: None,
             interrupted: false,
+            budget: MicroUsd(0),
         },
     };
     log.append(vec![

@@ -319,6 +319,37 @@ async fn advisor_request_carries_tool_and_beta() {
 }
 
 #[tokio::test]
+async fn advisor_response_cost_includes_advisor_tokens() {
+    let server = MockServer::start().await;
+    let p = advisor_provider(&server).await;
+    let resp = p.send(advised_request()).await.unwrap();
+    assert_eq!(resp.cost, Cost::Priced(MicroUsd(17_000)));
+}
+
+#[tokio::test]
+async fn worst_case_cost_is_priced_from_the_cost_table() {
+    let server = MockServer::start().await;
+    let p = provider(&server, false);
+    let plain = p
+        .worst_case_cost("claude-haiku-5-5", 20_000, 16_000, None)
+        .unwrap();
+    assert_eq!(plain, MicroUsd(12_000));
+    let advised = p
+        .worst_case_cost("claude-sonnet-5-5", 20_000, 16_000, Some("claude-opus-5-5"))
+        .unwrap();
+    assert!(
+        advised
+            > p.worst_case_cost("claude-sonnet-5-5", 20_000, 16_000, None)
+                .unwrap()
+    );
+    assert_eq!(p.worst_case_cost("claude-future-9", 1, 1, None), None);
+    assert_eq!(
+        p.worst_case_cost("claude-sonnet-5-5", 1, 1, Some("claude-haiku-5-5")),
+        None
+    );
+}
+
+#[tokio::test]
 async fn advisor_response_blocks_are_kept_opaque() {
     let server = MockServer::start().await;
     let p = advisor_provider(&server).await;

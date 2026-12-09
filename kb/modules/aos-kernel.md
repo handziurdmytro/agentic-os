@@ -86,4 +86,12 @@ removed on 2026-12-07; it had no implementation or user.
 
 ## Not done (M3 gaps)
 - No parallelism (`max_concurrency`), no worktrees or integrator; all nodes share one workdir.
-- No `wake`/resume of a request after a crash; no per-node budgets.
+- No `wake`/resume of a request after a crash.
+
+## Attempt budget (M4 part D, ADR-0019)
+- Each attempt runs inside `SpendLedger::begin_attempt(cap)` with `cap = min(remaining, max(worst, typical))`: `typical` = `default_expected_cost(choice) * attempt_multiplier` (haiku $0.01, sonnet $0.05, opus $0.10, fable $0.30 per expected attempt, an advisor adds its tier; multiplier 3), `worst` = one worst-case call from `KernelDeps.pricing` (`ModelProvider::worst_case_cost` at `attempt_input_tokens` 20_000 and `max_output_tokens`; no provider or `None` gives 0, so only `typical` counts). (test: crates/aos-kernel/tests/solve.rs::attempt_cap_is_computed_per_rung, crates/aos-kernel/tests/solve.rs::worst_case_single_call_comes_from_the_provider, crates/aos-kernel/tests/solve.rs::attempt_cap_without_a_provider_is_the_expected_cost_part_only)
+- Prices live only in aos-llm ([aos-llm-cost](aos-llm-cost.md)); the kernel holds no price table.
+- Own cap hit (`cap < remaining` and the ledger refused a reservation over it): the attempt ends FAILED with reason "attempt budget exceeded ($X of $Y)", not interrupted, and escalates. The request cap hit stays `Stop::Budget` and the attempt is `interrupted`. (test: crates/aos-kernel/tests/solve.rs::attempt_over_its_own_cap_fails_and_the_next_rung_runs, crates/aos-kernel/tests/solve.rs::request_cap_inside_a_roomy_attempt_cap_still_ends_the_request)
+- `AttemptRecorded.budget` logs the cap (same test as above).
+- Hazard: an advisor rung's worst-case call is several times its typical cost (advisor `max_uses` 3), so its cap is the worst case, not the typical.
+- Decisions: 2026-12-09 (M4 part D): per-attempt caps are enforced by the shared ledger, not by the agent loop; `KernelDeps.pricing` is an `Option<Arc<dyn ModelProvider>>` next to the `provider` id.

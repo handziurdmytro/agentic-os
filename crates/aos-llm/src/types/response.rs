@@ -3,8 +3,6 @@ use super::content::Role;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
-/// Unknown top-level fields are ignored (unchecked).
-/// A malformed content block does not fail the response (test: src/types/response.rs::tests::malformed_block_does_not_fail_response).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MessageResponse {
     pub id: String,
@@ -20,7 +18,6 @@ pub struct MessageResponse {
     pub usage: Usage,
 }
 
-/// Unknown reasons deserialize to `Unknown` (test: src/types/response.rs::tests::stop_reason_refusal_and_unknown).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
@@ -40,7 +37,6 @@ fn null_as_zero<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
     Ok(Option::<u64>::deserialize(d)?.unwrap_or(0))
 }
 
-/// Counts are tokens. Missing counts read as 0 (test: src/types/response.rs::tests::usage_cache_creation_breakdown); null reads as 0 (unchecked).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Usage {
     #[serde(default, deserialize_with = "null_as_zero")]
@@ -57,16 +53,16 @@ pub struct Usage {
     pub service_tier: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_tool_use: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iterations: Option<Vec<Value>>,
 }
 
 impl Usage {
-    /// Fresh input + cache writes + cache reads (test: src/types/response.rs::tests::usage_cache_creation_breakdown).
     pub fn prompt_tokens(&self) -> u64 {
         self.input_tokens + self.cache_creation_input_tokens + self.cache_read_input_tokens
     }
 }
 
-/// Counts are tokens (unchecked).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CacheCreation {
     #[serde(default, deserialize_with = "null_as_zero")]

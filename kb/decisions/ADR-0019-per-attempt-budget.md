@@ -1,0 +1,42 @@
+---
+id: adr-0019-per-attempt-budget
+type: adr
+title: Per-attempt spend budget inside the per-run ledger
+summary: Each kernel attempt runs under a cap of max(one worst-case call, 3 x expected tier cost) within the request remainder; its own cap fails the attempt and escalates, the request cap ends the request.
+tags: [decision, budget, aos-kernel, aos-model, money]
+related: [adr-0011-per-run-spend-ledger, adr-0004-routing-ladder, aos-kernel, aos-model, aos-llm-cost, aos-llm-provider, aos-core]
+sources: [crates/aos-model/src/spend.rs::SpendLedger::begin_attempt, crates/aos-kernel/src/lib.rs::attempt_cap, crates/aos-kernel/src/lib.rs::default_expected_cost, crates/aos-model/src/provider.rs::ModelProvider, crates/aos-kernel/tests/solve.rs::attempt_over_its_own_cap_fails_and_the_next_rung_runs, crates/aos-core/src/event.rs::EventKind]
+status: active
+confidence: inferred
+last_verified: 2026-12-09@8a5e8f0
+decision: proposed
+---
+# ADR-0019: Per-attempt spend budget inside the per-run ledger
+
+Date: 2026-12-09 · Decision: proposed, awaiting the owner · Deciders: owner, M4 part D · Amends: ADR-0011
+
+## Context
+ADR-0011 caps a whole run. One runaway attempt on an expensive rung can spend most of that cap before the ladder escalates, so cost per verified task suffers. M4 part D adds a cap per attempt.
+
+## Decision
+1. `SpendLedger::begin_attempt(cap)` opens one attempt scope on the shared ledger. A reservation that would take the scope above its cap is refused; settlements roll into the scope and the ledger. The run cap of ADR-0011 is unchanged and still checked.
+2. The kernel sets `cap = min(request remaining, max(worst, typical))`. `typical` = expected cost of the choice x 3, where the expected cost per attempt is haiku $0.01, sonnet $0.05, opus $0.10, fable $0.30 (an advisor adds its tier's figure). `worst` = one worst-case call of the choice from `ModelProvider::worst_case_cost`, so an attempt can always afford one call.
+3. Prices are not duplicated: the worst-case figure comes from the provider seam, implemented in aos-llm from its cost table. Without a provider the cap uses `typical` only.
+4. An attempt that hits its own cap ends FAILED with reason "attempt budget exceeded ($X of $Y)" and the kernel escalates as for any failed attempt. Hitting the request cap is unchanged: the request ends budget-exceeded and the attempt is `interrupted`.
+5. `AttemptRecorded.budget` records the cap.
+6. Advisor iterations are priced and settled on usage (see [aos-llm-cost](../modules/aos-llm-cost.md)), so ADR-0011 item 8's "advisor requests settle at the full reservation" no longer holds when the response carries `iterations`.
+
+## Consequences
+- A cheap rung cannot burn the run budget on one bad attempt.
+- An advisor rung's cap is its worst case, several times its typical cost, because the advisor allows 3 uses.
+- The defaults are first guesses, not measured; tune them with the eval.
+
+## Alternatives considered
+- A fixed fraction of the request budget: ignores the tier and starves cheap runs of nothing while letting an opus attempt take most of it.
+- Enforcing the cap in the agent loop: the ledger already sees every reservation and settlement.
+- A price table in the kernel: duplicates aos-llm and drifts from it.
+
+## Revisit when
+- The eval shows attempts failing on their own cap that would have passed.
+- The `iterations` shape is recorded live ([api-advisor-iterations-shape-unverified](../gotchas/api-advisor-iterations-shape-unverified.md)).
+- Nodes run in parallel: one active attempt scope per ledger no longer fits.

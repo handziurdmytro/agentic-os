@@ -3,7 +3,9 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use aos_core::{BoxFuture, Effort, EventKind, MicroUsd, ModelRef, ProviderId, RequestId};
+use aos_core::{
+    BoxFuture, Effort, EventKind, MicroUsd, ModelChoice, ModelRef, ProviderId, RequestId, Tier,
+};
 use aos_harness::AgentLoop;
 use aos_harness::approval::DenyAll;
 use aos_kernel::{KernelDeps, LocalKernel, Progress, SolveOpts, SolveOutcome, SolveStatus};
@@ -106,6 +108,17 @@ impl ModelProvider for Metered {
     fn count_tokens(&self, request: ChatRequest) -> BoxFuture<'_, aos_model::Result<u64>> {
         self.inner.count_tokens(request)
     }
+
+    fn worst_case_cost(
+        &self,
+        model: &str,
+        input_tokens: u64,
+        max_output_tokens: u32,
+        advisor: Option<&str>,
+    ) -> Option<MicroUsd> {
+        self.inner
+            .worst_case_cost(model, input_tokens, max_output_tokens, advisor)
+    }
 }
 
 struct Harness {
@@ -186,6 +199,7 @@ async fn build(
         log: log.clone(),
         ledger,
         provider: pid(),
+        pricing: Some(provider.clone()),
         agents,
     };
     let kernel = match decider {
@@ -977,4 +991,159 @@ async fn budget_stop_marks_the_attempt_interrupted() {
         .collect();
     assert_eq!(flags.first(), Some(&false));
     assert_eq!(flags.last(), Some(&true));
+}
+
+fn choice(tier: Tier, effort: Effort, advisor: Option<Tier>) -> ModelChoice {
+    ModelChoice {
+        tier,
+        effort,
+        advisor,
+    }
+}
+
+#[test]
+fn attempt_cap_is_computed_per_rung() {
+    let opts = SolveOpts::new(RequestId::new("req-cap").unwrap());
+    let rich = MicroUsd(5_000_000);
+    let provider = fake();
+    let priced: Option<&dyn ModelProvider> = Some(&*provider);
+    let cap =
+        |c: ModelChoice, remaining: MicroUsd| aos_kernel::attempt_cap(&opts, priced, &c, remaining);
+    assert_eq!(
+        aos_kernel::default_expected_cost(&choice(Tier::Sonnet, Effort::Low, Some(Tier::Opus))),
+        MicroUsd(150_000)
+    );
+    assert_eq!(
+        cap(choice(Tier::Haiku, Effort::Low, None), rich),
+        MicroUsd(36_000)
+    );
+    assert_eq!(
+        cap(choice(Tier::Sonnet, Effort::Low, None), rich),
+        MicroUsd(150_000)
+    );
+    assert_eq!(
+        cap(choice(Tier::Opus, Effort::High, None), rich),
+        MicroUsd(300_000)
+    );
+    assert_eq!(
+        cap(choice(Tier::Sonnet, Effort::Medium, Some(Tier::Opus)), rich),
+        MicroUsd(450_000)
+    );
+    assert_eq!(
+        cap(choice(Tier::Fable, Effort::High, None), MicroUsd(700)),
+        MicroUsd(700)
+    );
+}
+
+#[test]
+fn worst_case_single_call_comes_from_the_provider() {
+    let provider = fake();
+    let priced: Option<&dyn ModelProvider> = Some(&*provider);
+    let plain = choice(Tier::Haiku, Effort::Low, None);
+    let advised = choice(Tier::Sonnet, Effort::Low, Some(Tier::Opus));
+    assert_eq!(
+        aos_kernel::worst_case_single_call(priced, &plain, 20_000, 16_000),
+        MicroUsd(36_000)
+    );
+    assert_eq!(
+        aos_kernel::worst_case_single_call(priced, &advised, 20_000, 16_000),
+        MicroUsd(72_000)
+    );
+    assert_eq!(
+        aos_kernel::worst_case_single_call(None, &plain, 20_000, 16_000),
+        MicroUsd(0)
+    );
+}
+
+#[test]
+fn attempt_cap_without_a_provider_is_the_expected_cost_part_only() {
+    let opts = SolveOpts::new(RequestId::new("req-nop").unwrap());
+    let c = choice(Tier::Haiku, Effort::Low, None);
+    assert_eq!(
+        aos_kernel::attempt_cap(&opts, None, &c, MicroUsd(5_000_000)),
+        MicroUsd(30_000)
+    );
+}
+
+fn tight_for_low_effort(c: &ModelChoice) -> MicroUsd {
+    if c.effort == Effort::Low {
+        MicroUsd(500)
+    } else {
+        MicroUsd(50_000)
+    }
+}
+
+#[tokio::test]
+async fn attempt_over_its_own_cap_fails_and_the_next_rung_runs() {
+    let f = fake();
+    f.push(text(&plan(vec![node("a", &[], 1, "true")]), 0));
+    f.push(text("second rung", 100));
+    let l = ledger(5_000_000);
+    let metered = Arc::new(Metered {
+        inner: f.clone(),
+        ledger: l.clone(),
+        worst: MicroUsd(1000),
+    });
+    let h = harness(metered, l.clone()).await;
+    let mut opts = SolveOpts::new(RequestId::new("req-own").unwrap());
+    opts.expected_cost = tight_for_low_effort;
+    opts.attempt_multiplier = 1;
+    opts.attempt_input_tokens = 0;
+    opts.max_output_tokens = 1;
+    let out = h
+        .kernel
+        .solve("build the thing", &h.workdir, opts, &|_| {})
+        .await
+        .unwrap();
+    assert!(out.verified, "{out:?}");
+    assert_eq!(out.status, SolveStatus::Verified);
+    let attempts = &out.nodes[0].attempts;
+    assert_eq!(attempts.len(), 2);
+    assert!(!attempts[0].passed && attempts[1].passed);
+    assert_eq!(
+        attempts[0].reason,
+        "attempt budget exceeded ($0.0000 of $0.0005)"
+    );
+    assert_eq!(attempts[1].model, "claude-haiku-5-5");
+    assert_eq!(attempts[1].effort, Some(Effort::High));
+    let events = recorded(&h, "req-own").await;
+    let facts: Vec<(bool, bool, u64)> = events
+        .iter()
+        .filter_map(|k| match k {
+            EventKind::AttemptRecorded {
+                passed,
+                interrupted,
+                budget,
+                ..
+            } => Some((*passed, *interrupted, budget.0)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(facts, [(false, false, 500), (true, false, 50_000)]);
+    assert_eq!(l.charged(), MicroUsd(100));
+}
+
+#[tokio::test]
+async fn request_cap_inside_a_roomy_attempt_cap_still_ends_the_request() {
+    let f = fake();
+    f.push(text(&plan(vec![node("a", &[], 1, "false")]), 0));
+    f.push(text("tried", 600));
+    let l = ledger(1500);
+    let metered = Arc::new(Metered {
+        inner: f.clone(),
+        ledger: l.clone(),
+        worst: MicroUsd(1000),
+    });
+    let h = harness(metered, l).await;
+    let (out, _) = solve(&h, "req-roomy").await;
+    assert_eq!(out.status, SolveStatus::BudgetExceeded, "{out:?}");
+    let events = recorded(&h, "req-roomy").await;
+    let last = events.last().unwrap();
+    assert!(matches!(
+        last,
+        EventKind::AttemptRecorded {
+            interrupted: true,
+            ..
+        }
+    ));
 }

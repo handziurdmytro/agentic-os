@@ -11,7 +11,8 @@ use aos_core::{
 };
 use aos_harness::{AgentLoop, CancelToken, RunSpec};
 use aos_model::{
-    ChoiceOption, Decider, Decision, DecisionValue, Question, QuestionKind, SpendError, SpendLedger,
+    ChoiceOption, Decider, Decision, DecisionValue, ModelProvider, Question, QuestionKind,
+    SpendError, SpendLedger,
 };
 use aos_planner::{PlanRequest, Planner, ReplanRequest};
 use aos_router::{RouteInput, Router, model_id};
@@ -154,6 +155,7 @@ pub struct KernelDeps {
     pub log: Arc<dyn EventLog>,
     pub ledger: Arc<SpendLedger>,
     pub provider: ProviderId,
+    pub pricing: Option<Arc<dyn ModelProvider>>,
     pub agents: AgentFactory,
 }
 
@@ -164,6 +166,65 @@ pub struct SolveOpts {
     pub max_output_tokens: u32,
     pub cancel: CancelToken,
     pub rust_gate: bool,
+    pub expected_cost: fn(&ModelChoice) -> MicroUsd,
+    pub attempt_multiplier: u64,
+    pub attempt_input_tokens: u64,
+}
+
+pub const ATTEMPT_MULTIPLIER: u64 = 3;
+
+pub const ATTEMPT_INPUT_TOKENS: u64 = 20_000;
+
+pub fn default_expected_cost(choice: &ModelChoice) -> MicroUsd {
+    let tier = |t: Tier| match t {
+        Tier::Haiku => 10_000,
+        Tier::Sonnet => 50_000,
+        Tier::Opus => 100_000,
+        Tier::Fable => 300_000,
+    };
+    MicroUsd(tier(choice.tier) + choice.advisor.map_or(0, tier))
+}
+
+pub fn worst_case_single_call(
+    provider: Option<&dyn ModelProvider>,
+    choice: &ModelChoice,
+    input_tokens: u64,
+    max_output_tokens: u32,
+) -> MicroUsd {
+    provider
+        .and_then(|p| {
+            p.worst_case_cost(
+                model_id(choice.tier),
+                input_tokens,
+                max_output_tokens,
+                choice.advisor.map(model_id),
+            )
+        })
+        .unwrap_or(MicroUsd(0))
+}
+
+pub fn attempt_cap(
+    opts: &SolveOpts,
+    provider: Option<&dyn ModelProvider>,
+    choice: &ModelChoice,
+    remaining: MicroUsd,
+) -> MicroUsd {
+    let worst = worst_case_single_call(
+        provider,
+        choice,
+        opts.attempt_input_tokens,
+        opts.max_output_tokens,
+    );
+    let typical = MicroUsd(
+        (opts.expected_cost)(choice)
+            .0
+            .saturating_mul(opts.attempt_multiplier),
+    );
+    worst.max(typical).min(remaining)
+}
+
+fn usd(cost: MicroUsd) -> String {
+    format!("${}.{:04}", cost.0 / 1_000_000, (cost.0 % 1_000_000) / 100)
 }
 
 pub const RUST_FMT_CHECK: &str = "cargo fmt --check";
@@ -199,6 +260,9 @@ impl SolveOpts {
             max_output_tokens: 16000,
             cancel: CancelToken::default(),
             rust_gate: true,
+            expected_cost: default_expected_cost,
+            attempt_multiplier: ATTEMPT_MULTIPLIER,
+            attempt_input_tokens: ATTEMPT_INPUT_TOKENS,
         }
     }
 }
@@ -247,6 +311,7 @@ struct AttemptTag {
     planned_complexity: u8,
     complexity: u8,
     advisor: Option<Tier>,
+    budget: MicroUsd,
 }
 
 struct Tried {
@@ -773,11 +838,14 @@ impl Run<'_> {
         complexity: Complexity,
         previous: Option<&str>,
     ) -> std::result::Result<Tried, Stop> {
+        let remaining = self.deps.ledger.remaining();
+        let cap = attempt_cap(self.opts, self.deps.pricing.as_deref(), &choice, remaining);
         let tag = AttemptTag {
             kind: node.kind.clone(),
             planned_complexity: node.complexity.get(),
             complexity: complexity.get(),
             advisor: choice.advisor,
+            budget: cap,
         };
         let rust_gate = self.opts.rust_gate
             && std::path::Path::new(self.workdir)
@@ -817,7 +885,11 @@ impl Run<'_> {
         };
         let observer = self.observer;
         let forward = move |e: &Event| observer(Progress::Event(e));
+        let scope = self.deps.ledger.begin_attempt(cap);
         let run = agent.start(spec, &forward).await;
+        let own_cap_hit = cap < remaining && scope.cap_refused();
+        let attempt_spent = scope.charged();
+        drop(scope);
         let mut result = AttemptResult {
             session,
             model: model.to_owned(),
@@ -831,6 +903,14 @@ impl Run<'_> {
                 result.cost = out.spend.cost;
                 match out.reason {
                     RunEndReason::Cancelled => Some(Stop::Cancelled),
+                    RunEndReason::BudgetExceeded if own_cap_hit => {
+                        result.reason = format!(
+                            "attempt budget exceeded ({} of {})",
+                            usd(attempt_spent),
+                            usd(cap)
+                        );
+                        None
+                    }
                     RunEndReason::BudgetExceeded => Some(Stop::Budget(
                         "the request spend cap was reached during an attempt".to_owned(),
                     )),
@@ -934,6 +1014,7 @@ impl Run<'_> {
                 complexity: tag.complexity,
                 advisor: tag.advisor,
                 interrupted,
+                budget: tag.budget,
             },
         )
         .await?;

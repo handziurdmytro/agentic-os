@@ -3,12 +3,14 @@ use std::sync::Arc;
 use aos_core::{BoxFuture, MicroUsd, ModelRef, ProviderId};
 use aos_model::{ChatRequest, ChatResponse, Cost, ModelCapabilities, ModelProvider, SpendLedger};
 
+use crate::advisor::AdvisorTool;
+use crate::convert::{ADVISOR_MAX_TOKENS, ADVISOR_MAX_USES};
 use crate::convert::{from_wire, map_error, to_wire};
-use crate::cost::{PricingMode, cost};
+use crate::cost::{PricingMode, total_cost, worst_case};
 use crate::messages::MessagesClient;
 use crate::model::Model;
 use crate::transport::{ApiKey, ClientConfig, HttpClient};
-use crate::{Error, Result};
+use crate::{ContentBlock, Error, Message, MessagesRequest, Result, Role};
 
 pub(crate) const PROVIDER_ID: &str = "anthropic";
 
@@ -31,19 +33,6 @@ const SERVED_MODELS: &[&str] = &[
     "claude-haiku-5-5",
 ];
 
-/// `send` rejects another provider's request or a foreign opaque part before any I/O (test: tests/provider.rs::wrong_provider_rejected_without_request, tests/provider.rs::foreign_opaque_rejected_without_request).
-/// `send` also validates and checks the model's capabilities before any I/O (unchecked).
-/// `count_tokens` validates but does not check capabilities (unchecked).
-/// `send` streams unless `streaming` is false (test: tests/provider.rs::send_streams_and_accumulates, tests/provider.rs::send_non_streaming_mode).
-/// Non-streaming long outputs risk HTTP timeouts (unchecked).
-/// An over-cap send is `aos_model::Error::Spend` with no request sent (test: tests/provider.rs::provider_over_cap_is_spend_error).
-/// `messages` is private so no call skips validation or the spend guard; the doctest below pins it.
-///
-/// ```compile_fail,E0616
-/// fn f(p: &aos_llm::AnthropicProvider) {
-///     let _ = &p.messages;
-/// }
-/// ```
 #[derive(Debug)]
 pub struct AnthropicProvider {
     messages: MessagesClient,
@@ -52,7 +41,6 @@ pub struct AnthropicProvider {
 }
 
 impl AnthropicProvider {
-    /// Reads the key from `ANTHROPIC_API_KEY`; the only place the key is read (unchecked).
     pub fn from_env(config: ClientConfig, ledger: Arc<SpendLedger>) -> Result<Self> {
         Self::new(config, ApiKey::from_env()?, ledger)
     }
@@ -110,10 +98,33 @@ impl ModelProvider for AnthropicProvider {
             self.messages.count_tokens(&wire).await.map_err(map_error)
         })
     }
+
+    fn worst_case_cost(
+        &self,
+        model: &str,
+        input_tokens: u64,
+        max_output_tokens: u32,
+        advisor: Option<&str>,
+    ) -> Option<MicroUsd> {
+        let executor = Model::from_id(model);
+        let mut builder =
+            MessagesRequest::builder(executor.clone(), max_output_tokens).message(Message {
+                role: Role::User,
+                content: vec![ContentBlock::text("-")],
+            });
+        if let Some(id) = advisor {
+            let mut tool = AdvisorTool::new(&executor, Model::from_id(id)).ok()?;
+            tool.max_uses = Some(ADVISOR_MAX_USES);
+            tool.max_tokens = Some(ADVISOR_MAX_TOKENS);
+            builder = builder.tool(tool);
+        }
+        let req = builder.build().ok()?;
+        worst_case(&req, input_tokens, PricingMode::Standard).ok()
+    }
 }
 
 fn price(model: &ModelRef, usage: &crate::types::response::Usage) -> Cost {
-    match cost(&Model::from_id(&model.model), usage, PricingMode::Standard) {
+    match total_cost(&Model::from_id(&model.model), usage, PricingMode::Standard) {
         Ok(MicroUsd(n)) => Cost::Priced(MicroUsd(n)),
         Err(_) => Cost::Unknown,
     }

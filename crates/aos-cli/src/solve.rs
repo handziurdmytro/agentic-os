@@ -175,6 +175,7 @@ pub async fn prepare(
         log,
         ledger: deps.ledger.clone(),
         provider: deps.provider.provider().clone(),
+        pricing: Some(deps.provider.clone()),
         agents,
     });
     let judge = decider

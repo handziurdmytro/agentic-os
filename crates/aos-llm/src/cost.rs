@@ -4,14 +4,10 @@ use crate::types::response::{CacheCreation, Usage};
 use crate::{Error, Result};
 use aos_core::{MicroUsd, Spend};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
-/// Version of `PRICE_TABLE`. Bump it with every table edit so stored costs can be attributed. (unchecked)
 pub const PRICE_TABLE_VERSION: &str = "2026-11-29";
 
-/// Rates in micro-USD per 1_000_000 tokens, one per token kind. Invariant: every rate is
-/// uUSD per million tokens (1 USD = 1_000_000 uUSD); the cache-write rates are not stored and
-/// are derived from `input` (5-minute TTL x 5/4, 1-hour TTL x 2).
-/// (test: src/cost.rs::tests::cache_write_5m_and_1h_multipliers)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Prices {
     pub input: u64,
@@ -19,9 +15,6 @@ pub struct Prices {
     pub output: u64,
 }
 
-/// How a model is priced. Invariant: `PromptTiered` selects its card by prompt size only; the
-/// selected card applies to every token kind of the call.
-/// (test: src/cost.rs::tests::haiku_switches_card_above_100k_prompt)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RateCard {
     Flat(Prices),
@@ -31,21 +24,14 @@ enum RateCard {
     },
 }
 
-/// Price multiplier for a call. Invariant: `Batch` is exactly half of `Standard` for every
-/// token kind, applied to the whole cost before the single final rounding.
-/// (test: src/cost.rs::tests::batch_halves_cost)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PricingMode {
     Standard,
     Batch,
 }
 
-/// Haiku prompts up to and including this many tokens use the low card.
-/// (test: src/cost.rs::tests::haiku_exactly_100k_uses_low_card)
 const HAIKU_PROMPT_THRESHOLD: u64 = 100_000;
 
-/// Rate table keyed by API model id, in micro-USD per million tokens, valid as of
-/// [`PRICE_TABLE_VERSION`]. Cache-write rates are derived from `input`, so they are not listed.
 static PRICE_TABLE: &[(&str, RateCard)] = &[
     (
         "claude-fable-5-2",
@@ -96,13 +82,6 @@ static PRICE_TABLE: &[(&str, RateCard)] = &[
     ),
 ];
 
-/// Cost of one call in integer micro-USD, rounded up once after summing every token kind.
-/// (test: src/cost.rs::tests::ceil_rounding_applied_once)
-///
-/// Computed in quarter-units (4 x 1_000_000 per uUSD) so the 5/4 cache-write rate stays integral.
-/// Errors: `UnknownPrice` when `model` has no entry in the price table.
-/// (test: src/cost.rs::tests::unknown_model_is_unknown_price)
-/// The result saturates at `u64::MAX` rather than wrapping. (unchecked)
 pub fn cost(model: &Model, usage: &Usage, mode: PricingMode) -> Result<MicroUsd> {
     let prices = select_prices(model, usage.prompt_tokens())?;
     let (cache_write_1h, cache_write_5m) = split_cache_writes(usage);
@@ -119,7 +98,6 @@ pub fn cost(model: &Model, usage: &Usage, mode: PricingMode) -> Result<MicroUsd>
 }
 
 impl PricingMode {
-    /// Factor the cost is divided by: 1 for standard, 2 for batch.
     fn divisor(self) -> u128 {
         match self {
             Self::Standard => 1,
@@ -128,9 +106,6 @@ impl PricingMode {
     }
 }
 
-/// Rates for `model`. Invariant: a `PromptTiered` card is chosen by `prompt_tokens` alone, and
-/// an id missing from [`PRICE_TABLE`] is `UnknownPrice`.
-/// (test: src/cost.rs::tests::haiku_switches_card_above_100k_prompt, src/cost.rs::tests::unknown_model_is_unknown_price)
 fn select_prices(model: &Model, prompt_tokens: u64) -> Result<Prices> {
     let entry = PRICE_TABLE
         .iter()
@@ -152,10 +127,6 @@ fn select_prices(model: &Model, prompt_tokens: u64) -> Result<Prices> {
     })
 }
 
-/// Splits `cache_creation_input_tokens` into (1h, 5m). Invariant: the parts sum to the total.
-/// The breakdown's `ephemeral_5m` figure is not read; everything not billed at 1h is 5m, which
-/// is also the rule when the breakdown is absent.
-/// (test: src/cost.rs::tests::cache_creation_without_breakdown_is_5m)
 fn split_cache_writes(usage: &Usage) -> (u64, u64) {
     let total = usage.cache_creation_input_tokens;
     let one_hour = usage
@@ -165,12 +136,9 @@ fn split_cache_writes(usage: &Usage) -> (u64, u64) {
     (one_hour, total - one_hour)
 }
 
-/// Cost plus the four token counters of one call. Invariant: `cache_write_tokens` is
-/// `usage.cache_creation_input_tokens`; `cost` equals [`cost`] for the same arguments.
-/// (test: src/cost.rs::tests::spend_fills_token_counters)
 pub fn spend(model: &Model, usage: &Usage, mode: PricingMode) -> Result<Spend> {
     Ok(Spend {
-        cost: cost(model, usage, mode)?,
+        cost: total_cost(model, usage, mode)?,
         input_tokens: usage.input_tokens,
         cache_write_tokens: usage.cache_creation_input_tokens,
         cache_read_tokens: usage.cache_read_input_tokens,
@@ -178,36 +146,10 @@ pub fn spend(model: &Model, usage: &Usage, mode: PricingMode) -> Result<Spend> {
     })
 }
 
-/// Input-token ceiling for a `count_tokens` result: `counted + counted / 10 + 1_024`, saturating.
-///
-/// Invariant: the margin (10% plus 1_024 tokens) covers that `count_tokens` is documented as an
-/// estimate that can differ slightly from billed input. The ceiling is for reservations only,
-/// which are settled on real usage, so the margin costs headroom, never money.
-/// (test: src/cost.rs::tests::input_ceiling_margin_and_saturation)
 pub fn input_ceiling(counted: u64) -> u64 {
     counted.saturating_add(counted / 10).saturating_add(1_024)
 }
 
-/// Upper bound of what `req` can be billed, in micro-USD.
-///
-/// Invariant: the result is never below the real bill when the billed input is at most
-/// `input_ceiling` tokens. Every input token is priced as a 1-hour cache write (the most
-/// expensive input kind) and `req.max_tokens` output tokens are added (thinking is output). With
-/// an advisor tool of limits `U = max_uses` and `A = max_tokens`, the context
-/// `input_ceiling + max_tokens + U * A` is re-read by each of the `U + 1` executor iterations and
-/// by each of the `U` advisor calls, which are priced at the advisor model's rates. All
-/// arithmetic saturates. Everything is priced through [`cost`], so the rate table, the Haiku
-/// prompt tier and the single rounding are shared.
-/// (test: src/cost.rs::tests::worst_case_bounds_every_usage_split, src/cost.rs::tests::worst_case_advisor_adds_bounded_iterations)
-///
-/// Invariant: `req` carries at most one advisor tool. Two advisors would each overwrite the
-/// executor input, so only the last one would count; such a request is refused before pricing.
-/// (test: src/cost.rs::tests::worst_case_refuses_two_advisors)
-///
-/// Errors: `UnknownPrice` for an unpriced executor or advisor model; `InvalidRequest` for an
-/// advisor without `max_uses` and `max_tokens`, for more than one advisor, and for any raw tool
-/// (it may carry per-use fees).
-/// (test: src/cost.rs::tests::worst_case_advisor_requires_limits, src/cost.rs::tests::worst_case_raw_tool_refused)
 pub fn worst_case(
     req: &MessagesRequest,
     input_ceiling: u64,
@@ -254,7 +196,62 @@ pub fn worst_case(
     Ok(MicroUsd(executor.0.saturating_add(advisor_cost)))
 }
 
-/// Synthetic usage: `input` tokens all as 1-hour cache writes plus `output` tokens.
+fn empty_usage() -> Usage {
+    Usage {
+        input_tokens: 0,
+        output_tokens: 0,
+        cache_creation_input_tokens: 0,
+        cache_read_input_tokens: 0,
+        cache_creation: None,
+        service_tier: None,
+        server_tool_use: None,
+        iterations: None,
+    }
+}
+
+fn is_advisor_iteration(iteration: &Value) -> bool {
+    match iteration.get("type").and_then(Value::as_str) {
+        Some("advisor_message") => true,
+        Some("message") => false,
+        _ => iteration.get("model").is_some_and(Value::is_string),
+    }
+}
+
+fn advisor_iterations(usage: &Usage) -> Result<Vec<(Model, Usage)>> {
+    let mut out = Vec::new();
+    for iteration in usage.iterations.iter().flatten() {
+        if !is_advisor_iteration(iteration) {
+            continue;
+        }
+        let model = iteration
+            .get("model")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Error::UnknownPrice("advisor iteration without model".to_owned()))?;
+        let counts = iteration
+            .get("usage")
+            .filter(|u| u.is_object())
+            .unwrap_or(iteration);
+        let parsed = serde_json::from_value(counts.clone()).unwrap_or_else(|_| empty_usage());
+        out.push((Model::from_id(model), parsed));
+    }
+    Ok(out)
+}
+
+pub fn total_cost(model: &Model, usage: &Usage, mode: PricingMode) -> Result<MicroUsd> {
+    let mut total = cost(model, usage, mode)?.0;
+    for (advisor, advisor_usage) in advisor_iterations(usage)? {
+        total = total.saturating_add(cost(&advisor, &advisor_usage, mode)?.0);
+    }
+    Ok(MicroUsd(total))
+}
+
+pub(crate) fn settle_amount(advisor: bool, model: &Model, usage: &Usage) -> Option<MicroUsd> {
+    if advisor && usage.iterations.is_none() {
+        return None;
+    }
+    total_cost(model, usage, PricingMode::Standard).ok()
+}
+
 fn worst_usage(input: u64, output: u64) -> Usage {
     Usage {
         input_tokens: 0,
@@ -267,6 +264,7 @@ fn worst_usage(input: u64, output: u64) -> Usage {
         }),
         service_tier: None,
         server_tool_use: None,
+        iterations: None,
     }
 }
 
@@ -283,6 +281,7 @@ mod tests {
             cache_creation: None,
             service_tier: None,
             server_tool_use: None,
+            iterations: None,
         }
     }
 
@@ -379,7 +378,6 @@ mod tests {
         assert_eq!(one, MicroUsd(2));
     }
 
-    /// Haiku low card: 1 input token = 0.1 uUSD, 1 cache-read token = 0.01 uUSD; summed 0.11 -> 1, per-kind rounding would give 2.
     #[test]
     fn ceil_rounding_applied_once() {
         let c = cost(&Model::Haiku55, &usage(1, 0, 0, 1), PricingMode::Standard).unwrap();
@@ -508,7 +506,6 @@ mod tests {
         }
     }
 
-    /// Hand bound: ctx = 12_000; executor 3 x ctx at the 1h-write rate plus output; two Opus advisor calls.
     #[test]
     fn worst_case_advisor_adds_bounded_iterations() {
         let base = req(Model::Sonnet55, 1_000);
@@ -518,6 +515,62 @@ mod tests {
         assert!(got > plain);
         let hand = 144_000 + 10_000 + 212_000;
         assert!(got >= MicroUsd(hand), "{got:?} < {hand}");
+    }
+
+    fn advisor_response_usage() -> Usage {
+        let resp: crate::MessageResponse = serde_json::from_str(include_str!(
+            "../tests/fixtures/messages/response_advisor.json"
+        ))
+        .unwrap();
+        resp.usage
+    }
+
+    #[test]
+    fn advisor_iterations_are_priced_at_the_advisor_rates() {
+        let u = advisor_response_usage();
+        let executor = cost(
+            &Model::Sonnet55,
+            &usage(1200, 300, 0, 0),
+            PricingMode::Standard,
+        );
+        let advisor = cost(&opus(), &usage(900, 400, 0, 0), PricingMode::Standard);
+        assert_eq!(executor.unwrap(), MicroUsd(5_400));
+        assert_eq!(advisor.unwrap(), MicroUsd(11_600));
+        let total = total_cost(&Model::Sonnet55, &u, PricingMode::Standard).unwrap();
+        assert_eq!(total, MicroUsd(17_000));
+        assert_eq!(settle_amount(true, &Model::Sonnet55, &u), Some(total));
+    }
+
+    #[test]
+    fn nested_iteration_usage_shape_is_priced_the_same() {
+        let mut u = usage(1200, 300, 0, 0);
+        u.iterations = Some(vec![
+            serde_json::json!({"type": "message", "usage": {"input_tokens": 1200, "output_tokens": 300}}),
+            serde_json::json!({"type": "advisor_message", "model": "claude-opus-5-5", "usage": {"input_tokens": 900, "output_tokens": 400, "future": 1}}),
+        ]);
+        let total = total_cost(&Model::Sonnet55, &u, PricingMode::Standard).unwrap();
+        assert_eq!(total, MicroUsd(17_000));
+    }
+
+    #[test]
+    fn advisor_iteration_without_a_known_model_is_unknown_price() {
+        let mut u = usage(10, 10, 0, 0);
+        u.iterations = Some(vec![serde_json::json!({"type": "advisor_message"})]);
+        assert!(total_cost(&Model::Sonnet55, &u, PricingMode::Standard).is_err());
+        u.iterations = Some(vec![
+            serde_json::json!({"type": "advisor_message", "model": "claude-future-9"}),
+        ]);
+        assert!(total_cost(&Model::Sonnet55, &u, PricingMode::Standard).is_err());
+    }
+
+    #[test]
+    fn advisor_request_without_iterations_is_not_settled() {
+        let u = usage(10, 10, 0, 0);
+        assert_eq!(settle_amount(true, &Model::Sonnet55, &u), None);
+        assert!(settle_amount(false, &Model::Sonnet55, &u).is_some());
+        let mut with_empty = u;
+        with_empty.iterations = Some(vec![]);
+        assert!(settle_amount(true, &Model::Sonnet55, &with_empty).is_some());
     }
 
     #[test]
