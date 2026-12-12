@@ -4,7 +4,7 @@ type: adr
 title: Per-attempt spend budget inside the per-run ledger
 summary: Each kernel attempt runs under a cap of max(one worst-case call, 3 x expected tier cost) within the request remainder; its own cap fails the attempt and escalates, the request cap ends the request.
 tags: [decision, budget, aos-kernel, aos-model, money]
-related: [adr-0011-per-run-spend-ledger, adr-0004-routing-ladder, aos-kernel, aos-model, aos-llm-cost, aos-llm-provider, aos-core]
+related: [adr-0022-context-packs, adr-0011-per-run-spend-ledger, adr-0004-routing-ladder, aos-kernel, aos-model, aos-llm-cost, aos-llm-provider, aos-core]
 sources: [crates/aos-model/src/spend.rs::SpendLedger::begin_attempt, crates/aos-kernel/src/lib.rs::attempt_cap, crates/aos-kernel/src/lib.rs::default_expected_cost, crates/aos-model/src/provider.rs::ModelProvider, crates/aos-kernel/tests/solve.rs::attempt_over_its_own_cap_fails_and_the_next_rung_runs, crates/aos-core/src/event.rs::EventKind]
 status: active
 confidence: inferred
@@ -26,6 +26,7 @@ ADR-0011 caps a whole run. One runaway attempt on an expensive rung can spend mo
 5. `AttemptRecorded.budget` records the cap.
 6. Before an attempt the kernel skips rungs whose one worst-case call exceeds the request remainder and takes the next rung up that fits (logged as `NodeRouted` source `budget`); if none fits the request ends budget-exceeded.
 7. Advisor iterations are priced and settled on usage (see [aos-llm-cost](../modules/aos-llm-cost.md)), so ADR-0011 item 8's "advisor requests settle at the full reservation" no longer holds when the response carries `iterations`.
+8. 2026-12-13 (M5 part C, ADR-0022): the worst-case single call uses per-tier input: `attempt_input(opts, tier)` = max(`attempt_input_tokens` 20_000, tier context budget + `CONTEXT_INPUT_OVERHEAD` 8_000), or just 20_000 when the tier budget is 0, giving haiku 20k, sonnet 24k, opus 32k, fable 40k, so each rung covers its own context pack plus the task text without inflating the cheaper rungs.
 
 ## Consequences
 - A cheap rung cannot burn the run budget on one bad attempt.

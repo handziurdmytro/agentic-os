@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 pub mod app;
 pub mod approve;
 pub mod args;
+pub mod context;
 pub mod render;
 pub mod solve;
 pub mod stats;

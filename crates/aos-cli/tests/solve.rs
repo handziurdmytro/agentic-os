@@ -108,6 +108,7 @@ async fn solve_at(
         judge,
         router,
         follow_up: false,
+        context: true,
     };
     let mut out = Vec::new();
     let code = solve_with(
@@ -315,6 +316,7 @@ async fn follow_up_continues_the_request_in_its_workdir() {
         judge: JudgeChoice::None,
         router: RouterChoice::Policy,
         follow_up,
+        context: true,
     };
     let cfg = SandboxConfig::new(SandboxChoice::None);
     let mut out = Vec::new();
@@ -344,4 +346,152 @@ async fn follow_up_continues_the_request_in_its_workdir() {
         out.contains("verified: verified 2/2, total cost $0.001530, request req-fu"),
         "{out}"
     );
+}
+
+#[tokio::test]
+async fn solve_uses_a_workdir_kb_read_only_in_the_context_pack() {
+    let mut exact = caps();
+    exact.exact_token_count = true;
+    let fake = Arc::new(
+        FakeProvider::new(ProviderId::new("anthropic").unwrap(), 5)
+            .with_model("claude-opus-5-5", exact)
+            .with_model("claude-sonnet-5-5", exact)
+            .with_model("claude-haiku-5-5", exact),
+    );
+    let plan = json!({"nodes": [{
+        "id": "a", "title": "retry the upload", "goal": "retry the upload once on failure",
+        "acceptance": ["ok"], "verify": ["true"], "complexity": 1, "risk": "low", "deps": [],
+        "read": ["notes.txt"]
+    }]});
+    fake.push(reply(&plan.to_string(), 1000));
+    fake.push(reply("done", 10));
+    let work = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let db = state.path().join("events.db");
+    std::fs::create_dir_all(work.path().join("kb/patterns")).unwrap();
+    let entry = "---\nid: upload-retry\ntype: pattern\ntitle: upload retry\nsummary: retry the upload once\ntags: [upload]\nrelated: []\nsources: [src/lib.rs]\nstatus: active\nconfidence: verified\nlast_verified: 2026-12-13@abc1234\n---\n# upload retry\n\nRetry the upload once.\n";
+    let entry_path = work.path().join("kb/patterns/upload-retry.md");
+    std::fs::write(&entry_path, entry).unwrap();
+    std::fs::write(work.path().join("notes.txt"), "upload notes\n").unwrap();
+    let deps = Deps {
+        provider: fake.clone(),
+        ledger: Arc::new(SpendLedger::new(SpendLimit {
+            cap: MicroUsd(1_000_000),
+            max_requests_per_minute: 1_000,
+        })),
+        approver: Arc::new(TerminalApprover::new(
+            Box::new(std::io::empty()),
+            Box::new(std::io::sink()),
+            false,
+        )),
+    };
+    let opts = SolveRunOpts {
+        text: "retry uploads".into(),
+        workdir: work.path().to_path_buf(),
+        planner_model: None,
+        request: Some("req-kb".into()),
+        judge: JudgeChoice::None,
+        router: RouterChoice::Policy,
+        follow_up: false,
+        context: true,
+    };
+    let mut out = Vec::new();
+    let code = solve_with(
+        opts,
+        &SandboxConfig::new(SandboxChoice::None),
+        deps,
+        &db,
+        &mut out,
+    )
+    .await
+    .unwrap();
+    let out = String::from_utf8(out).unwrap();
+    assert_eq!(code, 0, "{out}");
+    let log = aos_store::SqliteEventLog::open(&db).await.unwrap();
+    use aos_store::EventLog;
+    let events = log
+        .read(&aos_core::SessionId::new("req-kb").unwrap(), 0)
+        .await
+        .unwrap();
+    let items: Vec<String> = events
+        .iter()
+        .find_map(|e| match &e.kind {
+            aos_core::EventKind::ContextAssembled { items, error, .. } => {
+                assert!(error.is_none(), "{error:?}");
+                Some(items.iter().map(|i| i.source.clone()).collect())
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(items, ["kb:upload-retry", "notes.txt"]);
+    let task = &fake.requests()[1];
+    let aos_model::Part::Text { text } = &task.messages[0].parts[0] else {
+        panic!("expected text");
+    };
+    assert!(
+        text.contains("=== kb:upload-retry\nretry the upload once"),
+        "{text}"
+    );
+    assert_eq!(std::fs::read_to_string(&entry_path).unwrap(), entry);
+    let key = aos_cli::context::project_key(&work.path().canonicalize().unwrap());
+    assert!(state.path().join("kb").join(key).is_dir());
+}
+
+#[tokio::test]
+async fn no_context_logs_no_context_event() {
+    let fake = fake();
+    let plan = json!({"nodes": [{
+        "id": "a", "title": "check", "goal": "g", "acceptance": ["ok"],
+        "verify": ["true"], "complexity": 1, "risk": "low", "deps": []
+    }]});
+    fake.push(reply(&plan.to_string(), 1000));
+    fake.push(reply("done", 10));
+    let work = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let db = state.path().join("events.db");
+    let deps = Deps {
+        provider: fake,
+        ledger: Arc::new(SpendLedger::new(SpendLimit {
+            cap: MicroUsd(1_000_000),
+            max_requests_per_minute: 1_000,
+        })),
+        approver: Arc::new(TerminalApprover::new(
+            Box::new(std::io::empty()),
+            Box::new(std::io::sink()),
+            false,
+        )),
+    };
+    let opts = SolveRunOpts {
+        text: "check".into(),
+        workdir: work.path().to_path_buf(),
+        planner_model: None,
+        request: Some("req-noctx".into()),
+        judge: JudgeChoice::None,
+        router: RouterChoice::Policy,
+        follow_up: false,
+        context: false,
+    };
+    let mut out = Vec::new();
+    let code = solve_with(
+        opts,
+        &SandboxConfig::new(SandboxChoice::None),
+        deps,
+        &db,
+        &mut out,
+    )
+    .await
+    .unwrap();
+    assert_eq!(code, 0);
+    let log = aos_store::SqliteEventLog::open(&db).await.unwrap();
+    use aos_store::EventLog;
+    let events = log
+        .read(&aos_core::SessionId::new("req-noctx").unwrap(), 0)
+        .await
+        .unwrap();
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e.kind, aos_core::EventKind::ContextAssembled { .. }))
+    );
+    assert!(!state.path().join("kb").exists());
 }

@@ -3,12 +3,16 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
+use aos_context::{ContextAssembler, ContextItem, ContextPack, ContextQuery};
 use aos_core::{
     BoxFuture, Effort, EventKind, MicroUsd, ModelChoice, ModelRef, ProviderId, RequestId, Tier,
 };
 use aos_harness::AgentLoop;
 use aos_harness::approval::DenyAll;
-use aos_kernel::{KernelDeps, LocalKernel, Progress, SolveOpts, SolveOutcome, SolveStatus};
+use aos_kernel::{
+    ContextBudgets, KernelDeps, LocalKernel, Progress, SolveOpts, SolveOutcome, SolveStatus,
+    attempt_input,
+};
 use aos_model::decide::FakeDecider;
 use aos_model::fake::FakeProvider;
 use aos_model::{
@@ -155,7 +159,7 @@ async fn build(
     decider: Option<Arc<dyn aos_model::Decider>>,
     advisor_ok: bool,
 ) -> Harness {
-    build_routed(provider, ledger, judge, decider, advisor_ok, None).await
+    build_routed(provider, ledger, judge, decider, advisor_ok, None, None).await
 }
 
 async fn build_routed(
@@ -165,6 +169,7 @@ async fn build_routed(
     decider: Option<Arc<dyn aos_model::Decider>>,
     advisor_ok: bool,
     router: Option<Arc<dyn aos_router::Router>>,
+    context: Option<Arc<dyn ContextAssembler>>,
 ) -> Harness {
     let dir = tempfile::tempdir().unwrap();
     let workdir = dir.path().to_string_lossy().into_owned();
@@ -214,6 +219,7 @@ async fn build_routed(
         provider: pid(),
         pricing: Some(provider.clone()),
         agents,
+        context,
     };
     let kernel = match decider {
         Some(d) => LocalKernel::new(deps).with_decider(d),
@@ -250,9 +256,26 @@ async fn solve(h: &Harness, request: &str) -> (SolveOutcome, Vec<SolveOutcome>) 
     (out, seen.into_inner().unwrap())
 }
 
+async fn solve_at_input(
+    h: &Harness,
+    request: &str,
+    input: u64,
+) -> (SolveOutcome, Vec<SolveOutcome>) {
+    let mut opts = SolveOpts::new(RequestId::new(request).unwrap());
+    opts.attempt_input_tokens = input;
+    opts.context_budgets = no_context_budget();
+    let out = h
+        .kernel
+        .solve("build the thing", &h.workdir, opts, &|_| {})
+        .await
+        .unwrap();
+    (out, Vec::new())
+}
+
 async fn solve_cheap(h: &Harness, request: &str) -> (SolveOutcome, Vec<SolveOutcome>) {
     let mut opts = SolveOpts::new(RequestId::new(request).unwrap());
     opts.attempt_input_tokens = 0;
+    opts.context_budgets = no_context_budget();
     opts.max_output_tokens = 1;
     let out = h
         .kernel
@@ -1028,7 +1051,9 @@ fn choice(tier: Tier, effort: Effort, advisor: Option<Tier>) -> ModelChoice {
 
 #[test]
 fn attempt_cap_is_computed_per_rung() {
-    let opts = SolveOpts::new(RequestId::new("req-cap").unwrap());
+    let mut opts = SolveOpts::new(RequestId::new("req-cap").unwrap());
+    opts.attempt_input_tokens = 20_000;
+    opts.context_budgets = no_context_budget();
     let rich = MicroUsd(5_000_000);
     let provider = fake();
     let priced: Option<&dyn ModelProvider> = Some(&*provider);
@@ -1114,6 +1139,7 @@ async fn attempt_over_its_own_cap_fails_and_the_next_rung_runs() {
     opts.expected_cost = tight_for_low_effort;
     opts.attempt_multiplier = 1;
     opts.attempt_input_tokens = 0;
+    opts.context_budgets = no_context_budget();
     opts.max_output_tokens = 1;
     let out = h
         .kernel
@@ -1235,6 +1261,7 @@ async fn node_routed_carries_the_stats_source() {
         None,
         false,
         Some(Arc::new(router)),
+        None,
     )
     .await;
     let (out, _) = solve(&h, "req-src-stats").await;
@@ -1294,7 +1321,7 @@ async fn escalation_skips_a_rung_whose_worst_call_exceeds_the_remaining_budget()
     f.push(text("first try", 0));
     f.push(text("second try", 0));
     let h = build(f.clone(), ledger(50_000), None, None, true).await;
-    let (out, _) = solve(&h, "req-fit-esc").await;
+    let (out, _) = solve_at_input(&h, "req-fit-esc", 20_000).await;
     assert!(out.verified, "{out:?}");
     let reqs = f.requests();
     assert_eq!(reqs[1].model.model, "claude-sonnet-5-5");
@@ -1323,7 +1350,7 @@ async fn first_route_skips_an_unaffordable_start_rung() {
     f.push(text(&plan(vec![node("a", &[], 4, "true")]), 0));
     f.push(text("done", 0));
     let h = build(f.clone(), ledger(50_000), None, None, true).await;
-    let (out, _) = solve(&h, "req-fit-first").await;
+    let (out, _) = solve_at_input(&h, "req-fit-first", 20_000).await;
     assert!(out.verified, "{out:?}");
     let reqs = f.requests();
     assert_eq!(reqs[1].model.model, "claude-opus-5-5");
@@ -1371,6 +1398,7 @@ async fn unknown_pricing_does_not_skip_any_rung() {
 async fn follow_up(h: &Harness, request: &str, msg: &str) -> aos_kernel::Result<SolveOutcome> {
     let mut opts = SolveOpts::new(RequestId::new(request).unwrap());
     opts.attempt_input_tokens = 0;
+    opts.context_budgets = no_context_budget();
     opts.max_output_tokens = 1;
     h.kernel.follow_up(msg, &h.workdir, opts, &|_| {}).await
 }
@@ -1582,4 +1610,199 @@ async fn planner_receives_a_repo_map_of_the_workdir() {
         text.contains("Repository files:\nsrc/lib.rs (1 lines): fn answer"),
         "{text}"
     );
+}
+
+struct FakeAssembler {
+    fail: bool,
+    budgets: Mutex<Vec<(String, u64)>>,
+}
+
+impl FakeAssembler {
+    fn new(fail: bool) -> Arc<Self> {
+        Arc::new(Self {
+            fail,
+            budgets: Mutex::new(Vec::new()),
+        })
+    }
+}
+
+impl ContextAssembler for FakeAssembler {
+    fn assemble<'a>(
+        &'a self,
+        query: ContextQuery<'a>,
+        budget_tokens: u64,
+    ) -> BoxFuture<'a, aos_context::Result<ContextPack>> {
+        self.budgets
+            .lock()
+            .unwrap()
+            .push((query.model.to_owned(), budget_tokens));
+        let fail = self.fail;
+        Box::pin(async move {
+            if fail {
+                return Err(aos_context::Error::Count("count_tokens refused".into()));
+            }
+            Ok(ContextPack {
+                items: vec![ContextItem {
+                    source: "src/lib.rs:1-1".into(),
+                    text: "1\tfn hello_context() {}".into(),
+                    tokens: 7,
+                }],
+                tokens: 7,
+            })
+        })
+    }
+}
+
+async fn harness_ctx(f: Arc<FakeProvider>, ctx: Option<Arc<dyn ContextAssembler>>) -> Harness {
+    build_routed(f, ledger(5_000_000), None, None, false, None, ctx).await
+}
+
+fn context_events(events: &[aos_core::Event]) -> Vec<EventKind> {
+    events
+        .iter()
+        .filter(|e| matches!(e.kind, EventKind::ContextAssembled { .. }))
+        .map(|e| e.kind.clone())
+        .collect()
+}
+
+#[tokio::test]
+async fn context_assembled_is_logged_per_attempt_with_the_tier_budget() {
+    let f = fake();
+    f.push(text(
+        &plan(vec![node(
+            "a",
+            &[],
+            2,
+            "test -f marker || { touch marker; exit 1; }",
+        )]),
+        0,
+    ));
+    f.push(text("first try", 0));
+    f.push(text("second try", 0));
+    let asm = FakeAssembler::new(false);
+    let h = harness_ctx(f.clone(), Some(asm.clone())).await;
+    let (out, _) = solve(&h, "req-ctx1").await;
+    assert!(out.verified, "{out:?}");
+    assert_eq!(
+        *asm.budgets.lock().unwrap(),
+        [
+            ("claude-haiku-5-5".to_owned(), 8_000),
+            ("claude-sonnet-5-5".to_owned(), 16_000)
+        ]
+    );
+    let events = request_events(&h, "req-ctx1").await;
+    let ctx = context_events(&events);
+    assert_eq!(ctx.len(), 2);
+    assert_eq!(
+        ctx[1],
+        EventKind::ContextAssembled {
+            items: vec![aos_core::ContextItemRef {
+                source: "src/lib.rs:1-1".into(),
+                tokens: 7,
+            }],
+            tokens: 7,
+            budget: 16_000,
+            error: None,
+        }
+    );
+    let kinds: Vec<&str> = events
+        .iter()
+        .filter_map(|e| match e.kind {
+            EventKind::NodeRouted { .. } => Some("routed"),
+            EventKind::ContextAssembled { .. } => Some("context"),
+            EventKind::AttemptRecorded { .. } => Some("recorded"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "routed", "context", "recorded", "routed", "context", "recorded"
+        ]
+    );
+    assert!(
+        events
+            .iter()
+            .all(|e| { !matches!(e.kind, EventKind::ContextAssembled { .. }) || e.node.is_some() })
+    );
+}
+
+#[tokio::test]
+async fn task_text_carries_the_context_section_before_the_node_text() {
+    let f = fake();
+    f.push(text(&plan(vec![node("a", &[], 1, "true")]), 0));
+    f.push(text("ok", 0));
+    let h = harness_ctx(f.clone(), Some(FakeAssembler::new(false))).await;
+    let (out, _) = solve(&h, "req-ctx2").await;
+    assert!(out.verified, "{out:?}");
+    let t = first_task_text(&f);
+    let request = t.find("build the thing").unwrap();
+    let section = t.find(aos_context::CONTEXT_HEADER).unwrap();
+    let item = t
+        .find("=== src/lib.rs:1-1\n1\tfn hello_context() {}")
+        .unwrap();
+    let node_text = t.find("Node a: node a").unwrap();
+    assert!(
+        request < section && section < item && item < node_text,
+        "{t}"
+    );
+}
+
+#[tokio::test]
+async fn assembler_error_is_logged_and_the_attempt_still_runs() {
+    let f = fake();
+    f.push(text(&plan(vec![node("a", &[], 1, "true")]), 0));
+    f.push(text("ok", 0));
+    let h = harness_ctx(f.clone(), Some(FakeAssembler::new(true))).await;
+    let (out, _) = solve(&h, "req-ctx3").await;
+    assert!(out.verified, "{out:?}");
+    let ctx = context_events(&request_events(&h, "req-ctx3").await);
+    assert_eq!(
+        ctx,
+        [EventKind::ContextAssembled {
+            items: vec![],
+            tokens: 0,
+            budget: 8_000,
+            error: Some("token count failed: count_tokens refused".into()),
+        }]
+    );
+    assert!(!first_task_text(&f).contains(aos_context::CONTEXT_HEADER));
+}
+
+#[tokio::test]
+async fn no_assembler_logs_no_context_event() {
+    let f = fake();
+    f.push(text(&plan(vec![node("a", &[], 1, "true")]), 0));
+    f.push(text("ok", 0));
+    let h = harness_ctx(f.clone(), None).await;
+    let (out, _) = solve(&h, "req-ctx4").await;
+    assert!(out.verified, "{out:?}");
+    assert!(context_events(&request_events(&h, "req-ctx4").await).is_empty());
+    assert!(!first_task_text(&f).contains(aos_context::CONTEXT_HEADER));
+}
+
+#[test]
+fn context_budgets_default_by_tier_and_fit_the_input_assumption() {
+    let opts = SolveOpts::new(RequestId::new("r").unwrap());
+    let b = opts.context_budgets;
+    assert_eq!(
+        [Tier::Haiku, Tier::Sonnet, Tier::Opus, Tier::Fable].map(|t| b.for_tier(t)),
+        [8_000, 16_000, 24_000, 32_000]
+    );
+    assert_eq!(
+        [Tier::Haiku, Tier::Sonnet, Tier::Opus, Tier::Fable].map(|t| attempt_input(&opts, t)),
+        [20_000, 24_000, 32_000, 40_000]
+    );
+    let mut off = opts.clone();
+    off.context_budgets = no_context_budget();
+    assert_eq!(attempt_input(&off, Tier::Opus), 20_000);
+}
+
+fn no_context_budget() -> ContextBudgets {
+    ContextBudgets {
+        haiku: 0,
+        sonnet: 0,
+        opus: 0,
+        fable: 0,
+    }
 }

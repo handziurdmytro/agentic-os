@@ -201,6 +201,11 @@ pub struct SolveArgs {
     pub router: crate::solve::RouterChoice,
     #[arg(
         long,
+        help = "Run every attempt without a context pack (no knowledge base entries or file excerpts in the task), for A/B evals"
+    )]
+    pub no_context: bool,
+    #[arg(
+        long,
         value_enum,
         default_value = "bwrap",
         help = "Where bash and the verify commands run; `none` is unconfined and every bash call then needs approval"
@@ -310,6 +315,13 @@ mod tests {
         assert_eq!(a.judge, Some(crate::solve::JudgeChoice::None));
         assert_eq!(a.sandbox, SandboxChoice::Bwrap);
         assert_eq!(a.router, crate::solve::RouterChoice::Stats);
+        assert!(!a.no_context);
+        let cli =
+            Cli::try_parse_from(["aos", "solve", "x", "--workdir", "/w", "--no-context"]).unwrap();
+        let Command::Solve(a) = cli.command else {
+            panic!("expected solve");
+        };
+        assert!(a.no_context);
         let cli =
             Cli::try_parse_from(["aos", "solve", "x", "--workdir", "/w", "--router", "policy"])
                 .unwrap();

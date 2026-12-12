@@ -90,9 +90,11 @@ dependencies = [
 name = "aos-cli"
 version = "0.0.1"
 dependencies = [
+ "aos-context",
  "aos-core",
  "aos-harness",
  "aos-jev",
+ "aos-kb",
  "aos-kernel",
  "aos-llm",
  "aos-model",
@@ -109,6 +111,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "thiserror",
  "tokio",
@@ -122,7 +125,10 @@ dependencies = [
  "aos-core",
  "aos-kb",
  "serde",
+ "sha2",
+ "tempfile",
  "thiserror",
+ "tokio",
 ]
 
 [[package]]
@@ -181,6 +187,7 @@ dependencies = [
 name = "aos-kernel"
 version = "0.0.1"
 dependencies = [
+ "aos-context",
  "aos-core",
  "aos-harness",
  "aos-model",

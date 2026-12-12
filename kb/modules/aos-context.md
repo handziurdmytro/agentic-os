@@ -2,30 +2,66 @@
 id: aos-context
 type: module
 title: aos-context
-summary: Builds the ContextPack (card, KB entries, file slices) for one attempt under a hard token budget, without a model. Seams: ContextAssembler, TokenCounter.
+summary: PackAssembler builds the ContextPack (kb entries, then scope.read files or slices) for one attempt under a hard token budget, counted by an injected TokenCounter, never estimated.
 tags: [module, context]
-related: [aos-kb, adr-0005-markdown-kb-tantivy]
-sources: [crates/aos-context/src/lib.rs, crates/aos-context/Cargo.toml]
+related: [aos-kb, aos-kernel, aos-cli, adr-0022-context-packs, adr-0005-markdown-kb-tantivy, adr-0019-per-attempt-budget]
+sources: [crates/aos-context/src/lib.rs, crates/aos-context/src/tests.rs, crates/aos-context/Cargo.toml, crates/aos-context/src/lib.rs::PackAssembler, crates/aos-cli/src/context.rs::ProviderCounter]
 status: active
 confidence: verified
-last_verified: 2026-12-04@4ab355f
+last_verified: 2026-12-13@1af67c5
 ---
 # aos-context
 
-Seam: `ContextAssembler`, `TokenCounter` — `crates/aos-context/src/lib.rs`.
+Seams: `ContextAssembler::assemble(ContextQuery {node, request_text, workdir, model}, budget)` and
+`TokenCounter::count(model, text)`, both dyn-compatible (`BoxFuture`). Impl: `PackAssembler::new(kb,
+counter)` — `crates/aos-context/src/lib.rs`. `ContextQuery` borrows the node for one call and is not
+serialized; `ContextPack`/`ContextItem` are serde types.
 
 ## Depends on
 - aos-core — TaskNode, BoxFuture
-- aos-kb — KB entries for kb_refs
+- aos-kb — `KnowledgeBase::get` / `search`
+- sha2 — count cache key
+- Not aos-llm: the count_tokens adapter `ProviderCounter` lives in aos-cli (see [aos-cli](aos-cli.md)).
+
+## Candidates, in fixed render order (M5 part C, 2026-12-13)
+1. KB: each `node.kb_refs` id via `get` (missing ids skipped, repeats once), then `search("<title> <goal>")`
+   taking up to `KB_SEARCH_HITS` = 3 new ids. Source `kb:<id>`, text `summary\n\nbody`.
+2. Files: `node.scope.read`, deduplicated and sorted by path string. Source = the path as given, text =
+   `N\t<line>` per line (1-based). Files over `MAX_READ_BYTES` (4 MiB) or not UTF-8 are skipped.
+- `render_item(source, text)` = `=== <source>\n<text>\n`; `ContextPack::render` = `CONTEXT_HEADER`, a
+  blank line, then the items in pack order. The kernel puts this into the task text.
+
+## Fill
+- Greedy in render order: each candidate is counted as its rendered block (`render_item`) and added
+  if `pack.tokens + tokens <= budget`; a candidate that does not fit is skipped and later ones are
+  still tried; filling stops once `pack.tokens == budget`.
+- A file that does not fit whole (or is over `MAX_WHOLE_FILE_BYTES` = 256 KiB, then never counted
+  whole) is replaced by slices: lines whose identifiers intersect the goal/acceptance identifiers,
+  windows of ±`SLICE_RADIUS` = 20 lines, overlapping or adjacent windows merged, each slice its own
+  item `path:start-end`, counted and added only if it fits.
+- Identifiers: maximal `[A-Za-z0-9_]` runs with leading digits stripped, length >= 4 (the
+  `[A-Za-z_][A-Za-z0-9_]{3,}` rule) (test: src/tests.rs::tests::identifiers_follow_the_pattern).
 
 ## Invariants
-- pack.tokens <= budget, always (check: M5 tests)
-- When a pack would exceed the budget it is trimmed, or refused so the router escalates (inferred from the removed M0 header; docs/ARCHITECTURE.md routing flow says "trim or escalate")
-- Tokens measured with count_tokens, never characters (I12) (check: TokenCounter seam)
-- Stable item order (cacheable prefix) (check: M5 tests)
+- `pack.tokens` = sum of item tokens <= budget, for every budget; each item's tokens are the count of
+  its rendered block (test: src/tests.rs::tests::budget_is_never_exceeded).
+- Order is stable: kb refs, kb hits, files by path; the same input gives the same pack (test: src/tests.rs::tests::order_is_stable_kb_then_sorted_files).
+- kb_refs come before search hits, no id twice, at most 3 hits (test: src/tests.rs::tests::kb_refs_come_before_search_hits_without_duplicates).
+- An oversized file falls back to merged slices around goal identifiers (test: src/tests.rs::tests::oversized_file_falls_back_to_slices_around_goal_identifiers, src/tests.rs::tests::overlapping_windows_merge).
+- Read paths: absolute, `..`, empty, directories, and symlinks resolving outside the canonical
+  workdir are dropped (`resolve_read_path`) (test: src/tests.rs::tests::escaping_paths_are_rejected).
+- Tokens come only from the `TokenCounter`; a counter error fails the whole assembly with
+  `Error::Count`, there is no character estimate (I12) (test: src/tests.rs::tests::counter_error_is_an_error).
+- Counts are cached per `(model, sha256(rendered block))` for the assembler's lifetime, so a retry or
+  escalation to the same model does not recount (test: src/tests.rs::tests::count_cache_hit_avoids_recount).
+- A KB error (`Error::Kb`) also fails the assembly (unchecked).
+
+## Hazards
+- Item tokens are measured one block at a time with the baseline subtracted (see aos-cli
+  `ProviderCounter`), so the sum is close to, not exactly, the count of the concatenated section; the
+  section header line is not in `pack.tokens`. The kernel's per-tier `attempt_input` (budget + 8_000) leaves room for it.
+- Files are read when the attempt starts; the header tells the agent they may have changed since.
 
 ## Status
-M0: traits + ContextPack. M5: implementation. TokenCounter is wired to aos-llm in the kernel, keeping aos-context free of aos-llm.
-
-## Decisions (cheap to reverse)
-- 2026-11-29: crate-local `Error` is `#[non_exhaustive]` with an M0 `Unimplemented` variant; replace it as real errors appear.
+M5 part C done: implementation, kernel wiring, CLI composition. Not done: trimming by relevance
+inside the KB, refusing a pack so the router escalates (ADR-0022 takes trim-only).

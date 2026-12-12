@@ -130,8 +130,25 @@ pub enum EventKind {
     FollowUpReceived {
         text: String,
     },
+    ContextAssembled {
+        #[serde(default)]
+        items: Vec<ContextItemRef>,
+        #[serde(default)]
+        tokens: u64,
+        #[serde(default)]
+        budget: u64,
+        #[serde(default)]
+        error: Option<String>,
+    },
     #[serde(other)]
     Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextItemRef {
+    pub source: String,
+    #[serde(default)]
+    pub tokens: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -305,6 +322,15 @@ mod tests {
                 text: "build it".into(),
                 workdir: "/work/repo".into(),
             },
+            EventKind::ContextAssembled {
+                items: vec![ContextItemRef {
+                    source: "src/lib.rs:1-40".into(),
+                    tokens: 512,
+                }],
+                tokens: 512,
+                budget: 8_000,
+                error: None,
+            },
         ]
     }
 
@@ -345,8 +371,26 @@ mod tests {
                 "attempt_recorded",
                 "follow_up_received",
                 "request_received",
+                "context_assembled",
             ]
         );
+    }
+
+    #[test]
+    fn context_assembled_with_missing_fields_deserializes() {
+        let raw = r#"{"type":"context_assembled","error":"count failed","extra":1}"#;
+        let kind: EventKind = serde_json::from_str(raw).unwrap();
+        assert_eq!(
+            kind,
+            EventKind::ContextAssembled {
+                items: vec![],
+                tokens: 0,
+                budget: 0,
+                error: Some("count failed".into()),
+            }
+        );
+        let item: ContextItemRef = serde_json::from_str(r#"{"source":"kb:x"}"#).unwrap();
+        assert_eq!(item.tokens, 0);
     }
 
     #[test]

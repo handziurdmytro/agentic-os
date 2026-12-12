@@ -11,7 +11,12 @@ description = "AOS context assembler: ContextPack under a hard token budget."
 aos-core = { workspace = true }
 aos-kb = { workspace = true }
 serde = { workspace = true }
+sha2 = { workspace = true }
 thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt"] }
 
 [lints]
 workspace = true

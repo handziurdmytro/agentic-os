@@ -103,6 +103,10 @@ pub struct MessageRequest {
     pub max_turns: Option<u32>,
 }
 
+fn context_on() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SolveRequest {
     pub text: String,
@@ -113,6 +117,8 @@ pub struct SolveRequest {
     pub judge: Option<solve::JudgeChoice>,
     #[serde(default)]
     pub router: Option<solve::RouterChoice>,
+    #[serde(default = "context_on")]
+    pub context: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -124,6 +130,8 @@ pub struct FollowUpRequest {
     pub judge: Option<solve::JudgeChoice>,
     #[serde(default)]
     pub router: Option<solve::RouterChoice>,
+    #[serde(default = "context_on")]
+    pub context: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -604,8 +612,12 @@ impl UiState {
                 .unwrap_or_else(|| solve::JudgeChoice::auto(|k| std::env::var(k).ok())),
             router: req.router.unwrap_or_default(),
             follow_up: false,
+            context: req.context,
         };
         let prepared = solve::prepare(opts, &self.sandbox, &deps, &self.db, hooks).await?;
+        for note in &prepared.notes {
+            eprintln!("aos ui: request {}: {note}", prepared.request);
+        }
         let guard = self.register(&request, workdir, cancel.clone())?;
         let initial = SolveOutcome::new(prepared.request.clone());
         self.spawn_solve(prepared, guard, cancel, text, false, initial);
@@ -656,8 +668,12 @@ impl UiState {
                 .unwrap_or_else(|| solve::JudgeChoice::auto(|k| std::env::var(k).ok())),
             router: req.router.unwrap_or_default(),
             follow_up: true,
+            context: req.context,
         };
         let prepared = solve::prepare(opts, &self.sandbox, &deps, &self.db, hooks).await?;
+        for note in &prepared.notes {
+            eprintln!("aos ui: request {}: {note}", prepared.request);
+        }
         let guard = self.register(id, workdir, cancel.clone())?;
         self.spawn_solve(prepared, guard, cancel, text, true, initial);
         Ok(id.to_owned())

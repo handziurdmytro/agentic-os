@@ -14,7 +14,7 @@ aos resume <SESSION> [--max-turns 30] [--db PATH] [--sandbox bwrap|none] [--ro-p
 aos events <SESSION> [--db PATH]
 aos stats [--db PATH] [--json]
 aos stats import <DB>... [--db PATH]
-aos solve <REQUEST> --workdir <DIR> [--planner-model ID] [--judge jev|model|none] [--router policy|stats] [--db PATH]
+aos solve <REQUEST> --workdir <DIR> [--planner-model ID] [--judge jev|model|none] [--router policy|stats] [--no-context] [--db PATH]
         [--sandbox bwrap|none] [--ro-path PATH]... [--network] [--allow-cmd PREFIX]...
 aos solve --follow-up <REQUEST_ID> <MESSAGE> [same options, no --workdir]
 ```
@@ -50,6 +50,25 @@ Output: the plan, one line per attempt (`node <id> [<model>/<effort>] PASS|FAIL 
 (`request_received`, `node_routed`, `decided` per judge question, `verified`, `run_ended`) are logged under the request id;
 attempt sessions are `<request>-<node>-<n>` (`aos events` reads both). Exit 0 iff every node
 verified; 3 when the budget ran out; 130 on Ctrl-C; 1 otherwise.
+
+### Context packs
+
+Before every attempt (escalations and follow-up rounds included) the task gets a context section,
+placed after the overall request and before the node text: knowledge-base entries (the node's
+`kb_refs`, then up to 3 search hits for its title and goal) and the files the planner listed for the
+node, whole or, when a file does not fit, as numbered slices of ±20 lines around identifiers from
+the goal and acceptance criteria. The budget is in tokens counted with the API's count_tokens (free
+but rate-limited; never estimated): haiku 8000, sonnet 16000, opus 24000, fable 32000. Each attempt
+logs `context_assembled {items: [{source, tokens}], tokens, budget, error}`; if counting fails the
+attempt runs without context and the event carries the error.
+
+The knowledge base is `<workdir>/kb` (read-only; ignored with a printed note when it does not
+parse) plus a writable per-project KB in the state directory next to the event database:
+`<db dir>/kb/<basename>-<8 hex of sha256(canonical workdir)>`, created on first use. AOS never
+writes into the repository's `kb/`.
+
+`--no-context` (or `"context": false` in the `POST /api/solve` and follow-up bodies) runs every
+attempt without a pack, for A/B comparisons of cost per verified task (ADR-0022).
 
 ### Follow-ups
 
@@ -198,9 +217,9 @@ in a shadow repo under `<db dir>/checkpoints/`; the workdir's own `.git` is neve
 | GET | `/api/sessions/{id}/rollback-points` | `[{seq, checkpoint, needs_message}]` |
 | GET | `/api/sessions/{id}/rollback-plan?at_seq=N` | 200 `{changes}` (no side effects); 400 when `N` is not a point or has no checkpoint |
 | POST | `/api/sessions/{id}/rollback` | `{at_seq, text?}` → 201 `{session, changes, started}`; 400 when not a point, no checkpoint, or `text` at a point that does not need a message; 409 when a run is live on the workdir |
-| POST | `/api/solve` | `{text, workdir, planner_model?, judge?, router?}` (`judge`: `jev`, `model` or `none`, default as `aos solve`; `router`: `policy` or `stats`, default `stats`) → 201 `{request}`; runs like `aos solve` in the background; stop it with `POST /api/sessions/{request}/stop`; approvals appear under the request id |
+| POST | `/api/solve` | `{text, workdir, planner_model?, judge?, router?, context?}` (`context`: default true, `false` = no context packs; `judge`: `jev`, `model` or `none`, default as `aos solve`; `router`: `policy` or `stats`, default `stats`) → 201 `{request}`; runs like `aos solve` in the background; stop it with `POST /api/sessions/{request}/stop`; approvals appear under the request id |
 | GET | `/api/stats` | `{buckets, picks}` as in `aos stats --json`; costs in micro-USD |
-| POST | `/api/requests/{id}/message` | `{text, planner_model?, judge?, router?}` → 202 `{request}`; a follow-up round of an ended request, as `aos solve --follow-up`, in the background; `GET /api/requests/{id}` and the request session's stream show it live; 400 empty text, 404 unknown request, 409 while the request runs or when its log does not end with `run_ended` |
+| POST | `/api/requests/{id}/message` | `{text, planner_model?, judge?, router?, context?}` → 202 `{request}`; a follow-up round of an ended request, as `aos solve --follow-up`, in the background; `GET /api/requests/{id}` and the request session's stream show it live; 400 empty text, 404 unknown request, 409 while the request runs or when its log does not end with `run_ended` |
 | GET | `/api/requests` | `[{id, text, status, verified, cost, started_at_unix_ms}]`, newest first, request sessions only |
 | GET | `/api/requests/{id}` | The solve outcome so far: `{request, status, nodes: [{id, title, passed, replaced, attempts: [{session, model, effort, passed, cost, reason}]}], verified, cost, detail}`; `status` is `planning`, `running`, `verified`, `failed`, `budget_exceeded` or `cancelled`; rebuilt from the event log when the request is not live, so it survives a restart; 404 for unknown ids and non-request sessions |
 

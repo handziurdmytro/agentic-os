@@ -4,7 +4,7 @@ type: module
 title: aos-core
 summary: Shared domain vocabulary: ids, TaskNode/TaskGraph, Budget/Spend/MicroUsd, Capability, Event, Tier/Effort/ModelChoice/Rung, BoxFuture. No I/O.
 tags: [module, core]
-related: [adr-0002-event-log-source-of-truth, adr-0004-routing-ladder, adr-0007-boxfuture-trait-seams, adr-0013-event-vocabulary-tool-call-protocol, adr-0016-comments-for-agents, forward-compatible-serde, serde-unit-unknown-variant-rewrites-value, invariants]
+related: [adr-0022-context-packs, adr-0002-event-log-source-of-truth, adr-0004-routing-ladder, adr-0007-boxfuture-trait-seams, adr-0013-event-vocabulary-tool-call-protocol, adr-0016-comments-for-agents, forward-compatible-serde, serde-unit-unknown-variant-rewrites-value, invariants]
 sources: [crates/aos-core/src/lib.rs, crates/aos-core/src/routing.rs, crates/aos-core/Cargo.toml, crates/aos-core/src/event.rs::EventKind, crates/aos-core/src/event.rs::RunEndReason, crates/aos-core/src/capability.rs::Capability, tasks/T-0037.json, tasks/T-0055.json]
 status: active
 confidence: verified
@@ -58,4 +58,5 @@ Resolved 2026-12-01 (T-0055): `argv[0]` in the `Exec` doc of src/capability.rs i
 - 2026-12-08: routing telemetry types live in aos-core so aos-router can use them without the store (M4 part A).
 - 2026-12-09 (M4 part B): `NodeRouted` gains `source` (policy|stats|pooled|explore, empty for old logs), `expected_cost` and `observations`, all `#[serde(default)]`. (test: crates/aos-core/src/event.rs::tests::node_routed_without_reason_deserializes)
 - 2026-12-09 (ADR-0021): `EventKind::FollowUpReceived {text}` starts a new round of a request session; `RequestReceived.workdir` (`#[serde(default)]`, empty in old logs) is the request's workdir. (test: crates/aos-core/src/event.rs::tests::follow_up_and_request_without_workdir_deserialize, crates/aos-core/src/event.rs::tests::m2_kinds_round_trip)
+- 2026-12-13 (M5 part C, ADR-0022): `EventKind::ContextAssembled {items: [ContextItemRef {source, tokens}], tokens, budget, error}`, every field `#[serde(default)]`, logged by aos-kernel on the node before each attempt. (test: crates/aos-core/src/event.rs::tests::context_assembled_with_missing_fields_deserializes, crates/aos-core/src/event.rs::tests::m2_kinds_round_trip)
 - 2026-12-09 (M4 part D): `EventKind::AttemptRecorded.budget` (`MicroUsd`, `#[serde(default)]`, 0 for old logs) is the attempt's spend cap. (test: crates/aos-core/src/event.rs::tests::attempt_recorded_without_reason_deserializes)

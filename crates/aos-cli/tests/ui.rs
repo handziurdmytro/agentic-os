@@ -761,6 +761,7 @@ async fn solve_plans_runs_verifies_and_reports() {
             "request_received",
             "planned",
             "node_routed",
+            "context_assembled",
             "verified",
             "attempt_recorded",
             "run_ended"
@@ -1195,4 +1196,17 @@ async fn follow_up_message_refused_while_the_request_runs() {
         .await;
     assert_eq!(st, StatusCode::ACCEPTED);
     ui.wait_state(&id, "cancelled").await;
+}
+
+#[test]
+fn solve_and_follow_up_bodies_default_context_on() {
+    let on: aos_cli::ui::SolveRequest =
+        serde_json::from_value(json!({"text": "x", "workdir": "/w"})).unwrap();
+    assert!(on.context);
+    let off: aos_cli::ui::SolveRequest =
+        serde_json::from_value(json!({"text": "x", "workdir": "/w", "context": false})).unwrap();
+    assert!(!off.context);
+    let follow: aos_cli::ui::FollowUpRequest =
+        serde_json::from_value(json!({"text": "x"})).unwrap();
+    assert!(follow.context);
 }

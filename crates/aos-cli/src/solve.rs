@@ -64,6 +64,7 @@ pub struct SolveRunOpts {
     pub judge: JudgeChoice,
     pub router: RouterChoice,
     pub follow_up: bool,
+    pub context: bool,
 }
 
 pub async fn follow_up_workdir(db: &Path, request: &str) -> Result<PathBuf, AppError> {
@@ -110,6 +111,7 @@ pub struct Prepared {
     pub workdir: String,
     pub request: RequestId,
     pub judge: String,
+    pub notes: Vec<String>,
 }
 
 pub fn new_request_id() -> String {
@@ -196,6 +198,15 @@ pub async fn prepare(
             approver: Some(deps.approver.clone()),
         });
     }
+    let (context, notes) = if opts.context {
+        let state_dir = db
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        crate::context::assembler(deps.provider.clone(), &workdir, state_dir)
+    } else {
+        (None, Vec::new())
+    };
     let agents = factory(
         deps.provider.clone(),
         deps.ledger.clone(),
@@ -218,6 +229,7 @@ pub async fn prepare(
         provider: deps.provider.provider().clone(),
         pricing: Some(deps.provider.clone()),
         agents,
+        context,
     });
     let judge = decider
         .as_ref()
@@ -231,6 +243,7 @@ pub async fn prepare(
         workdir: workdir.to_string_lossy().into_owned(),
         request,
         judge,
+        notes,
     })
 }
 
@@ -323,6 +336,12 @@ pub async fn solve_with(
         path: PathBuf::from("<output>"),
         kind: e.kind(),
     })?;
+    for note in &prepared.notes {
+        writeln!(out, "{note}").map_err(|e| AppError::Io {
+            path: PathBuf::from("<output>"),
+            kind: e.kind(),
+        })?;
+    }
     let shared = Mutex::new((&mut *out, 0usize, false, None::<usize>));
     let observer = |p: Progress<'_>| {
         let Ok(mut guard) = shared.lock() else {

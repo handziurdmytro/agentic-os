@@ -4,7 +4,7 @@ type: module
 title: aos-kernel
 summary: LocalKernel::solve - plan, complexity check, route, attempt, verify, escalate-or-replan decision, escalate (max 2), one re-plan - sequentially under one spend ledger, logging a request session.
 tags: [module, kernel]
-related: [adr-0002-event-log-source-of-truth, adr-0021-request-follow-ups, adr-0004-routing-ladder, adr-0018-jev-first-for-typed-judgments, aos-planner, aos-router, aos-verify, aos-harness]
+related: [adr-0022-context-packs, aos-context, adr-0002-event-log-source-of-truth, adr-0021-request-follow-ups, adr-0004-routing-ladder, adr-0018-jev-first-for-typed-judgments, aos-planner, aos-router, aos-verify, aos-harness]
 sources: [crates/aos-kernel/src/lib.rs::outcome_from_events, crates/aos-kernel/src/lib.rs, crates/aos-kernel/Cargo.toml, crates/aos-kernel/tests/solve.rs]
 status: active
 confidence: verified
@@ -17,7 +17,7 @@ SolveOutcome` — `crates/aos-kernel/src/lib.rs`. The old `Kernel` trait (submit
 removed on 2026-12-07; it had no implementation or user.
 
 ## Depends on
-- aos-planner, aos-router, aos-verify, aos-harness, aos-store, aos-model (SpendLedger, Decider), aos-sandbox (SandboxId), tokio (select on cancel)
+- aos-planner, aos-router, aos-verify, aos-harness, aos-store, aos-model (SpendLedger, Decider), aos-sandbox (SandboxId), aos-context (ContextAssembler, 2026-12-13), tokio (select on cancel)
 - Library crates only: the composition (provider, sandbox, store, agent tools) is injected through
   `KernelDeps`; `agents: AgentFactory` builds a fresh `AgentLoop` per attempt. aos-cli
   (`crates/aos-cli/src/solve.rs::prepare`) is the composition root.
@@ -93,12 +93,18 @@ removed on 2026-12-07; it had no implementation or user.
 - `request_workdir(log, request)`: `request_received.workdir`, else the first attempt session's `session_started.workdir`, else `None` (test: crates/aos-kernel/tests/solve.rs::request_received_carries_the_workdir; the fallback is unchecked).
 - Decision 2026-12-09: follow-ups reuse the request session and carry spend (ADR-0021, proposed).
 
+## Context packs (M5 part C, ADR-0022)
+- `KernelDeps.context: Option<Arc<dyn ContextAssembler>>`. Each attempt (first rung, escalation, re-planned node, follow-up round) calls `assemble(ContextQuery {node (gated copy), request_text, workdir, model}, budget)` with `SolveOpts.context_budgets.for_tier(choice.tier)` (haiku 8_000, sonnet 16_000, opus 24_000, fable 32_000) and logs `context_assembled` on the node after `node_routed`, before the attempt session (test: crates/aos-kernel/tests/solve.rs::context_assembled_is_logged_per_attempt_with_the_tier_budget).
+- `task_text` = overall request, then `ContextPack::render()` (only with at least one item), then the node text (test: crates/aos-kernel/tests/solve.rs::task_text_carries_the_context_section_before_the_node_text).
+- Assembler error: the event carries `error`, empty items, and the attempt runs without context (test: crates/aos-kernel/tests/solve.rs::assembler_error_is_logged_and_the_attempt_still_runs). No assembler: no event, task text unchanged (test: crates/aos-kernel/tests/solve.rs::no_assembler_logs_no_context_event).
+- Worst-case input is per-tier input: `attempt_input(opts, tier)` = max(`attempt_input_tokens` 20_000, tier context budget + `CONTEXT_INPUT_OVERHEAD` 8_000), or just 20_000 when the tier budget is 0, giving haiku 20k, sonnet 24k, opus 32k, fable 40k; a flat 40_000 would push the opus worst case to about $0.64, over a $0.60 eval run cap (test: crates/aos-kernel/tests/solve.rs::context_budgets_default_by_tier_and_fit_the_input_assumption). Assembly is not raced against cancel; a cancel lands in the agent start right after.
+
 ## Not done (M3 gaps)
 - No parallelism (`max_concurrency`), no worktrees or integrator; all nodes share one workdir.
 - No `wake`/resume of a request after a crash.
 
 ## Attempt budget (M4 part D, ADR-0019)
-- Each attempt runs inside `SpendLedger::begin_attempt(cap)` with `cap = min(remaining, max(worst, typical))`: `typical` = `default_expected_cost(choice) * attempt_multiplier` (haiku $0.01, sonnet $0.05, opus $0.10, fable $0.30 per expected attempt, an advisor adds its tier; multiplier 3), `worst` = one worst-case call from `KernelDeps.pricing` (`ModelProvider::worst_case_cost` at `attempt_input_tokens` 20_000 and `max_output_tokens`; no provider or `None` gives 0, so only `typical` counts). (test: crates/aos-kernel/tests/solve.rs::attempt_cap_is_computed_per_rung, crates/aos-kernel/tests/solve.rs::worst_case_single_call_comes_from_the_provider, crates/aos-kernel/tests/solve.rs::attempt_cap_without_a_provider_is_the_expected_cost_part_only)
+- Each attempt runs inside `SpendLedger::begin_attempt(cap)` with `cap = min(remaining, max(worst, typical))`: `typical` = `default_expected_cost(choice) * attempt_multiplier` (haiku $0.01, sonnet $0.05, opus $0.10, fable $0.30 per expected attempt, an advisor adds its tier; multiplier 3), `worst` = one worst-case call from `KernelDeps.pricing` (`ModelProvider::worst_case_cost` at `attempt_input(opts, tier)` (20k to 40k by tier since 2026-12-13) and `max_output_tokens`; no provider or `None` gives 0, so only `typical` counts). (test: crates/aos-kernel/tests/solve.rs::attempt_cap_is_computed_per_rung, crates/aos-kernel/tests/solve.rs::worst_case_single_call_comes_from_the_provider, crates/aos-kernel/tests/solve.rs::attempt_cap_without_a_provider_is_the_expected_cost_part_only)
 - Prices live only in aos-llm ([aos-llm-cost](aos-llm-cost.md)); the kernel holds no price table.
 - Own cap hit (`cap < remaining` and the ledger refused a reservation over it): the attempt ends FAILED with reason "attempt budget exceeded ($X of $Y)", not interrupted, and escalates. The request cap hit stays `Stop::Budget` and the attempt is `interrupted`. (test: crates/aos-kernel/tests/solve.rs::attempt_over_its_own_cap_fails_and_the_next_rung_runs, crates/aos-kernel/tests/solve.rs::request_cap_inside_a_roomy_attempt_cap_still_ends_the_request)
 - `AttemptRecorded.budget` logs the cap (same test as above).

@@ -4,10 +4,11 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use aos_context::{ContextAssembler, ContextPack, ContextQuery};
 use aos_core::{
-    Budget, Complexity, Effort, Event, EventKind, MicroUsd, ModelChoice, ModelRef, NodeId,
-    PlannedNode, ProviderId, RequestId, Risk, RunEndReason, Rung, SessionId, TaskGraph, TaskNode,
-    Tier,
+    Budget, Complexity, ContextItemRef, Effort, Event, EventKind, MicroUsd, ModelChoice, ModelRef,
+    NodeId, PlannedNode, ProviderId, RequestId, Risk, RunEndReason, Rung, SessionId, TaskGraph,
+    TaskNode, Tier,
 };
 use aos_harness::{AgentLoop, CancelToken, RunSpec};
 use aos_model::{
@@ -172,6 +173,45 @@ pub struct KernelDeps {
     pub provider: ProviderId,
     pub pricing: Option<Arc<dyn ModelProvider>>,
     pub agents: AgentFactory,
+    pub context: Option<Arc<dyn ContextAssembler>>,
+}
+
+pub const CONTEXT_BUDGET_HAIKU: u64 = 8_000;
+
+pub const CONTEXT_BUDGET_SONNET: u64 = 16_000;
+
+pub const CONTEXT_BUDGET_OPUS: u64 = 24_000;
+
+pub const CONTEXT_BUDGET_FABLE: u64 = 32_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextBudgets {
+    pub haiku: u64,
+    pub sonnet: u64,
+    pub opus: u64,
+    pub fable: u64,
+}
+
+impl Default for ContextBudgets {
+    fn default() -> Self {
+        Self {
+            haiku: CONTEXT_BUDGET_HAIKU,
+            sonnet: CONTEXT_BUDGET_SONNET,
+            opus: CONTEXT_BUDGET_OPUS,
+            fable: CONTEXT_BUDGET_FABLE,
+        }
+    }
+}
+
+impl ContextBudgets {
+    pub fn for_tier(&self, tier: Tier) -> u64 {
+        match tier {
+            Tier::Haiku => self.haiku,
+            Tier::Sonnet => self.sonnet,
+            Tier::Opus => self.opus,
+            Tier::Fable => self.fable,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -184,11 +224,23 @@ pub struct SolveOpts {
     pub expected_cost: fn(&ModelChoice) -> MicroUsd,
     pub attempt_multiplier: u64,
     pub attempt_input_tokens: u64,
+    pub context_budgets: ContextBudgets,
 }
 
 pub const ATTEMPT_MULTIPLIER: u64 = 3;
 
 pub const ATTEMPT_INPUT_TOKENS: u64 = 20_000;
+
+pub const CONTEXT_INPUT_OVERHEAD: u64 = 8_000;
+
+pub fn attempt_input(opts: &SolveOpts, tier: Tier) -> u64 {
+    match opts.context_budgets.for_tier(tier) {
+        0 => opts.attempt_input_tokens,
+        budget => opts
+            .attempt_input_tokens
+            .max(budget.saturating_add(CONTEXT_INPUT_OVERHEAD)),
+    }
+}
 
 pub fn default_expected_cost(choice: &ModelChoice) -> MicroUsd {
     aos_router::default_rung_cost(choice)
@@ -221,7 +273,7 @@ pub fn attempt_cap(
     let worst = worst_case_single_call(
         provider,
         choice,
-        opts.attempt_input_tokens,
+        attempt_input(opts, choice.tier),
         opts.max_output_tokens,
     );
     let typical = MicroUsd(
@@ -272,6 +324,7 @@ impl SolveOpts {
             expected_cost: default_expected_cost,
             attempt_multiplier: ATTEMPT_MULTIPLIER,
             attempt_input_tokens: ATTEMPT_INPUT_TOKENS,
+            context_budgets: ContextBudgets::default(),
         }
     }
 }
@@ -626,11 +679,20 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-fn task_text(request: &str, node: &TaskNode, previous: Option<&str>) -> String {
-    let mut t = format!(
-        "Overall request (context only; do just this node):\n{request}\n\nNode {}: {}\n\nGoal:\n{}\n\nAcceptance criteria:\n",
+fn task_text(
+    request: &str,
+    node: &TaskNode,
+    previous: Option<&str>,
+    context: Option<&ContextPack>,
+) -> String {
+    let mut t = format!("Overall request (context only; do just this node):\n{request}\n\n");
+    if let Some(pack) = context.filter(|p| !p.items.is_empty()) {
+        t.push_str(&pack.render());
+    }
+    t.push_str(&format!(
+        "Node {}: {}\n\nGoal:\n{}\n\nAcceptance criteria:\n",
         node.id, node.title, node.goal
-    );
+    ));
     for a in &node.acceptance {
         t.push_str(&format!("- {a}\n"));
     }
@@ -969,7 +1031,7 @@ impl Run<'_> {
             let worst = worst_case_single_call(
                 self.deps.pricing.as_deref(),
                 &choice,
-                self.opts.attempt_input_tokens,
+                attempt_input(self.opts, choice.tier),
                 self.opts.max_output_tokens,
             );
             if worst <= remaining {
@@ -1037,6 +1099,7 @@ impl Run<'_> {
         )
         .await?;
         let model = model_id(choice.tier);
+        let context = self.context_pack(node, model, choice.tier).await?;
         let session = SessionId::new(format!("{}-{}-{attempt}", self.opts.request, node.id))
             .map_err(|e| Error::BadId(e.to_string()))?;
         let model_ref = ModelRef::new(self.deps.provider.clone(), model)
@@ -1052,7 +1115,7 @@ impl Run<'_> {
             .with_cancel(self.opts.cancel.clone());
         let spec = RunSpec {
             session: session.clone(),
-            task: task_text(self.text, node, previous),
+            task: task_text(self.text, node, previous, context.as_ref()),
             model: model_ref,
             effort: Some(choice.effort),
             workdir: self.workdir.to_owned(),
@@ -1167,6 +1230,53 @@ impl Run<'_> {
             reason,
             checks,
         })
+    }
+
+    async fn context_pack(
+        &mut self,
+        node: &TaskNode,
+        model: &str,
+        tier: Tier,
+    ) -> Result<Option<ContextPack>> {
+        let Some(assembler) = self.deps.context.clone() else {
+            return Ok(None);
+        };
+        let budget = self.opts.context_budgets.for_tier(tier);
+        let query = ContextQuery {
+            node,
+            request_text: self.text,
+            workdir: std::path::Path::new(self.workdir),
+            model,
+        };
+        let (pack, kind) = match assembler.assemble(query, budget).await {
+            Ok(pack) => {
+                let kind = EventKind::ContextAssembled {
+                    items: pack
+                        .items
+                        .iter()
+                        .map(|i| ContextItemRef {
+                            source: i.source.clone(),
+                            tokens: i.tokens,
+                        })
+                        .collect(),
+                    tokens: pack.tokens,
+                    budget,
+                    error: None,
+                };
+                (Some(pack), kind)
+            }
+            Err(e) => (
+                None,
+                EventKind::ContextAssembled {
+                    items: Vec::new(),
+                    tokens: 0,
+                    budget,
+                    error: Some(e.to_string()),
+                },
+            ),
+        };
+        self.emit(Some(node.id.clone()), kind).await?;
+        Ok(pack)
     }
 
     async fn record(
