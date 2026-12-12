@@ -811,6 +811,11 @@ impl Run<'_> {
             text: self.text.to_owned(),
             budget: Budget::default(),
             passed: self.earlier_passed.iter().cloned().collect(),
+            repo_map: aos_planner::repo_map(
+                std::path::Path::new(self.workdir),
+                aos_planner::DEFAULT_MAP_BYTES,
+            )
+            .text,
         }
     }
 

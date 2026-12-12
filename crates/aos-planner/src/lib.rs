@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+mod repo_map;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -10,6 +12,9 @@ use aos_core::{
 use aos_model::{ChatMessage, ChatRequest, Cost, ModelProvider, Part, Role, StopReason};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+use repo_map::clean_read_paths;
+pub use repo_map::{DEFAULT_MAP_BYTES, MAX_READ_PATHS, MapIndex, RepoMap, repo_map};
 
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -64,6 +69,8 @@ pub struct PlanRequest {
     pub budget: Budget,
     #[serde(default)]
     pub passed: Vec<NodeId>,
+    #[serde(default)]
+    pub repo_map: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,6 +86,8 @@ pub struct ReplanRequest {
 pub struct Plan {
     pub graph: TaskGraph,
     pub cost: MicroUsd,
+    #[serde(default)]
+    pub dropped_paths: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -240,6 +249,7 @@ Prefer the project's existing test or build commands (cargo test, npm test, make
 otherwise use test, grep -q, diff or a short script. Never use a command that always succeeds.\n\
 - `complexity` 1 to 5: 1 mechanical one-file edit, 2 known pattern in two files, 3 feature inside one module, \
 4 cross-module design or ambiguous spec, 5 architecture, security or concurrency.\n\
+- `read`: 1 to 8 repository paths the node's agent needs to read or edit, each taken from the Repository files list or a new file the node creates inside an existing directory. Relative paths only, no `..`. Do not list files the node does not need.\n\
 - `kind`: one of rename, bugfix, feature, parser, types, errors, refactor, concurrency, client, debug, tests, docs, config, other; \
 the closest match for the kind of change the node makes.\n\
 - `risk`: low (local, easily reverted), medium (shared code or public API), high (irreversible operations or security).\n\
@@ -257,13 +267,14 @@ pub fn plan_schema() -> Value {
                 "items": {
                     "type": "object",
                     "additionalProperties": false,
-                    "required": ["id", "title", "kind", "goal", "acceptance", "verify", "complexity", "risk", "deps"],
+                    "required": ["id", "title", "kind", "goal", "acceptance", "read", "verify", "complexity", "risk", "deps"],
                     "properties": {
                         "id": {"type": "string"},
                         "title": {"type": "string"},
                         "kind": {"type": "string", "enum": NODE_KINDS},
                         "goal": {"type": "string"},
                         "acceptance": strings,
+                        "read": strings,
                         "verify": strings,
                         "complexity": {"type": "integer"},
                         "risk": {"type": "string", "enum": ["low", "medium", "high"]},
@@ -292,6 +303,8 @@ struct DraftNode {
     #[serde(default)]
     acceptance: Vec<String>,
     #[serde(default)]
+    read: Vec<String>,
+    #[serde(default)]
     verify: Vec<String>,
     complexity: i64,
     risk: String,
@@ -313,10 +326,20 @@ pub fn parse_plan(
     text: &str,
     external: &BTreeSet<NodeId>,
 ) -> std::result::Result<TaskGraph, Vec<String>> {
+    parse_plan_in(request, text, external, &MapIndex::default()).map(|(graph, _)| graph)
+}
+
+pub fn parse_plan_in(
+    request: &RequestId,
+    text: &str,
+    external: &BTreeSet<NodeId>,
+    index: &MapIndex,
+) -> std::result::Result<(TaskGraph, usize), Vec<String>> {
     let draft: DraftPlan = serde_json::from_str(strip_fences(text))
         .map_err(|e| vec![format!("the response is not valid plan JSON: {e}")])?;
     let mut issues = Vec::new();
     let mut nodes = Vec::with_capacity(draft.nodes.len());
+    let mut dropped = 0;
     for (i, d) in draft.nodes.into_iter().enumerate() {
         let id = match NodeId::new(d.id.trim()) {
             Ok(id) => id,
@@ -359,13 +382,18 @@ pub fn parse_plan(
         } else {
             d.title
         };
+        let (read, lost) = clean_read_paths(d.read, index);
+        dropped += lost;
         nodes.push(TaskNode {
             id,
             title,
             kind: node_kind(&d.kind),
             goal: d.goal,
             acceptance: d.acceptance,
-            scope: Scope::default(),
+            scope: Scope {
+                read,
+                write: Vec::new(),
+            },
             deps,
             complexity,
             risk,
@@ -386,7 +414,7 @@ pub fn parse_plan(
         issues.extend(errors.iter().map(ToString::to_string));
     }
     if issues.is_empty() {
-        Ok(graph)
+        Ok((graph, dropped))
     } else {
         Err(issues)
     }
@@ -449,8 +477,10 @@ impl LlmPlanner {
         &self,
         request: &RequestId,
         prompt: String,
+        map: &str,
         external: &BTreeSet<NodeId>,
     ) -> Result<Plan> {
+        let index = MapIndex::parse(map);
         let mut messages = vec![user(prompt)];
         let mut cost = MicroUsd(0);
         let mut issues = Vec::new();
@@ -479,10 +509,16 @@ impl LlmPlanner {
                         .to_owned(),
                 ])
             } else {
-                parse_plan(request, &text, external)
+                parse_plan_in(request, &text, external, &index)
             };
             match parsed {
-                Ok(graph) => return Ok(Plan { graph, cost }),
+                Ok((graph, dropped_paths)) => {
+                    return Ok(Plan {
+                        graph,
+                        cost,
+                        dropped_paths,
+                    });
+                }
                 Err(found) => issues = found,
             }
             messages.push(ChatMessage {
@@ -501,6 +537,10 @@ fn user(text: String) -> ChatMessage {
     }
 }
 
+fn map_section(map: &str) -> &str {
+    if map.trim().is_empty() { "(none)" } else { map }
+}
+
 fn describe(node: &TaskNode) -> String {
     format!(
         "- {} ({}): {}\n  verify: {}",
@@ -515,11 +555,13 @@ impl Planner for LlmPlanner {
     fn plan(&self, request: PlanRequest) -> BoxFuture<'_, Result<Plan>> {
         Box::pin(async move {
             let prompt = format!(
-                "Request:\n{}\n\nDecompose it into task nodes.",
-                request.text
+                "Request:\n{}\n\nRepository files:\n{}\n\nDecompose it into task nodes.",
+                request.text,
+                map_section(&request.repo_map)
             );
             let passed: BTreeSet<NodeId> = request.passed.iter().cloned().collect();
-            self.ask(&request.request, prompt, &passed).await
+            self.ask(&request.request, prompt, &request.repo_map, &passed)
+                .await
         })
     }
 
@@ -555,12 +597,13 @@ impl Planner for LlmPlanner {
                 }
             };
             let prompt = format!(
-                "Request:\n{}\n\nThese nodes already passed verification; their work is in the directory and must not be redone:\n{}\n\n\
+                "Request:\n{}\n\nRepository files:\n{}\n\nThese nodes already passed verification; their work is in the directory and must not be redone:\n{}\n\n\
 This node failed verification on every attempt:\n{}\nLast failure:\n{}\n\n\
 These nodes were not started and are dropped unless you plan them again:\n{}\n\n\
 Plan all the remaining work as a new graph. Use new ids that differ from all ids above. \
 `deps` may name the passed nodes. Split or restate the failed node so each part is achievable and verifiable.",
                 request.plan.text,
+                map_section(&request.plan.repo_map),
                 or_none(done),
                 or_none(failed),
                 request.reason,
@@ -573,7 +616,14 @@ Plan all the remaining work as a new graph. Use new ids that differ from all ids
                 .map(|n| n.id.clone())
                 .chain(request.plan.passed.iter().cloned())
                 .collect();
-            let mut plan = self.ask(&request.plan.request, prompt, &external).await?;
+            let mut plan = self
+                .ask(
+                    &request.plan.request,
+                    prompt,
+                    &request.plan.repo_map,
+                    &external,
+                )
+                .await?;
             for node in &mut plan.graph.nodes {
                 node.deps.retain(|d| {
                     !request.graph.nodes.iter().any(|n| &n.id == d) || request.passed.contains(d)
@@ -639,6 +689,7 @@ mod tests {
             text: "make it so".into(),
             budget: Budget::default(),
             passed: Vec::new(),
+            repo_map: String::new(),
         }
     }
 
@@ -861,6 +912,101 @@ mod tests {
             panic!("expected text");
         };
         assert!(text.contains("duplicate node id a"), "{text}");
+    }
+
+    fn with_read(id: &str, read: &[&str]) -> Value {
+        let mut n = node_json(id, &[]);
+        n["read"] = json!(read);
+        n
+    }
+
+    #[tokio::test]
+    async fn planner_message_carries_the_repository_map() {
+        let f = fake();
+        f.push(reply(&plan_text(vec![node_json("a", &[])]), 1));
+        let planner = LlmPlanner::new(f.clone()).unwrap();
+        let mut r = req();
+        r.repo_map = "src/lib.rs (3 lines): fn a".into();
+        planner.plan(r).await.unwrap();
+        let Part::Text { text } = &f.requests()[0].messages[0].parts[0] else {
+            panic!("expected text");
+        };
+        assert!(
+            text.contains("Repository files:\nsrc/lib.rs (3 lines): fn a"),
+            "{text}"
+        );
+    }
+
+    #[tokio::test]
+    async fn replan_message_carries_the_repository_map() {
+        let f = fake();
+        f.push(reply(&plan_text(vec![node_json("b2", &[])]), 1));
+        let planner = LlmPlanner::new(f.clone()).unwrap();
+        let mut r = req();
+        r.repo_map = "docs/x.md (1 lines)".into();
+        planner
+            .replan(ReplanRequest {
+                plan: r,
+                graph: graph(vec![graph_node("b", &[])]),
+                passed: vec![],
+                failed: NodeId::new("b").unwrap(),
+                reason: "boom".into(),
+            })
+            .await
+            .unwrap();
+        let Part::Text { text } = &f.requests()[0].messages[0].parts[0] else {
+            panic!("expected text");
+        };
+        assert!(
+            text.contains("Repository files:\ndocs/x.md (1 lines)"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn schema_requires_read_paths() {
+        let schema = plan_schema();
+        let item = &schema["properties"]["nodes"]["items"];
+        let required: Vec<&str> = item["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(required.contains(&"read"));
+        assert_eq!(item["properties"]["read"]["type"], "array");
+    }
+
+    #[tokio::test]
+    async fn read_paths_land_in_scope_and_bad_ones_are_dropped() {
+        let f = fake();
+        f.push(reply(
+            &plan_text(vec![with_read(
+                "a",
+                &[
+                    "src/lib.rs",
+                    "/etc/passwd",
+                    "../x",
+                    "src/new.rs",
+                    "ghost/new.rs",
+                ],
+            )]),
+            1,
+        ));
+        let planner = LlmPlanner::new(f.clone()).unwrap();
+        let mut r = req();
+        r.repo_map = "src/lib.rs (3 lines): fn a\nREADME.md (1 lines)".into();
+        let plan = planner.plan(r).await.unwrap();
+        assert_eq!(plan.graph.nodes[0].scope.read, ["src/lib.rs", "src/new.rs"]);
+        assert!(plan.graph.nodes[0].scope.write.is_empty());
+        assert_eq!(plan.dropped_paths, 3);
+    }
+
+    #[test]
+    fn missing_read_is_not_an_error() {
+        let text = plan_text(vec![node_json("a", &[])]);
+        let graph = parse_plan(&RequestId::new("r").unwrap(), &text, &BTreeSet::new()).unwrap();
+        assert!(graph.nodes[0].scope.read.is_empty());
     }
 
     #[test]

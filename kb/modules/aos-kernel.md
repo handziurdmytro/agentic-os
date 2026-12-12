@@ -8,7 +8,7 @@ related: [adr-0002-event-log-source-of-truth, adr-0021-request-follow-ups, adr-0
 sources: [crates/aos-kernel/src/lib.rs::outcome_from_events, crates/aos-kernel/src/lib.rs, crates/aos-kernel/Cargo.toml, crates/aos-kernel/tests/solve.rs]
 status: active
 confidence: verified
-last_verified: 2026-12-09@030c17d
+last_verified: 2026-12-13@9ea2c26
 ---
 # aos-kernel
 
@@ -106,3 +106,4 @@ removed on 2026-12-07; it had no implementation or user.
 - Hazard: an advisor rung's worst-case call is several times its typical cost (advisor `max_uses` 3), so its cap is the worst case, not the typical.
 - Decisions: 2026-12-09 (M4 part D): per-attempt caps are enforced by the shared ledger, not by the agent loop; `KernelDeps.pricing` is an `Option<Arc<dyn ModelProvider>>` next to the `provider` id.
 - Decisions: 2026-12-09: a rung whose worst-case single call does not fit the request remainder is skipped upward instead of failing the request; the event carries source `budget`, not a skipped list (`RouteSource::Budget` in aos-router).
+- Decision 2026-12-13 (M5 part B): `Run::plan_request` builds `PlanRequest.repo_map` from the workdir with `aos_planner::repo_map` (12000-byte cap) for the first plan, re-plans and follow-up rounds, so the planner sees files earlier nodes created. (test: crates/aos-kernel/tests/solve.rs::planner_receives_a_repo_map_of_the_workdir)

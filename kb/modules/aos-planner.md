@@ -5,10 +5,10 @@ title: aos-planner
 summary: Turns a request into a validated TaskGraph with one structured-output model call (retry once with the errors), validates deterministically, and re-plans remaining work. Seam: Planner; impl LlmPlanner.
 tags: [module, planner]
 related: [adr-0006-structured-output-over-forced-tools, adr-0009-provider-neutral-model-seam, aos-model, aos-kernel]
-sources: [crates/aos-planner/src/lib.rs, crates/aos-planner/Cargo.toml]
+sources: [crates/aos-planner/src/lib.rs, crates/aos-planner/src/repo_map.rs, crates/aos-planner/Cargo.toml]
 status: active
 confidence: verified
-last_verified: 2026-12-09@abe3a1b
+last_verified: 2026-12-13@9ea2c26
 ---
 # aos-planner
 
@@ -36,6 +36,14 @@ Seam: `Planner` (plan, replan) returning `Plan {graph, cost}`; `validate`, `vali
   and the old ids as external), deps on old non-passed nodes are dropped. (test: src/lib.rs::tests::replan_keeps_deps_on_passed_nodes_only)
 
 - `PlanRequest.passed` (`#[serde(default)]`, 2026-12-09, ADR-0021): earlier passed node ids of a follow-up round; `plan` validates against them (deps allowed, reuse is a DuplicateId and retries) and `replan` adds them to its external ids. (test: src/lib.rs::tests::plan_may_depend_on_earlier_passed_nodes_but_not_reuse_their_ids)
+
+## Repo map and read paths (M5 part B, 2026-12-13)
+- `repo_map(workdir, max_bytes) -> RepoMap {text, total_files, listed_files}` (`src/repo_map.rs`), no model: files from `git ls-files --cached --others --exclude-standard` (fallback: a walk skipping `.git`, `target`, `node_modules`, hidden dirs), sorted; line `path (N lines)`, `.rs` files append `: fn a, struct B` for top-level `pub fn/struct/enum/trait/mod/const/type` (max 16, indented and `pub(crate)` items ignored). (test: src/repo_map.rs::tests::git_repo_lists_tracked_and_untracked_sorted_without_ignored, src/repo_map.rs::tests::non_git_dir_walk_skips_hidden_target_and_node_modules, src/repo_map.rs::tests::rust_files_list_top_level_pub_items_only)
+- The cap is bytes, not tokens: the map is one prompt section and the planner prompt is not context-pack-budgeted; token counting belongs to the context assembler (M5 part C). Over the cap the listing stops at a file boundary and ends with `… N more files`; same input gives the same text. Default `DEFAULT_MAP_BYTES` = 12000. (test: src/repo_map.rs::tests::truncation_is_deterministic_and_ends_with_a_count_line)
+- `PlanRequest.repo_map` (`#[serde(default)]`) goes into the user message under `Repository files:` for `plan` and `replan` (`(none)` when empty). (test: src/lib.rs::tests::planner_message_carries_the_repository_map, src/lib.rs::tests::replan_message_carries_the_repository_map)
+- Each node has required `read: [paths]` in the schema (at most 8, enforced in parse) that becomes `scope.read`; `scope.write` stays empty. (test: src/lib.rs::tests::schema_requires_read_paths, src/lib.rs::tests::read_paths_land_in_scope_and_bad_ones_are_dropped)
+- `parse_plan_in(.., &MapIndex)` drops, never rejects: absolute paths, `..` components, empty or directory-like paths, duplicates, anything past 8, and paths neither listed in the map nor directly inside a directory the map shows (a root-level new file is kept). With an empty map only the safety checks apply. A missing `read` is an empty list. The count lands in `Plan.dropped_paths` (no tracing dep in this crate). A file cut by truncation is unlisted, so claims on it survive only through its directory. (test: src/repo_map.rs::tests::read_paths_drop_absolute_parent_and_unknown_dirs, src/repo_map.rs::tests::read_paths_are_capped_and_deduplicated, src/lib.rs::tests::missing_read_is_not_an_error)
+- Decision 2026-12-13 (M5 part B): the map is the planner's only view of the repo; paths are validated against the map text itself so the check needs no filesystem access.
 
 ## validate
 - Reports: Empty, TooManyNodes (> 8), DuplicateId, UnknownDep, Cycle (Kahn; lists the nodes left

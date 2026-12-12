@@ -1562,3 +1562,24 @@ async fn request_received_carries_the_workdir() {
         .unwrap();
     assert_eq!(found.as_deref(), Some(h.workdir.as_str()));
 }
+
+#[tokio::test]
+async fn planner_receives_a_repo_map_of_the_workdir() {
+    let f = fake();
+    f.push(text(&plan(vec![node("a", &[], 1, "true")]), 10));
+    f.push(text("done a", 10));
+    let h = harness(f.clone(), ledger(5_000_000)).await;
+    let root = std::path::Path::new(&h.workdir);
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("src/lib.rs"), "pub fn answer() {}\n").unwrap();
+    let (out, _) = solve(&h, "req-map").await;
+    assert_eq!(out.status, SolveStatus::Verified);
+    let first = &f.requests()[0];
+    let Part::Text { text } = &first.messages[0].parts[0] else {
+        panic!("expected text");
+    };
+    assert!(
+        text.contains("Repository files:\nsrc/lib.rs (1 lines): fn answer"),
+        "{text}"
+    );
+}
