@@ -1,13 +1,45 @@
 #![forbid(unsafe_code)]
 
+mod dir;
+mod parse;
+
+use std::path::PathBuf;
+
 use aos_core::BoxFuture;
 use serde::{Deserialize, Serialize};
+
+pub use dir::{DirKb, KbRoot};
+pub use parse::parse_entry;
 
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
-    #[error("not implemented yet: {0}")]
-    Unimplemented(&'static str),
+    #[error("{}: {}", path.display(), problems.join("; "))]
+    Invalid {
+        path: PathBuf,
+        problems: Vec<String>,
+    },
+    #[error("duplicate id '{id}': {first} and {second}", first = first.display(), second = second.display())]
+    DuplicateId {
+        id: String,
+        first: PathBuf,
+        second: PathBuf,
+    },
+    #[error("{}: path is under a read-only root", .0.display())]
+    ReadOnlyRoot(PathBuf),
+    #[error("{}: path is not under any root", .0.display())]
+    OutsideRoots(PathBuf),
+    #[error("{}: not an entry path: {reason}", path.display())]
+    NotAnEntryPath { path: PathBuf, reason: &'static str },
+    #[error("unknown proposal '{0}'")]
+    UnknownProposal(String),
+    #[error("{}: {source}", path.display())]
+    Io {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("index: {0}")]
+    Index(String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -18,35 +50,58 @@ pub enum EntryType {
     Adr,
     Module,
     Pattern,
-    /// Body format: symptom → cause → fix.
     Gotcha,
     Architecture,
     Glossary,
 }
 
-/// Invariant: every field is present (scripts/kb-lint.sh enforces it); `id` is stable kebab-case
-/// and equals the lowercased file stem (unchecked).
+impl EntryType {
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "adr" => Self::Adr,
+            "module" => Self::Module,
+            "pattern" => Self::Pattern,
+            "gotcha" => Self::Gotcha,
+            "architecture" => Self::Architecture,
+            "glossary" => Self::Glossary,
+            _ => return None,
+        })
+    }
+
+    pub fn max_lines(self) -> usize {
+        match self {
+            Self::Module | Self::Architecture => 120,
+            Self::Pattern => 80,
+            Self::Gotcha => 30,
+            Self::Adr | Self::Glossary => 200,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Frontmatter {
     pub id: String,
     #[serde(rename = "type")]
     pub entry_type: EntryType,
     pub title: String,
-    /// ≤200 chars; goes into INDEX.md.
     pub summary: String,
     pub tags: Vec<String>,
     pub related: Vec<String>,
-    /// Paths, path::symbol, tests, commits, card ids.
     pub sources: Vec<String>,
-    /// draft | active | deprecated | superseded.
     pub status: String,
-    /// verified | inferred.
     pub confidence: String,
-    /// `YYYY-MM-DD@short-sha`.
     pub last_verified: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<String>,
 }
 
-/// Invariant: `score` is comparable only within one result list (unchecked).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Entry {
+    pub frontmatter: Frontmatter,
+    pub body: String,
+    pub path: PathBuf,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct KbHit {
     pub id: String,
@@ -54,19 +109,16 @@ pub struct KbHit {
     pub score: f32,
 }
 
-/// Invariant: `markdown` is a complete file (frontmatter + body) that scripts/kb-lint.sh accepts
-/// (unchecked).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KbProposal {
-    /// Repo-relative path under kb/.
     pub path: String,
     pub markdown: String,
 }
 
-/// Writes go through `propose`, then `commit`, so a librarian can review them (unchecked).
 pub trait KnowledgeBase: Send + Sync {
     fn search<'a>(&'a self, query: &'a str, limit: usize) -> BoxFuture<'a, Result<Vec<KbHit>>>;
-    /// Validates and stages a proposal; returns a proposal id (unchecked).
+    fn get<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<Option<Entry>>>;
+    fn list(&self) -> BoxFuture<'_, Result<Vec<Frontmatter>>>;
     fn propose(&self, proposal: KbProposal) -> BoxFuture<'_, Result<String>>;
     fn commit<'a>(&'a self, proposal_id: &'a str) -> BoxFuture<'a, Result<()>>;
 }

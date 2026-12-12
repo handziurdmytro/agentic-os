@@ -44,6 +44,7 @@ regex = "1.13"
 ignore = "0.4.35"
 globset = "0.4.21"
 sha2 = "0.11"
+tantivy = { version = "0.27", default-features = false }
 
 nix = { version = "0.32", default-features = false, features = ["signal", "process"] }
 tempfile = "3.27"
