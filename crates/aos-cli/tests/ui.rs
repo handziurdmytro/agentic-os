@@ -1202,11 +1202,17 @@ async fn follow_up_message_refused_while_the_request_runs() {
 fn solve_and_follow_up_bodies_default_context_on() {
     let on: aos_cli::ui::SolveRequest =
         serde_json::from_value(json!({"text": "x", "workdir": "/w"})).unwrap();
-    assert!(on.context);
+    assert!(on.context && on.librarian);
     let off: aos_cli::ui::SolveRequest =
         serde_json::from_value(json!({"text": "x", "workdir": "/w", "context": false})).unwrap();
-    assert!(!off.context);
+    assert!(!off.context && off.librarian);
     let follow: aos_cli::ui::FollowUpRequest =
         serde_json::from_value(json!({"text": "x"})).unwrap();
-    assert!(follow.context);
+    assert!(follow.context && follow.librarian);
+    let quiet: aos_cli::ui::SolveRequest =
+        serde_json::from_value(json!({"text": "x", "workdir": "/w", "librarian": false})).unwrap();
+    assert!(quiet.context && !quiet.librarian);
+    let quiet: aos_cli::ui::FollowUpRequest =
+        serde_json::from_value(json!({"text": "x", "librarian": false})).unwrap();
+    assert!(!quiet.librarian);
 }

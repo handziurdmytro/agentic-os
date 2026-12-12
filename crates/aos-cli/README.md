@@ -14,7 +14,7 @@ aos resume <SESSION> [--max-turns 30] [--db PATH] [--sandbox bwrap|none] [--ro-p
 aos events <SESSION> [--db PATH]
 aos stats [--db PATH] [--json]
 aos stats import <DB>... [--db PATH]
-aos solve <REQUEST> --workdir <DIR> [--planner-model ID] [--judge jev|model|none] [--router policy|stats] [--no-context] [--db PATH]
+aos solve <REQUEST> --workdir <DIR> [--planner-model ID] [--judge jev|model|none] [--router policy|stats] [--no-context] [--no-librarian] [--db PATH]
         [--sandbox bwrap|none] [--ro-path PATH]... [--network] [--allow-cmd PREFIX]...
 aos solve --follow-up <REQUEST_ID> <MESSAGE> [same options, no --workdir]
 ```
@@ -69,6 +69,25 @@ writes into the repository's `kb/`.
 
 `--no-context` (or `"context": false` in the `POST /api/solve` and follow-up bodies) runs every
 attempt without a pack, for A/B comparisons of cost per verified task (ADR-0022).
+
+### Lessons (librarian)
+
+When a round (a solve or a follow-up) ends verified or failed and one of its nodes had a failed
+attempt, one structured-output call to Claude Haiku reads the request, each node's attempts (tier,
+effort, pass/fail, verify failure reasons cut to 1500 chars) and the top 3 KB hits per node title,
+and proposes at most two lessons. Each is checked against the KB: an exact title match, or (with a
+judge) a yes/no question to the judge whether the top search hit already states it, drops the lesson
+unless the model named that entry in `update_of`, in which case a dated `**Seen again:**` line is
+appended (if the entry stays within 30 lines). New lessons become gotcha entries
+(`gotchas/<slug>.md`, `confidence: inferred`) in the writable per-project KB, where the next
+attempts' context packs find them. The round logs `lessons_recorded {written, updated, dropped,
+cost, error}` before `run_ended`; its cost counts toward the request. It is skipped on cancel and on
+budget stops, and when the worst-case call does not fit the remaining budget (logged as an error
+starting `skipped:`); an error never changes the request outcome.
+
+Lessons need the context pack: `--no-context` turns them off too. `--no-librarian` (or
+`"librarian": false` in the `POST /api/solve` and follow-up bodies; default true) keeps the packs
+and records no lessons.
 
 ### Follow-ups
 
@@ -217,9 +236,9 @@ in a shadow repo under `<db dir>/checkpoints/`; the workdir's own `.git` is neve
 | GET | `/api/sessions/{id}/rollback-points` | `[{seq, checkpoint, needs_message}]` |
 | GET | `/api/sessions/{id}/rollback-plan?at_seq=N` | 200 `{changes}` (no side effects); 400 when `N` is not a point or has no checkpoint |
 | POST | `/api/sessions/{id}/rollback` | `{at_seq, text?}` → 201 `{session, changes, started}`; 400 when not a point, no checkpoint, or `text` at a point that does not need a message; 409 when a run is live on the workdir |
-| POST | `/api/solve` | `{text, workdir, planner_model?, judge?, router?, context?}` (`context`: default true, `false` = no context packs; `judge`: `jev`, `model` or `none`, default as `aos solve`; `router`: `policy` or `stats`, default `stats`) → 201 `{request}`; runs like `aos solve` in the background; stop it with `POST /api/sessions/{request}/stop`; approvals appear under the request id |
+| POST | `/api/solve` | `{text, workdir, planner_model?, judge?, router?, context?, librarian?}` (`context`: default true, `false` = no context packs and no lessons; `librarian`: default true, `false` = no lessons; `judge`: `jev`, `model` or `none`, default as `aos solve`; `router`: `policy` or `stats`, default `stats`) → 201 `{request}`; runs like `aos solve` in the background; stop it with `POST /api/sessions/{request}/stop`; approvals appear under the request id |
 | GET | `/api/stats` | `{buckets, picks}` as in `aos stats --json`; costs in micro-USD |
-| POST | `/api/requests/{id}/message` | `{text, planner_model?, judge?, router?, context?}` → 202 `{request}`; a follow-up round of an ended request, as `aos solve --follow-up`, in the background; `GET /api/requests/{id}` and the request session's stream show it live; 400 empty text, 404 unknown request, 409 while the request runs or when its log does not end with `run_ended` |
+| POST | `/api/requests/{id}/message` | `{text, planner_model?, judge?, router?, context?, librarian?}` → 202 `{request}`; a follow-up round of an ended request, as `aos solve --follow-up`, in the background; `GET /api/requests/{id}` and the request session's stream show it live; 400 empty text, 404 unknown request, 409 while the request runs or when its log does not end with `run_ended` |
 | GET | `/api/requests` | `[{id, text, status, verified, cost, started_at_unix_ms}]`, newest first, request sessions only |
 | GET | `/api/requests/{id}` | The solve outcome so far: `{request, status, nodes: [{id, title, passed, replaced, attempts: [{session, model, effort, passed, cost, reason}]}], verified, cost, detail}`; `status` is `planning`, `running`, `verified`, `failed`, `budget_exceeded` or `cancelled`; rebuilt from the event log when the request is not live, so it survives a restart; 404 for unknown ids and non-request sessions |
 

@@ -19,6 +19,7 @@ aos-sandbox = { path = "crates/aos-sandbox" }
 aos-tools = { path = "crates/aos-tools" }
 aos-kb = { path = "crates/aos-kb" }
 aos-context = { path = "crates/aos-context" }
+aos-librarian = { path = "crates/aos-librarian" }
 aos-router = { path = "crates/aos-router" }
 aos-harness = { path = "crates/aos-harness" }
 aos-verify = { path = "crates/aos-verify" }

@@ -96,6 +96,7 @@ dependencies = [
  "aos-jev",
  "aos-kb",
  "aos-kernel",
+ "aos-librarian",
  "aos-llm",
  "aos-model",
  "aos-planner",
@@ -190,6 +191,8 @@ dependencies = [
  "aos-context",
  "aos-core",
  "aos-harness",
+ "aos-kb",
+ "aos-librarian",
  "aos-model",
  "aos-planner",
  "aos-router",
@@ -202,6 +205,21 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+]
+
+[[package]]
+name = "aos-librarian"
+version = "0.0.1"
+dependencies = [
+ "aos-core",
+ "aos-kb",
+ "aos-model",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

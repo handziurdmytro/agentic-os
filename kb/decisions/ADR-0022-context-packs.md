@@ -4,7 +4,7 @@ type: adr
 title: Context packs per attempt under per-tier token budgets
 summary: Each attempt gets a context pack (kb entries, then scope.read files or slices) counted with count_tokens under a per-tier budget, placed before the node text; failure = no pack, never an estimate.
 tags: [decision, context, aos-context, aos-kernel, aos-cli, tokens]
-related: [aos-context, aos-kernel, aos-cli, aos-kb, aos-core, adr-0019-per-attempt-budget, adr-0005-markdown-kb-tantivy, adr-0021-request-follow-ups]
+related: [aos-librarian, aos-context, aos-kernel, aos-cli, aos-kb, aos-core, adr-0019-per-attempt-budget, adr-0005-markdown-kb-tantivy, adr-0021-request-follow-ups]
 sources: [crates/aos-context/src/lib.rs::PackAssembler, crates/aos-kernel/src/lib.rs::ContextBudgets, crates/aos-kernel/src/lib.rs::task_text, crates/aos-cli/src/context.rs::ProviderCounter, crates/aos-cli/src/context.rs::open_kb, crates/aos-core/src/event.rs::EventKind, crates/aos-kernel/tests/solve.rs::context_assembled_is_logged_per_attempt_with_the_tier_budget]
 status: active
 confidence: verified
@@ -47,6 +47,14 @@ must stay bounded: input tokens are paid on every turn of the attempt.
 7. The worst-case input of an attempt is per-tier input: `attempt_input(opts, tier)` = max(`attempt_input_tokens` 20_000, tier context budget + `CONTEXT_INPUT_OVERHEAD` 8_000), or just 20_000 when the tier budget is 0, giving haiku 20k, sonnet 24k, opus 32k, fable 40k. The 20_000 default stays.
 8. `aos solve --no-context` and `context: false` in the solve/follow-up API bodies turn packs off for
    A/B evals.
+9. Librarian lessons (added 2026-12-13, M5 part D): where — gotcha entries in the writable learned KB
+   of item 6 only, written by `aos_librarian::LlmLibrarian` (one Haiku structured-output call, at most
+   two lessons); when — at the end of a solve or follow-up round that ended verified or failed and had
+   a failed attempt, never on cancel or budget stops, and only if its worst-case call fits the request
+   remainder; its cost counts toward the request and it never changes the outcome; dedup — exact
+   title first, then a Decider yes/no (Jev first, ADR-0018) against the top search hit; a duplicate is
+   dropped or, when the model names it in `update_of`, gets a dated "Seen again" line. Off with
+   `--no-context`, `--no-librarian` or `librarian: false`.
 
 ## Consequences
 - Cheap rungs start with the files they need; the eval can compare cost per verified task with and

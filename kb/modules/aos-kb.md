@@ -4,7 +4,7 @@ type: module
 title: aos-kb
 summary: Parses kb/ markdown with strict frontmatter, serves BM25 search from an in-RAM tantivy index, and writes through propose then commit. Seam KnowledgeBase; impl DirKb.
 tags: [module, kb]
-related: [adr-0005-markdown-kb-tantivy, adr-0007-boxfuture-trait-seams, aos-context]
+related: [adr-0005-markdown-kb-tantivy, adr-0007-boxfuture-trait-seams, aos-context, aos-librarian]
 sources: [crates/aos-kb/src/lib.rs, crates/aos-kb/src/parse.rs, crates/aos-kb/src/dir.rs, crates/aos-kb/tests/kb.rs, crates/aos-kb/Cargo.toml, scripts/kb-lint.sh, scripts/lib/kb.sh]
 status: active
 confidence: verified
@@ -14,7 +14,7 @@ last_verified: 2026-12-13@9ea2c26
 
 Seam: `KnowledgeBase` (search, get, list, propose, commit; all BoxFuture, dyn-compatible per ADR-0007)
 in `crates/aos-kb/src/lib.rs`. Implementation: `DirKb` in `src/dir.rs`. Parser: `parse_entry` in
-`src/parse.rs`. Status: M5 part A done (parser, index, propose/commit); librarian wiring pending.
+`src/parse.rs`. Status: M5 part A done (parser, index, propose/commit); the librarian writes lessons through propose/commit since M5 part D ([aos-librarian](aos-librarian.md)).
 
 ## Depends on
 - aos-core: BoxFuture

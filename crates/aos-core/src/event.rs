@@ -140,6 +140,18 @@ pub enum EventKind {
         #[serde(default)]
         error: Option<String>,
     },
+    LessonsRecorded {
+        #[serde(default)]
+        written: Vec<String>,
+        #[serde(default)]
+        updated: Vec<String>,
+        #[serde(default)]
+        dropped: u32,
+        #[serde(default)]
+        cost: MicroUsd,
+        #[serde(default)]
+        error: Option<String>,
+    },
     #[serde(other)]
     Unknown,
 }
@@ -331,6 +343,13 @@ mod tests {
                 budget: 8_000,
                 error: None,
             },
+            EventKind::LessonsRecorded {
+                written: vec!["cargo-fmt-before-clippy".into()],
+                updated: vec!["old-lesson".into()],
+                dropped: 1,
+                cost: MicroUsd(420),
+                error: None,
+            },
         ]
     }
 
@@ -372,6 +391,7 @@ mod tests {
                 "follow_up_received",
                 "request_received",
                 "context_assembled",
+                "lessons_recorded",
             ]
         );
     }
@@ -391,6 +411,22 @@ mod tests {
         );
         let item: ContextItemRef = serde_json::from_str(r#"{"source":"kb:x"}"#).unwrap();
         assert_eq!(item.tokens, 0);
+    }
+
+    #[test]
+    fn lessons_recorded_with_missing_fields_deserializes() {
+        let raw = r#"{"type":"lessons_recorded","error":"bad json","extra":true}"#;
+        let kind: EventKind = serde_json::from_str(raw).unwrap();
+        assert_eq!(
+            kind,
+            EventKind::LessonsRecorded {
+                written: vec![],
+                updated: vec![],
+                dropped: 0,
+                cost: MicroUsd(0),
+                error: Some("bad json".into()),
+            }
+        );
     }
 
     #[test]

@@ -142,6 +142,7 @@ async fn dispatch(cli: Cli) -> Result<i32, Failure> {
                     .unwrap_or_else(|| solve::JudgeChoice::auto(|k| std::env::var(k).ok())),
                 router: a.router,
                 context: !a.no_context,
+                librarian: !a.no_librarian,
             };
             solve::solve_with(opts, &cfg, deps, &db, &mut out).await?
         }

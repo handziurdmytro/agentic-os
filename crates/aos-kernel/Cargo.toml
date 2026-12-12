@@ -17,6 +17,7 @@ aos-harness = { workspace = true }
 aos-verify = { workspace = true }
 aos-planner = { workspace = true }
 aos-context = { workspace = true }
+aos-librarian = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
@@ -27,6 +28,7 @@ aos-model = { workspace = true, features = ["fake"] }
 aos-tools = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 tempfile = { workspace = true }
+aos-kb = { workspace = true }
 
 [lints]
 workspace = true

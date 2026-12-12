@@ -1806,3 +1806,322 @@ fn no_context_budget() -> ContextBudgets {
         fable: 0,
     }
 }
+
+struct FakeLibrarian {
+    calls: Mutex<Vec<(aos_librarian::LessonInput, MicroUsd)>>,
+}
+
+impl aos_librarian::Librarian for FakeLibrarian {
+    fn record(
+        &self,
+        input: aos_librarian::LessonInput,
+        remaining: MicroUsd,
+    ) -> BoxFuture<'_, aos_librarian::Result<aos_librarian::LessonReport>> {
+        self.calls.lock().unwrap().push((input, remaining));
+        Box::pin(async {
+            Ok(aos_librarian::LessonReport {
+                written: vec!["x".into()],
+                cost: MicroUsd(9),
+                ..Default::default()
+            })
+        })
+    }
+}
+
+fn fake_librarian() -> Arc<FakeLibrarian> {
+    Arc::new(FakeLibrarian {
+        calls: Mutex::new(Vec::new()),
+    })
+}
+
+fn with_librarian(h: Harness, l: Arc<dyn aos_librarian::Librarian>) -> Harness {
+    Harness {
+        kernel: h.kernel.with_librarian(l),
+        ..h
+    }
+}
+
+fn lesson_events(events: &[aos_core::Event]) -> Vec<EventKind> {
+    events
+        .iter()
+        .filter(|e| matches!(e.kind, EventKind::LessonsRecorded { .. }))
+        .map(|e| e.kind.clone())
+        .collect()
+}
+
+const MARKER_VERIFY: &str = "test -f marker || { touch marker; exit 1; }";
+
+#[tokio::test]
+async fn no_failed_attempt_means_no_librarian_call_and_no_event() {
+    let f = fake();
+    f.push(text(&plan(vec![node("a", &[], 1, "true")]), 0));
+    f.push(text("ok", 0));
+    let lib = fake_librarian();
+    let h = with_librarian(harness(f, ledger(5_000_000)).await, lib.clone());
+    let (out, _) = solve(&h, "req-lib0").await;
+    assert!(out.verified, "{out:?}");
+    assert!(lib.calls.lock().unwrap().is_empty());
+    assert!(lesson_events(&request_events(&h, "req-lib0").await).is_empty());
+}
+
+#[tokio::test]
+async fn librarian_gets_this_rounds_attempts_and_its_cost_counts() {
+    let f = fake();
+    f.push(text(&plan(vec![node("a", &[], 2, MARKER_VERIFY)]), 10));
+    f.push(text("first try", 1));
+    f.push(text("second try", 2));
+    let lib = fake_librarian();
+    let h = with_librarian(harness(f, ledger(5_000_000)).await, lib.clone());
+    let (out, _) = solve(&h, "req-lib1").await;
+    assert!(out.verified, "{out:?}");
+    assert_eq!(out.cost, MicroUsd(22));
+    let calls = lib.calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 1);
+    let (input, remaining) = &calls[0];
+    assert_eq!(*remaining, MicroUsd(5_000_000));
+    assert_eq!(input.request, "req-lib1");
+    assert_eq!(input.nodes.len(), 1);
+    assert_eq!(input.nodes[0].kind, "other");
+    let a = &input.nodes[0].attempts;
+    assert_eq!(a.len(), 2);
+    assert_eq!(a[0].tier, Some(Tier::Haiku));
+    assert!(!a[0].passed && a[1].passed);
+    assert!(a[0].reason.contains("marker"), "{}", a[0].reason);
+    let events = request_events(&h, "req-lib1").await;
+    let n = events.len();
+    assert!(matches!(
+        events[n - 2].kind,
+        EventKind::LessonsRecorded { .. }
+    ));
+    assert!(matches!(events[n - 1].kind, EventKind::RunEnded { .. }));
+    assert_eq!(
+        aos_kernel::outcome_from_events(&RequestId::new("req-lib1").unwrap(), &events),
+        out
+    );
+}
+
+#[tokio::test]
+async fn budget_stop_skips_the_librarian() {
+    let f = fake();
+    f.push(text(&plan(vec![node("a", &[], 1, "false")]), 500));
+    f.push(text("tried", 600));
+    let l = ledger(1500);
+    let metered = Arc::new(Metered {
+        inner: f.clone(),
+        ledger: l.clone(),
+        worst: MicroUsd(1000),
+    });
+    let lib = fake_librarian();
+    let h = with_librarian(harness(metered, l).await, lib.clone());
+    let (out, _) = solve_cheap(&h, "req-lib2").await;
+    assert_eq!(out.status, SolveStatus::BudgetExceeded, "{out:?}");
+    assert!(lib.calls.lock().unwrap().is_empty());
+    assert!(lesson_events(&request_events(&h, "req-lib2").await).is_empty());
+}
+
+#[tokio::test]
+async fn follow_up_round_without_failures_does_not_call_the_librarian() {
+    let f = fake();
+    let lib = fake_librarian();
+    let h = with_librarian(harness(f.clone(), ledger(5_000_000)).await, lib.clone());
+    failed_request(&f, &h, "req-lib3").await;
+    let earlier = lib.calls.lock().unwrap().len();
+    assert_eq!(earlier, 1);
+    f.push(text(&plan(vec![node("c", &[], 1, "true")]), 0));
+    f.push(text("ok", 1));
+    let out = follow_up(&h, "req-lib3", "another way").await.unwrap();
+    assert!(out.verified, "{out:?}");
+    assert_eq!(lib.calls.lock().unwrap().len(), 1);
+    let events = request_events(&h, "req-lib3").await;
+    assert_eq!(
+        aos_kernel::outcome_from_events(&RequestId::new("req-lib3").unwrap(), &events),
+        out
+    );
+}
+
+struct WordCounter;
+
+impl aos_context::TokenCounter for WordCounter {
+    fn count<'a>(
+        &'a self,
+        _model: &'a str,
+        text: &'a str,
+    ) -> BoxFuture<'a, aos_context::Result<u64>> {
+        let n = text.split_whitespace().count() as u64;
+        Box::pin(async move { Ok(n) })
+    }
+}
+
+fn lesson_answer(cost: u64) -> aos_model::Result<ChatResponse> {
+    text(
+        &json!({"lessons": [{
+            "title": "Node verify needs the marker file",
+            "symptom": "the verify command of node a exits 1 on the first attempt",
+            "cause": "the check only passes once a marker file exists in the workdir",
+            "fix": "create the marker file before running the node verify command",
+            "tags": ["verify"],
+            "update_of": null
+        }]})
+        .to_string(),
+        cost,
+    )
+}
+
+async fn learning_harness(
+    f: &Arc<FakeProvider>,
+    kb_dir: &std::path::Path,
+) -> (Harness, Arc<aos_kb::DirKb>) {
+    let kb = Arc::new(
+        aos_kb::DirKb::open(vec![aos_kb::KbRoot {
+            path: kb_dir.to_path_buf(),
+            writable: true,
+        }])
+        .unwrap(),
+    );
+    let asm: Arc<dyn ContextAssembler> = Arc::new(aos_context::PackAssembler::new(
+        kb.clone(),
+        Arc::new(WordCounter),
+    ));
+    let h = harness_ctx(f.clone(), Some(asm)).await;
+    let lib = aos_librarian::LlmLibrarian::new(f.clone(), kb.clone())
+        .unwrap()
+        .with_today("2026-12-13");
+    (with_librarian(h, Arc::new(lib)), kb)
+}
+
+#[tokio::test]
+async fn a_lesson_from_a_failed_attempt_reaches_the_next_context_pack() {
+    let f = fake();
+    let kb_dir = tempfile::tempdir().unwrap();
+    let (h, kb) = learning_harness(&f, kb_dir.path()).await;
+    f.push(text(&plan(vec![node("a", &[], 2, MARKER_VERIFY)]), 10));
+    f.push(text("first try", 1));
+    f.push(text("second try", 2));
+    f.push(lesson_answer(40));
+    let (out, _) = solve(&h, "req-learn1").await;
+    assert!(out.verified, "{out:?}");
+    assert_eq!(out.cost, MicroUsd(53));
+    let reqs = f.requests();
+    assert_eq!(reqs.len(), 4);
+    assert_eq!(reqs[3].model.model, "claude-haiku-5-5");
+    assert!(reqs[3].output_schema.is_some());
+    let Part::Text { text: prompt } = &reqs[3].messages[0].parts[0] else {
+        panic!("expected text");
+    };
+    assert!(prompt.contains("- node a (other): node a"), "{prompt}");
+    assert!(
+        prompt.contains("attempt 1: tier haiku, effort high, FAILED"),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("attempt 2: tier sonnet, effort low, passed"),
+        "{prompt}"
+    );
+    assert!(prompt.contains("marker"), "{prompt}");
+    let id = "node-verify-needs-the-marker-file";
+    let events = request_events(&h, "req-learn1").await;
+    assert_eq!(
+        lesson_events(&events),
+        [EventKind::LessonsRecorded {
+            written: vec![id.into()],
+            updated: vec![],
+            dropped: 0,
+            cost: MicroUsd(40),
+            error: None,
+        }]
+    );
+    assert_eq!(
+        aos_kernel::outcome_from_events(&RequestId::new("req-learn1").unwrap(), &events),
+        out
+    );
+    assert!(kb_dir.path().join(format!("gotchas/{id}.md")).is_file());
+    assert_eq!(kb.search_hits("marker file", 1).unwrap()[0].id, id);
+
+    std::fs::remove_file(std::path::Path::new(&h.workdir).join("marker")).unwrap();
+    f.push(text(&plan(vec![node("b", &[], 1, "true")]), 0));
+    f.push(text("ok", 0));
+    let (next, _) = solve(&h, "req-learn2").await;
+    assert!(next.verified, "{next:?}");
+    let ctx = context_events(&request_events(&h, "req-learn2").await);
+    let EventKind::ContextAssembled { items, .. } = &ctx[0] else {
+        panic!("expected context");
+    };
+    assert!(
+        items.iter().any(|i| i.source == format!("kb:{id}")),
+        "{items:?}"
+    );
+    let Part::Text { text: task } = &f.requests()[5].messages[0].parts[0] else {
+        panic!("expected text");
+    };
+    assert!(
+        task.contains("create the marker file before running"),
+        "{task}"
+    );
+}
+
+#[tokio::test]
+async fn malformed_librarian_output_is_logged_and_the_outcome_stands() {
+    let f = fake();
+    let kb_dir = tempfile::tempdir().unwrap();
+    let (h, kb) = learning_harness(&f, kb_dir.path()).await;
+    f.push(text(&plan(vec![node("a", &[], 2, MARKER_VERIFY)]), 0));
+    f.push(text("first try", 0));
+    f.push(text("second try", 0));
+    f.push(text("here are my lessons: none", 7));
+    let (out, _) = solve(&h, "req-learn3").await;
+    assert_eq!(out.status, SolveStatus::Verified, "{out:?}");
+    assert!(out.verified);
+    assert_eq!(out.cost, MicroUsd(7));
+    let events = request_events(&h, "req-learn3").await;
+    let lessons = lesson_events(&events);
+    let EventKind::LessonsRecorded {
+        error,
+        written,
+        cost,
+        ..
+    } = &lessons[0]
+    else {
+        panic!("expected lessons");
+    };
+    assert!(
+        error.as_deref().unwrap().contains("not valid lessons JSON"),
+        "{error:?}"
+    );
+    assert!(written.is_empty());
+    assert_eq!(*cost, MicroUsd(7));
+    assert!(kb.list_entries().is_empty());
+    assert_eq!(
+        aos_kernel::outcome_from_events(&RequestId::new("req-learn3").unwrap(), &events),
+        out
+    );
+}
+
+#[tokio::test]
+async fn librarian_is_skipped_when_its_worst_case_call_does_not_fit() {
+    let f = fake();
+    let kb_dir = tempfile::tempdir().unwrap();
+    let kb = Arc::new(
+        aos_kb::DirKb::open(vec![aos_kb::KbRoot {
+            path: kb_dir.path().to_path_buf(),
+            writable: true,
+        }])
+        .unwrap(),
+    );
+    let lib = aos_librarian::LlmLibrarian::new(f.clone(), kb).unwrap();
+    let h = with_librarian(harness(f.clone(), ledger(30_000)).await, Arc::new(lib));
+    f.push(text(&plan(vec![node("a", &[], 2, MARKER_VERIFY)]), 0));
+    f.push(text("first try", 0));
+    f.push(text("second try", 0));
+    let (out, _) = solve_cheap(&h, "req-learn4").await;
+    assert!(out.verified, "{out:?}");
+    assert_eq!(f.requests().len(), 3);
+    let lessons = lesson_events(&request_events(&h, "req-learn4").await);
+    let EventKind::LessonsRecorded { error, cost, .. } = &lessons[0] else {
+        panic!("expected lessons");
+    };
+    assert!(
+        error.as_deref().unwrap().starts_with("skipped:"),
+        "{error:?}"
+    );
+    assert_eq!(*cost, MicroUsd(0));
+}

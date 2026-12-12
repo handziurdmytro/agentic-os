@@ -109,6 +109,7 @@ async fn solve_at(
         router,
         follow_up: false,
         context: true,
+        librarian: true,
     };
     let mut out = Vec::new();
     let code = solve_with(
@@ -317,6 +318,7 @@ async fn follow_up_continues_the_request_in_its_workdir() {
         router: RouterChoice::Policy,
         follow_up,
         context: true,
+        librarian: true,
     };
     let cfg = SandboxConfig::new(SandboxChoice::None);
     let mut out = Vec::new();
@@ -394,6 +396,7 @@ async fn solve_uses_a_workdir_kb_read_only_in_the_context_pack() {
         router: RouterChoice::Policy,
         follow_up: false,
         context: true,
+        librarian: true,
     };
     let mut out = Vec::new();
     let code = solve_with(
@@ -470,6 +473,7 @@ async fn no_context_logs_no_context_event() {
         router: RouterChoice::Policy,
         follow_up: false,
         context: false,
+        librarian: true,
     };
     let mut out = Vec::new();
     let code = solve_with(
@@ -494,4 +498,102 @@ async fn no_context_logs_no_context_event() {
             .any(|e| matches!(e.kind, aos_core::EventKind::ContextAssembled { .. }))
     );
     assert!(!state.path().join("kb").exists());
+}
+
+async fn solve_with_marker(
+    librarian: bool,
+) -> (std::path::PathBuf, Vec<aos_core::Event>, tempfile::TempDir) {
+    let fake = fake();
+    let plan = json!({"nodes": [{
+        "id": "a", "title": "make the marker", "goal": "g", "acceptance": ["ok"],
+        "verify": ["sh check.sh"], "complexity": 1, "risk": "low", "deps": []
+    }]});
+    fake.push(reply(&plan.to_string(), 1000));
+    fake.push(reply("first", 10));
+    fake.push(reply("second", 10));
+    fake.push(reply(
+        &json!({"lessons": [{
+            "title": "Marker file gates verify",
+            "symptom": "verify exits 1 on the first run",
+            "cause": "the check needs a marker file",
+            "fix": "create the marker file first",
+            "tags": ["verify"],
+            "update_of": null
+        }]})
+        .to_string(),
+        5,
+    ));
+    let work = tempfile::tempdir().unwrap();
+    std::fs::write(
+        work.path().join("check.sh"),
+        "test -f marker && exit 0\ntouch marker\nexit 1\n",
+    )
+    .unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let db = state.path().join("events.db");
+    let deps = Deps {
+        provider: fake,
+        ledger: Arc::new(SpendLedger::new(SpendLimit {
+            cap: MicroUsd(1_000_000),
+            max_requests_per_minute: 1_000,
+        })),
+        approver: Arc::new(TerminalApprover::new(
+            Box::new(std::io::empty()),
+            Box::new(std::io::sink()),
+            false,
+        )),
+    };
+    let opts = SolveRunOpts {
+        text: "make the marker".into(),
+        workdir: work.path().to_path_buf(),
+        planner_model: None,
+        request: Some("req-lesson".into()),
+        judge: JudgeChoice::None,
+        router: RouterChoice::Policy,
+        follow_up: false,
+        context: true,
+        librarian,
+    };
+    let mut cfg = SandboxConfig::new(SandboxChoice::None);
+    cfg.allow_cmds = vec!["sh check.sh".into()];
+    let mut out = Vec::new();
+    let code = solve_with(opts, &cfg, deps, &db, &mut out).await.unwrap();
+    assert_eq!(code, 0, "{}", String::from_utf8_lossy(&out));
+    let log = aos_store::SqliteEventLog::open(&db).await.unwrap();
+    use aos_store::EventLog;
+    let events = log
+        .read(&aos_core::SessionId::new("req-lesson").unwrap(), 0)
+        .await
+        .unwrap();
+    let learned =
+        aos_cli::context::learned_kb_dir(state.path(), &work.path().canonicalize().unwrap());
+    drop(work);
+    (learned, events, state)
+}
+
+#[tokio::test]
+async fn solve_records_a_lesson_in_the_learned_kb() {
+    let (learned, events, _state) = solve_with_marker(true).await;
+    assert!(
+        learned
+            .join("gotchas/marker-file-gates-verify.md")
+            .is_file(),
+        "{events:?}"
+    );
+    assert!(events.iter().any(|e| matches!(
+        &e.kind,
+        aos_core::EventKind::LessonsRecorded { written, cost, .. }
+            if written == &["marker-file-gates-verify"] && *cost == MicroUsd(5)
+    )));
+}
+
+#[tokio::test]
+async fn no_librarian_records_no_lesson() {
+    let (learned, events, _state) = solve_with_marker(false).await;
+    assert!(!learned.join("gotchas").exists());
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e.kind, aos_core::EventKind::LessonsRecorded { .. }))
+    );
 }

@@ -119,6 +119,8 @@ pub struct SolveRequest {
     pub router: Option<solve::RouterChoice>,
     #[serde(default = "context_on")]
     pub context: bool,
+    #[serde(default = "context_on")]
+    pub librarian: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -132,6 +134,8 @@ pub struct FollowUpRequest {
     pub router: Option<solve::RouterChoice>,
     #[serde(default = "context_on")]
     pub context: bool,
+    #[serde(default = "context_on")]
+    pub librarian: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -613,6 +617,7 @@ impl UiState {
             router: req.router.unwrap_or_default(),
             follow_up: false,
             context: req.context,
+            librarian: req.librarian,
         };
         let prepared = solve::prepare(opts, &self.sandbox, &deps, &self.db, hooks).await?;
         for note in &prepared.notes {
@@ -669,6 +674,7 @@ impl UiState {
             router: req.router.unwrap_or_default(),
             follow_up: true,
             context: req.context,
+            librarian: req.librarian,
         };
         let prepared = solve::prepare(opts, &self.sandbox, &deps, &self.db, hooks).await?;
         for note in &prepared.notes {

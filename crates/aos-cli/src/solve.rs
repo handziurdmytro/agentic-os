@@ -65,6 +65,7 @@ pub struct SolveRunOpts {
     pub router: RouterChoice,
     pub follow_up: bool,
     pub context: bool,
+    pub librarian: bool,
 }
 
 pub async fn follow_up_workdir(db: &Path, request: &str) -> Result<PathBuf, AppError> {
@@ -198,15 +199,30 @@ pub async fn prepare(
             approver: Some(deps.approver.clone()),
         });
     }
-    let (context, notes) = if opts.context {
+    let learning = if opts.context {
         let state_dir = db
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
-        crate::context::assembler(deps.provider.clone(), &workdir, state_dir)
+        crate::context::learning(
+            deps.provider.clone(),
+            &workdir,
+            state_dir,
+            opts.librarian,
+            decider.clone(),
+        )
     } else {
-        (None, Vec::new())
+        crate::context::Learning {
+            context: None,
+            librarian: None,
+            notes: Vec::new(),
+        }
     };
+    let crate::context::Learning {
+        context,
+        librarian,
+        notes,
+    } = learning;
     let agents = factory(
         deps.provider.clone(),
         deps.ledger.clone(),
@@ -236,6 +252,10 @@ pub async fn prepare(
         .map_or_else(|| "none".to_owned(), |d| d.name().to_owned());
     let kernel = match decider {
         Some(d) => kernel.with_decider(d),
+        None => kernel,
+    };
+    let kernel = match librarian {
+        Some(l) => kernel.with_librarian(l),
         None => kernel,
     };
     Ok(Prepared {

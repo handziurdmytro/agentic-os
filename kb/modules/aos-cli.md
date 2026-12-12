@@ -4,7 +4,7 @@ type: module
 title: aos-cli
 summary: Binary `aos`: run, resume, events, solve (with Jev/model judge) and `aos ui`; bubblewrap default, bash Reversible when confined; composition root for Anthropic and Jev.
 tags: [module, cli, sandbox]
-related: [aos-context, adr-0022-context-packs, aos-kernel, aos-api, aos-ui, adr-0021-request-follow-ups, aos-harness, aos-tools, aos-store, aos-model, aos-llm-provider, aos-jev, aos-verify, aos-sandbox, adr-0009-provider-neutral-model-seam, adr-0011-per-run-spend-ledger, adr-0014-irreversible-tool-approval-and-sandbox-policy, adr-0015-spend-carried-across-resume, adr-0018-jev-first-for-typed-judgments, resume-sandbox-flags-not-logged]
+related: [aos-librarian, aos-context, adr-0022-context-packs, aos-kernel, aos-api, aos-ui, adr-0021-request-follow-ups, aos-harness, aos-tools, aos-store, aos-model, aos-llm-provider, aos-jev, aos-verify, aos-sandbox, adr-0009-provider-neutral-model-seam, adr-0011-per-run-spend-ledger, adr-0014-irreversible-tool-approval-and-sandbox-policy, adr-0015-spend-carried-across-resume, adr-0018-jev-first-for-typed-judgments, resume-sandbox-flags-not-logged]
 sources: [crates/aos-cli/src/lib.rs, crates/aos-cli/src/main.rs, crates/aos-cli/src/app.rs, crates/aos-cli/src/args.rs, crates/aos-cli/src/approve.rs, crates/aos-cli/src/render.rs, crates/aos-cli/src/solve.rs, crates/aos-cli/src/stats.rs, crates/aos-cli/tests/stats.rs, crates/aos-cli/src/ui.rs, crates/aos-cli/README.md, crates/aos-cli/Cargo.toml, crates/aos-cli/tests/e2e.rs, crates/aos-cli/tests/solve.rs, crates/aos-cli/tests/fixtures, tasks/T-0050.json, tasks/T-0051.json, tasks/T-0052.json]
 status: active
 confidence: verified
@@ -27,7 +27,7 @@ the network.
   `Confinement::None`; network flag from `--network`; `app::create_sandbox` passes the host cargo home
   (`$CARGO_HOME` else `$HOME/.cargo`, only if it exists) via `with_cargo_home` (2026-12-08).
 - aos-llm-provider (via `aos_llm`) — named only in `main.rs`, never in `app.rs` or `args.rs`.
-- aos-context, aos-kb, sha2 (2026-12-13) — `context.rs`: `DirKb` roots and the count_tokens adapter.
+- aos-context, aos-kb, sha2 (2026-12-13) — `context.rs`: `DirKb` roots and the count_tokens adapter; aos-librarian (2026-12-13) — `LlmLibrarian` over the same learned KB.
 
 ## Invariants
 - The CLI never reads `ANTHROPIC_API_KEY`; `main.rs::deps` calls `AnthropicProvider::from_env`, which
@@ -89,7 +89,7 @@ the network.
   2026-11-30; corrected T-0061, 2026-12-04 (the first-line cut never applied to tool input).
 - clap help text lives in `#[command(about = ...)]`, `#[arg(help = ...)]` and `#[value(help = ...)]`, not in `///`, so code has no comments; `aos --help` output is unchanged (2026-12-07).
 - The db-inside-workdir check canonicalizes the deepest existing ancestor, so a missing db directory is still checked, uncreated — T-0050, 2026-11-30.
-- `--effort` has no default (the provider's applies) — T-0050, 2026-11-30.
+- `--effort` has no default (the provider's applies) — T-0050, 2026-11-30. Default db stays `$XDG_STATE_HOME`-based for all commands — 2026-12-08 (M4 part A).
 - `--sandbox` defaults to `bwrap` and `--network` defaults off; the sandbox flags are on both `run` and
   `resume` — T-0052, 2026-12-01.
 
@@ -112,7 +112,7 @@ the network.
 - Context packs (2026-12-13, M5 part C, ADR-0022; `context.rs`): `prepare` opens `DirKb` with `<workdir>/kb` read-only when it is a directory and opens (an error goes to `Prepared.notes`, printed by `solve_with` / logged by `aos ui`, and the kb is retried without it) plus `<db dir>/kb/<project-key>` writable, created on demand; project-key = basename with chars outside `[A-Za-z0-9_-]` as `-` (`root` if empty) + `-` + first 8 hex of sha256(canonical path) (test: src/context.rs::tests::project_key_is_sanitized_basename_and_path_hash, src/context.rs::tests::workdir_kb_is_read_only_and_learned_kb_lives_in_the_state_dir, src/context.rs::tests::broken_workdir_kb_is_ignored_with_a_note, tests/solve.rs::solve_uses_a_workdir_kb_read_only_in_the_context_pack).
 - `ProviderCounter` (a `TokenCounter` over `ModelProvider::count_tokens`, so the HTTP client's retry policy applies and `aos_llm` stays out of `src/` except main.rs): one item = one user message, minus a per-model baseline (`BASELINE_TEXT` `-`) counted once and cached; errors become `aos_context::Error::Count` (test: tests/context.rs::counter_subtracts_a_cached_per_model_baseline, tests/context.rs::counter_honours_the_client_retry_policy_and_reports_errors).
 - `aos solve --no-context` / `context: false` in `POST /api/solve` and follow-up bodies (`#[serde(default = true)]`) leave `KernelDeps.context` None: no `context_assembled`, no kb dir (test: src/args.rs::tests::solve_parses, tests/solve.rs::no_context_logs_no_context_event, tests/ui.rs::solve_and_follow_up_bodies_default_context_on).
-- 2026-12-08: default db stays `$XDG_STATE_HOME`-based for all commands (M4 part A).
+- Lessons (M5 part D, 2026-12-13): `context::learning` opens the KB once and returns the `PackAssembler` plus, when `SolveRunOpts.librarian`, an `LlmLibrarian` (haiku) with the low-risk judge decider (none under `--judge none`: exact-title dedup only), attached with `with_librarian`; a construction error goes to `notes`. Off with `--no-context` (no KB) or `aos solve --no-librarian` / `librarian: false` in the solve and follow-up bodies (default true). (test: src/args.rs::tests::solve_parses, tests/solve.rs::solve_records_a_lesson_in_the_learned_kb, tests/solve.rs::no_librarian_records_no_lesson, tests/ui.rs::solve_and_follow_up_bodies_default_context_on)
 - 2026-12-09 (ADR-0021): `aos solve --follow-up <REQUEST> "<text>"` (flag, not a subcommand, so all solve options stay; conflicts with `--workdir`) runs `LocalKernel::follow_up` in the workdir from `aos_kernel::request_workdir` (`solve::follow_up_workdir`); output shows only the new round's plan and attempts. `POST /api/requests/{id}/message` shares `prepare` and `spawn_solve` with `/api/solve`. (test: tests/solve.rs::follow_up_continues_the_request_in_its_workdir, tests/ui.rs::follow_up_message_runs_a_new_round_of_an_ended_request)
 
 ## Status

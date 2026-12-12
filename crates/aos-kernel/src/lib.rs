@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -11,6 +11,7 @@ use aos_core::{
     TaskNode, Tier,
 };
 use aos_harness::{AgentLoop, CancelToken, RunSpec};
+use aos_librarian::{AttemptNote, LessonInput, LessonReport, Librarian, NodeNote};
 use aos_model::{
     ChoiceOption, Decider, Decision, DecisionValue, ModelProvider, Question, QuestionKind,
     SpendError, SpendLedger,
@@ -332,6 +333,7 @@ impl SolveOpts {
 pub struct LocalKernel {
     deps: KernelDeps,
     decider: Option<Arc<dyn Decider>>,
+    librarian: Option<Arc<dyn Librarian>>,
 }
 
 enum Stop {
@@ -368,6 +370,9 @@ struct Run<'a> {
     outcome: SolveOutcome,
     earlier: BTreeSet<NodeId>,
     earlier_passed: BTreeSet<NodeId>,
+    librarian: Option<Arc<dyn Librarian>>,
+    round_start: usize,
+    round_kinds: BTreeMap<NodeId, String>,
 }
 
 struct AttemptTag {
@@ -569,6 +574,9 @@ pub fn outcome_from_events(request: &RequestId, events: &[Event]) -> SolveOutcom
                     });
                     n.passed = *passed;
                 }
+            }
+            EventKind::LessonsRecorded { cost, .. } => {
+                outcome.cost = outcome.cost.saturating_add(*cost);
             }
             EventKind::FollowUpReceived { .. } => {
                 ended = false;
@@ -845,6 +853,9 @@ impl Run<'_> {
         self.outcome.verified =
             status == SolveStatus::Verified && self.outcome.counted().all(|n| n.passed);
         self.outcome.detail = detail.clone();
+        if matches!(reason, RunEndReason::Completed | RunEndReason::Error) {
+            self.lessons(reason == RunEndReason::Error).await;
+        }
         let ended = self
             .emit(None, EventKind::RunEnded { reason, detail })
             .await;
@@ -855,6 +866,82 @@ impl Run<'_> {
 
     fn publish(&self) {
         (self.observer)(Progress::Outcome(&self.outcome));
+    }
+
+    fn add_round_nodes(&mut self, graph: &TaskGraph) {
+        self.outcome.add_nodes(graph);
+        for n in &graph.nodes {
+            self.round_kinds.insert(n.id.clone(), n.kind.clone());
+        }
+    }
+
+    fn lesson_input(&self) -> LessonInput {
+        let nodes = self
+            .outcome
+            .nodes
+            .iter()
+            .skip(self.round_start)
+            .map(|n| NodeNote {
+                id: n.id.to_string(),
+                title: n.title.clone(),
+                kind: self.round_kinds.get(&n.id).cloned().unwrap_or_default(),
+                attempts: n
+                    .attempts
+                    .iter()
+                    .map(|a| AttemptNote {
+                        session: a.session.to_string(),
+                        model: a.model.clone(),
+                        tier: aos_core::tier_from_model_id(&a.model),
+                        effort: a.effort,
+                        passed: a.passed,
+                        reason: a.reason.clone(),
+                    })
+                    .collect(),
+            })
+            .collect();
+        LessonInput {
+            request: self.opts.request.to_string(),
+            text: self.text.to_owned(),
+            nodes,
+        }
+    }
+
+    async fn lessons(&mut self, round_failed: bool) {
+        let Some(librarian) = self.librarian.clone() else {
+            return;
+        };
+        let input = self.lesson_input();
+        let attempts = input.nodes.iter().any(|n| !n.attempts.is_empty());
+        let failed = input.nodes.iter().any(NodeNote::failed);
+        if !(failed || (round_failed && attempts)) {
+            return;
+        }
+        let remaining = self.deps.ledger.remaining();
+        let cancel = self.opts.cancel.clone();
+        let report = tokio::select! {
+            biased;
+            () = cancel.cancelled() => LessonReport {
+                error: Some("cancelled".to_owned()),
+                ..LessonReport::default()
+            },
+            r = librarian.record(input, remaining) => r.unwrap_or_else(|e| LessonReport {
+                error: Some(e.to_string()),
+                ..LessonReport::default()
+            }),
+        };
+        self.outcome.cost = self.outcome.cost.saturating_add(report.cost);
+        let _ = self
+            .emit(
+                None,
+                EventKind::LessonsRecorded {
+                    written: report.written,
+                    updated: report.updated,
+                    dropped: report.dropped,
+                    cost: report.cost,
+                    error: report.error,
+                },
+            )
+            .await;
     }
 
     fn check_stop(&self) -> std::result::Result<(), Stop> {
@@ -898,7 +985,7 @@ impl Run<'_> {
         )
         .await?;
         valid.map_err(|issues| Stop::Failed(format!("invalid plan: {}", issues.join("; "))))?;
-        self.outcome.add_nodes(&graph);
+        self.add_round_nodes(&graph);
         self.outcome.status = SolveStatus::Running;
         self.publish();
         let mut done: BTreeSet<NodeId> = self.earlier_passed.clone();
@@ -946,7 +1033,7 @@ impl Run<'_> {
                         }
                     }
                     graph = plan.graph;
-                    self.outcome.add_nodes(&graph);
+                    self.add_round_nodes(&graph);
                     self.publish();
                 }
             }
@@ -1319,11 +1406,17 @@ impl LocalKernel {
         Self {
             deps,
             decider: None,
+            librarian: None,
         }
     }
 
     pub fn with_decider(mut self, decider: Arc<dyn Decider>) -> Self {
         self.decider = Some(decider);
+        self
+    }
+
+    pub fn with_librarian(mut self, librarian: Arc<dyn Librarian>) -> Self {
+        self.librarian = Some(librarian);
         self
     }
 
@@ -1351,6 +1444,9 @@ impl LocalKernel {
             outcome: SolveOutcome::new(opts.request.clone()),
             earlier: BTreeSet::new(),
             earlier_passed: BTreeSet::new(),
+            librarian: self.librarian.clone(),
+            round_start: 0,
+            round_kinds: BTreeMap::new(),
         };
         run.emit(
             None,
@@ -1405,6 +1501,7 @@ impl LocalKernel {
             .map(|n| n.id.clone())
             .collect();
         outcome.start_round();
+        let round_start = outcome.nodes.len();
         let mut run = Run {
             deps: &self.deps,
             opts: &opts,
@@ -1417,6 +1514,9 @@ impl LocalKernel {
             outcome,
             earlier,
             earlier_passed,
+            librarian: self.librarian.clone(),
+            round_start,
+            round_kinds: BTreeMap::new(),
         };
         run.emit(
             None,

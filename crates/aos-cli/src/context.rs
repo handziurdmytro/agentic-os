@@ -5,7 +5,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use aos_context::{ContextAssembler, PackAssembler, TokenCounter};
 use aos_core::{BoxFuture, ModelRef};
 use aos_kb::{DirKb, KbRoot};
-use aos_model::{ChatMessage, ChatRequest, ModelProvider, Part, Role};
+use aos_librarian::{Librarian, LlmLibrarian};
+use aos_model::{ChatMessage, ChatRequest, Decider, ModelProvider, Part, Role};
 use sha2::{Digest, Sha256};
 
 pub const BASELINE_TEXT: &str = "-";
@@ -162,18 +163,46 @@ pub fn open_kb(canonical_workdir: &Path, state_dir: &Path) -> OpenedKb {
     }
 }
 
-pub fn assembler(
+pub struct Learning {
+    pub context: Option<Arc<dyn ContextAssembler>>,
+    pub librarian: Option<Arc<dyn Librarian>>,
+    pub notes: Vec<String>,
+}
+
+pub fn learning(
     provider: Arc<dyn ModelProvider>,
     canonical_workdir: &Path,
     state_dir: &Path,
-) -> (Option<Arc<dyn ContextAssembler>>, Vec<String>) {
+    librarian: bool,
+    decider: Option<Arc<dyn Decider>>,
+) -> Learning {
     let opened = open_kb(canonical_workdir, state_dir);
+    let mut notes = opened.notes;
     let Some(kb) = opened.kb else {
-        return (None, opened.notes);
+        return Learning {
+            context: None,
+            librarian: None,
+            notes,
+        };
     };
-    let counter = Arc::new(ProviderCounter::new(provider));
-    let assembler: Arc<dyn ContextAssembler> = Arc::new(PackAssembler::new(kb, counter));
-    (Some(assembler), opened.notes)
+    let counter = Arc::new(ProviderCounter::new(provider.clone()));
+    let context: Arc<dyn ContextAssembler> = Arc::new(PackAssembler::new(kb.clone(), counter));
+    let librarian = if librarian {
+        match LlmLibrarian::new(provider, kb) {
+            Ok(l) => Some(Arc::new(l.with_decider(decider)) as Arc<dyn Librarian>),
+            Err(e) => {
+                notes.push(format!("librarian: {e}; running without lessons"));
+                None
+            }
+        }
+    } else {
+        None
+    };
+    Learning {
+        context: Some(context),
+        librarian,
+        notes,
+    }
 }
 
 #[cfg(test)]
