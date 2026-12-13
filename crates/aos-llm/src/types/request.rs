@@ -11,12 +11,8 @@ use crate::model::Model;
 use crate::tools::{ToolChoice, ToolDefinition};
 use crate::{Error, Result};
 
-/// Most cache breakpoints the API accepts in one request (test: src/types/request.rs::tests::four_breakpoints_accepted, src/types/request.rs::tests::five_breakpoints_rejected).
 const MAX_BREAKPOINTS: usize = 4;
 
-/// Serialized untagged, exactly as the inner value. On deserialize a value with `input_schema` is
-/// `Custom`, one of type `advisor_20260301` is `Advisor`, anything else is kept verbatim in `Raw`
-/// (test: src/types/request.rs::tests::request_round_trips_serde).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 #[non_exhaustive]
@@ -61,8 +57,6 @@ fn raw_cache_control(v: &Value) -> Option<CacheControl> {
         .and_then(|c| serde_json::from_value(c.clone()).ok())
 }
 
-/// Inside [`MessagesRequest`] it serializes with `"type": "text"` (test: src/types/request.rs::tests::serialized_request_has_no_sampling_fields).
-/// Serialized on its own it has no `type` field (unchecked).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SystemBlock {
     pub text: String,
@@ -93,11 +87,6 @@ struct SystemWire<'a> {
     cache_control: Option<CacheControl>,
 }
 
-/// Empty `tools` and `system` and `None` fields are omitted. Fields serialize in the fixed order
-/// tools, system, messages, the cache render order. There are no sampling fields
-/// (test: src/types/request.rs::tests::serialized_request_has_no_sampling_fields).
-/// A value from [`MessagesRequest::builder`] passed [`MessagesRequest::validate`]; a deserialized
-/// or hand-edited one must be validated before sending (unchecked).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MessagesRequest {
     pub model: Model,
@@ -119,7 +108,6 @@ pub struct MessagesRequest {
     pub thinking: Option<ThinkingParam>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_config: Option<OutputConfig>,
-    /// Counts as a breakpoint and renders last (test: src/types/request.rs::tests::five_breakpoints_rejected, src/types/request.rs::tests::ttl_1h_after_5m_rejected).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_control: Option<CacheControl>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -158,7 +146,6 @@ fn invalid(reason: impl Into<String>) -> Error {
     Error::InvalidRequest(reason.into())
 }
 
-/// Includes breakpoints nested in tool_result content (test: src/types/request.rs::tests::nested_tool_result_breakpoint_counted).
 fn block_breakpoints(b: &ContentBlock, out: &mut Vec<CacheControl>) {
     match b {
         ContentBlock::Text(x) => out.extend(x.cache_control.clone()),
@@ -207,7 +194,6 @@ impl MessagesRequest {
         }
     }
 
-    /// Render order: tools, system, messages, top-level (test: src/types/request.rs::tests::ttl_1h_after_5m_rejected).
     fn breakpoints(&self) -> Vec<CacheControl> {
         let mut out = Vec::new();
         out.extend(self.tools.iter().filter_map(Tool::cache_control));
@@ -221,13 +207,6 @@ impl MessagesRequest {
         out
     }
 
-    /// Client-side checks, each failing as `Error::InvalidRequest`. The last message is not an assistant text turn, though a trailing tool_use or server-tool turn is allowed (test: src/types/request.rs::tests::assistant_text_prefill_rejected).
-    /// `tool_choice` is sendable (test: src/types/request.rs::tests::unknown_tool_choice_rejected).
-    /// Tool names are unique (test: src/types/request.rs::tests::duplicate_tool_names_rejected).
-    /// An advisor tool passes `validate_pair` (test: src/types/request.rs::tests::advisor_pair_validated_on_build); its `caching` is sendable (unchecked).
-    /// At most 4 breakpoints (test: src/types/request.rs::tests::five_breakpoints_rejected).
-    /// Every breakpoint is sendable (test: src/types/request.rs::tests::unknown_ttl_breakpoint_rejected).
-    /// No 1h breakpoint after a 5m one in render order, a missing ttl counting as 5m (test: src/types/request.rs::tests::ttl_1h_after_5m_rejected).
     pub fn validate(&self) -> Result<()> {
         let Some(last) = self.messages.last() else {
             return Err(invalid("messages must not be empty"));
@@ -287,7 +266,6 @@ impl MessagesRequest {
         Ok(())
     }
 
-    /// Sorted and deduplicated (unchecked). Contains `ADVISOR_BETA` for an Advisor tool or an advisor_tool_result block (test: src/types/request.rs::tests::required_betas_include_advisor).
     pub fn required_betas(&self) -> Vec<&'static str> {
         let mut betas = Vec::new();
         let has_tool = self.tools.iter().any(|t| matches!(t, Tool::Advisor(_)));
@@ -304,7 +282,6 @@ impl MessagesRequest {
     }
 }
 
-/// `build` runs [`MessagesRequest::validate`] (test: src/types/request.rs::tests::duplicate_tool_names_rejected).
 #[derive(Debug, Clone)]
 pub struct MessagesRequestBuilder {
     req: MessagesRequest,
@@ -331,7 +308,6 @@ impl MessagesRequestBuilder {
         self
     }
 
-    /// Sets `thinking` and `output_config.effort` (test: src/types/request.rs::tests::request_round_trips_serde).
     pub fn generation(mut self, g: GenerationConfig) -> Self {
         self.req.thinking = g.thinking();
         let oc = self.req.output_config.get_or_insert_with(Default::default);

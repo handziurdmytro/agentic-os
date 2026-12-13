@@ -42,24 +42,18 @@ lint_case() {
   expect "$1" "$2" "$(run)"
 }
 
-has_fn=$'/// I (test: src/lib.rs::tests::ok)\npub fn a() {}\nmod tests {\n    fn ok() {}\n}'
-
-lint_case "clean docs" 0 $'/// Docs.\npub fn a() {}'
-lint_case "empty doc line" 0 $'///\npub fn a() {}'
-lint_case "doctest line" 0 $'/// ```\n/// // x\n/// ```\npub fn a() {}'
+lint_case "clean code" 0 'pub fn a() {}'
 lint_case "url string" 0 'pub const U: &str = "http://x";'
 lint_case "glob string" 0 'pub const G: &str = "**/*.rs";'
+lint_case "doc comment" 1 $'/// Docs.\npub fn a() {}'
+lint_case "empty doc line" 1 $'///\npub fn a() {}'
 lint_case "plain comment" 1 $'// x\npub fn a() {}'
 lint_case "inner doc comment" 1 $'//! x\npub fn a() {}'
 lint_case "quad slash comment" 1 $'//// x\npub fn a() {}'
 lint_case "trailing comment" 1 'fn f() {} // t'
 lint_case "block comment" 1 $'/* x */\npub fn a() {}'
-lint_case "ref resolves" 0 "$has_fn"
-lint_case "ref missing fn" 1 $'/// I (test: src/lib.rs::tests::nope)\npub fn a() {}\nmod tests {\n    fn ok() {}\n}'
-lint_case "ref missing file" 1 $'/// I (test: src/missing.rs::tests::ok)\npub fn a() {}'
-lint_case "ref repo relative" 0 $'/// I (test: crates/x/tests/t.rs::it)\npub fn a() {}'
-lint_case "ref two refs" 0 $'/// I (test: src/lib.rs::tests::ok, crates/x/tests/t.rs::it)\npub fn a() {}\nmod tests {\n    fn ok() {}\n}'
-lint_case "ref malformed" 1 $'/// I (test: nonsense)\npub fn a() {}'
+lint_case "doc attribute" 1 $'#[doc = "x"]\npub fn a() {}'
+lint_case "inner doc attribute" 1 $'#![doc = "x"]\npub fn a() {}'
 
 reset
 

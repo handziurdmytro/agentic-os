@@ -2,22 +2,15 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-/// The derived order is cheapest to strongest. (unchecked)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Tier {
-    /// claude-haiku-5-5
     Haiku,
-    /// claude-sonnet-5-5
     Sonnet,
-    /// claude-opus-5-5
     Opus,
-    /// claude-fable-5-2
     Fable,
 }
 
-/// Thinking effort, sent as `output_config.effort`; the derived order is least to most effort.
-/// (unchecked)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Effort {
@@ -28,21 +21,16 @@ pub enum Effort {
     Max,
 }
 
-/// Fixed for the whole conversation (tools and top-level effort never change inside a node);
-/// `advisor`, when set, is at least as capable as `tier`. (unchecked)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ModelChoice {
     pub tier: Tier,
     pub effort: Effort,
-    /// `Some` only when the advisor tool is enabled.
     pub advisor: Option<Tier>,
 }
 
-/// `NoLlm` is the cheapest rung. (unchecked)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Rung {
-    /// Deterministic tooling only (rustfmt, rg, cargo, scripts).
     NoLlm,
     Model(ModelChoice),
 }
@@ -56,8 +44,6 @@ pub enum ModelRefError {
     EmptyModel,
 }
 
-/// Matches `^[a-z][a-z0-9-]{0,31}$`, also when deserialized.
-/// (test: src/model.rs::tests::provider_id_accepts_valid, src/model.rs::tests::provider_id_rejects_invalid, src/model.rs::tests::provider_id_deserialize_validates)
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct ProviderId(String);
@@ -100,8 +86,6 @@ impl fmt::Display for ProviderId {
     }
 }
 
-/// `model` is non-empty, also when deserialized; displayed as `provider/model`.
-/// (test: src/model.rs::tests::model_ref_display_and_validation)
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "RawModelRef")]
 pub struct ModelRef {

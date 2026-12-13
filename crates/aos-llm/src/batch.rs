@@ -17,8 +17,6 @@ use crate::{Error, Result};
 
 const BATCHES_PATH: &str = "/v1/messages/batches";
 
-/// `validate_requests` rejects a `custom_id` not matching `^[a-zA-Z0-9_-]{1,64}$` (test: src/batch.rs::tests::invalid_custom_id_rejected).
-/// It rejects a set `params.stream` (test: src/batch.rs::tests::duplicate_custom_id_rejected_before_send).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BatchRequest {
     pub custom_id: String,
@@ -50,7 +48,6 @@ pub struct RequestCounts {
     pub expired: u64,
 }
 
-/// `results_url` is informational and never requested; results are fetched from the configured base URL (test: tests/batch.rs::results_path_ignores_results_url_host).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MessageBatch {
     pub id: String,
@@ -66,16 +63,12 @@ pub struct MessageBatch {
     pub expires_at: Option<String>,
 }
 
-/// Lines come in arbitrary order; match them by `custom_id` (unchecked).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BatchResultLine {
     pub custom_id: String,
     pub result: BatchResult,
 }
 
-/// A result with an unrecognized `type` is kept whole in `Unknown` (test: src/batch.rs::tests::result_variants_and_unknown).
-/// A missing `type` does the same (unchecked).
-/// A `succeeded` result without a decodable `message` is a deserialization error, not `Unknown` (unchecked).
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 #[allow(clippy::large_enum_variant)]
@@ -128,15 +121,6 @@ impl<'de> Deserialize<'de> for BatchResult {
     }
 }
 
-/// Every request goes to the base URL of the transport (test: tests/batch.rs::create_posts_requests_with_custom_ids, tests/batch.rs::results_path_ignores_results_url_host).
-/// Every batch id is checked before it is put in a URL path (test: tests/batch.rs::invalid_batch_id_sends_nothing).
-/// `http` is private so no caller can skip `validate_requests`; the doctest below pins it.
-///
-/// ```compile_fail,E0616
-/// fn f(c: &aos_llm::batch::BatchClient) {
-///     let _ = &c.http;
-/// }
-/// ```
 #[derive(Debug)]
 pub struct BatchClient {
     http: HttpClient,
@@ -148,11 +132,6 @@ impl BatchClient {
         Self { http, ledger }
     }
 
-    /// Runs `validate_requests` before any I/O; a batch that fails it sends nothing (test: tests/batch.rs::create_posts_requests_with_custom_ids).
-    /// Fails with no I/O when the sum of the output-only worst cases (batch price) exceeds the ledger's headroom (test: tests/batch.rs::over_cap_batch_sends_nothing).
-    /// Otherwise counts the input of each request, free, and reserves the sum of the worst cases before the POST (test: tests/batch.rs::over_cap_batch_after_count_sends_no_batch, tests/batch.rs::batch_reserves_sum_of_worst_cases).
-    /// Counting is sequential and the sum is reserved in one call (unchecked).
-    /// The reservation is never settled, so it stays charged in full (test: tests/batch.rs::batch_reserves_sum_of_worst_cases).
     pub async fn create(&self, requests: &[BatchRequest]) -> Result<MessageBatch> {
         let betas = validate_requests(requests)?;
         let mut output_only = 0u64;
@@ -188,7 +167,6 @@ impl BatchClient {
             .await
     }
 
-    /// The path is built from the configured base URL, never `results_url` (test: tests/batch.rs::results_path_ignores_results_url_host).
     pub async fn results(
         &self,
         id: &str,
@@ -201,7 +179,6 @@ impl BatchClient {
         Ok(jsonl_results(bytes))
     }
 
-    /// A repeated `custom_id` is `Error::Stream` (test: tests/batch.rs::results_by_custom_id_rejects_duplicate).
     pub async fn results_by_custom_id(&self, id: &str) -> Result<HashMap<String, BatchResult>> {
         let mut lines = Box::pin(self.results(id).await?);
         let mut out = HashMap::new();
@@ -240,7 +217,6 @@ fn check_batch_id(id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Returns the union of the required beta headers, deduplicated (test: tests/batch.rs::create_sends_union_of_required_betas) and sorted (unchecked).
 fn validate_requests(requests: &[BatchRequest]) -> Result<Vec<String>> {
     if requests.is_empty() {
         return Err(invalid("a batch needs at least one request"));
@@ -275,7 +251,6 @@ struct JsonlState<S> {
     failed: bool,
 }
 
-/// Next complete line (without `\n`), or the unterminated tail once the source has ended.
 fn take_line(buf: &mut Vec<u8>, eof: bool) -> Option<Vec<u8>> {
     if let Some(pos) = buf.iter().position(|b| *b == b'\n') {
         let mut line: Vec<u8> = buf.drain(..=pos).collect();
@@ -295,9 +270,6 @@ fn parse_line(line: &[u8]) -> Result<Option<BatchResultLine>> {
         .map_err(|e| Error::decode("batch result line", &e))
 }
 
-/// Handles lines split across chunks (test: src/batch.rs::tests::jsonl_line_split_across_chunks), CRLF, blank lines and a final line without newline (test: src/batch.rs::tests::jsonl_crlf_and_final_line_without_newline).
-/// A malformed line yields `Error::Decode` without the line's text (test: src/batch.rs::tests::jsonl_crlf_and_final_line_without_newline).
-/// After the first error the stream ends (unchecked).
 fn jsonl_results<S>(bytes: S) -> impl Stream<Item = Result<BatchResultLine>> + use<S>
 where
     S: Stream<Item = Result<Bytes>>,

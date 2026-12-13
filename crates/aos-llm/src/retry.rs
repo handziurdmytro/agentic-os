@@ -4,19 +4,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::Error;
 
-/// Invariant: `base_delay <= max_delay` is expected; the delay for retry `attempt` never exceeds
-/// `max_delay` unless the server asks for more and that request is within `max_retry_after`.
-/// (test: src/retry.rs::tests::full_jitter_bounded_by_exponential_cap, src/retry.rs::tests::retry_after_above_cap_stops)
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RetryPolicy {
-    /// Retries allowed after the first attempt. (test: src/retry.rs::tests::max_retries_respected)
     pub max_retries: u32,
-    /// Jitter window of retry 0; doubles per retry.
     pub base_delay: Duration,
-    /// Cap on the jitter window.
     pub max_delay: Duration,
-    /// A server `retry-after` above this makes the error terminal for this policy.
-    /// (test: src/retry.rs::tests::retry_after_above_cap_stops)
     pub max_retry_after: Duration,
 }
 
@@ -32,12 +24,6 @@ impl Default for RetryPolicy {
 }
 
 impl RetryPolicy {
-    /// `attempt` is 0-based. None when the error is not retryable, `attempt >= max_retries`, or
-    /// the server's `retry-after` exceeds `max_retry_after`.
-    /// (test: src/retry.rs::tests::non_retryable_error_stops, src/retry.rs::tests::max_retries_respected, src/retry.rs::tests::retry_after_above_cap_stops)
-    /// A server `retry-after` is used verbatim. (test: src/retry.rs::tests::server_retry_after_honored)
-    /// Otherwise the delay is full jitter, uniform in `[0, min(max_delay, base_delay * 2^attempt)]`.
-    /// (test: src/retry.rs::tests::full_jitter_bounded_by_exponential_cap)
     pub fn next_delay(
         &self,
         attempt: u32,
@@ -92,7 +78,6 @@ mod tests {
         )
     }
 
-    /// Full jitter spreads across the window, not a fixed value at the cap.
     #[test]
     fn full_jitter_bounded_by_exponential_cap() {
         let policy = RetryPolicy {

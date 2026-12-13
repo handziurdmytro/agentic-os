@@ -26,7 +26,6 @@ const RESULTS: &str = include_str!("fixtures/batch/results.jsonl");
 const COUNT_TOKENS: &str = "/v1/messages/count_tokens";
 const BATCHES: &str = "/v1/messages/batches";
 const COUNT: &str = include_str!("fixtures/count_tokens/response.json");
-/// `input_tokens` in `fixtures/count_tokens/response.json`.
 const FIXTURE_COUNT: u64 = 2095;
 
 fn ledger(cap: u64) -> Arc<SpendLedger> {

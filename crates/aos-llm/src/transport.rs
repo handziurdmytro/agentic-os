@@ -12,14 +12,9 @@ use crate::api_error::{ResponseMeta, api_error};
 use crate::retry::RetryPolicy;
 use crate::{Error, Result};
 
-/// On this version sampling parameters are rejected. (unchecked)
 pub const ANTHROPIC_VERSION: &str = "2026-10-21";
-/// The only environment variable the key is read from. (test: src/transport.rs::tests::api_key_only_from_anthropic_api_key)
 pub const API_KEY_ENV: &str = "ANTHROPIC_API_KEY";
 
-/// The only holder of the `ANTHROPIC_API_KEY` value (kb/invariants I1). Invariant: non-empty;
-/// never serialized, cloned or displayed; `Debug` is `ApiKey(<redacted>)`; built only from
-/// [`API_KEY_ENV`]. (test: src/transport.rs::tests::api_key_debug_is_redacted, src/transport.rs::tests::api_key_only_from_anthropic_api_key, src/transport.rs::tests::empty_or_missing_key_is_error)
 pub struct ApiKey(String);
 
 impl ApiKey {
@@ -27,8 +22,6 @@ impl ApiKey {
         ApiKey::from_lookup(|name| std::env::var(name).ok())
     }
 
-    /// Calls `f` with exactly [`API_KEY_ENV`]. An empty or missing value is
-    /// [`Error::MissingApiKey`]. (test: src/transport.rs::tests::api_key_only_from_anthropic_api_key, src/transport.rs::tests::empty_or_missing_key_is_error)
     pub fn from_lookup(f: impl FnOnce(&str) -> Option<String>) -> Result<ApiKey> {
         match f(API_KEY_ENV) {
             Some(v) if !v.trim().is_empty() => Ok(ApiKey(v)),
@@ -43,12 +36,9 @@ impl std::fmt::Debug for ApiKey {
     }
 }
 
-/// Invariant: holds no secret, so `Debug` is safe. (test: src/transport.rs::tests::client_debug_has_no_key)
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClientConfig {
-    /// Scheme and host (and optional port); the key is sent only here. (unchecked)
     pub base_url: String,
-    /// Whole-request timeout. (unchecked)
     pub timeout: Duration,
     pub retry: RetryPolicy,
 }
@@ -63,19 +53,6 @@ impl Default for ClientConfig {
     }
 }
 
-/// Invariant: the key lives only in a sensitive `HeaderValue` attached per request to `base_url`;
-/// it is absent from `Debug` (test: src/transport.rs::tests::client_debug_has_no_key) and from tracing (unchecked).
-///
-/// The request methods are crate-private so that every network path goes through a client
-/// that validates and reserves spend; a bare `HttpClient` cannot send anything by itself.
-/// Pinned by the doctest below.
-///
-/// ```compile_fail,E0624
-/// async fn raw(c: aos_llm::transport::HttpClient) {
-///     let _: Result<serde_json::Value, _> =
-///         c.post_json("/v1/x", &serde_json::json!({}), &[]).await;
-/// }
-/// ```
 pub struct HttpClient {
     client: reqwest::Client,
     base_url: String,
@@ -111,9 +88,6 @@ impl HttpClient {
         })
     }
 
-    /// Contract: every occurrence of the exact key value becomes `<api-key>`; only a whole-value
-    /// match is replaced, so text holding just part of the key is returned unchanged.
-    /// (test: src/transport.rs::tests::redact_key_replaces_exact_value)
     pub fn redact_key(&self, text: &str) -> String {
         match self.key.to_str() {
             Ok(key) if !key.is_empty() => text.replace(key, "<api-key>"),
@@ -142,8 +116,6 @@ impl HttpClient {
         decode_response(resp).await
     }
 
-    /// Retries happen only until the status is received; body errors surface in the stream and
-    /// are never retried. (test: src/transport_tests.rs::stream_not_retried_after_body_started, src/transport_tests.rs::stream_retries_status_error_before_body)
     pub(crate) async fn post_stream<B: Serialize>(
         &self,
         path: &str,
@@ -165,9 +137,6 @@ impl HttpClient {
         Ok(resp.bytes_stream().map(|r| r.map_err(transport_err)))
     }
 
-    /// Returns only a 2xx response. A failed error-body read is retried only if it is a timeout or
-    /// connect failure (`Error::is_retryable`); a truncated body is not retried.
-    /// (test: src/transport_tests.rs::error_body_read_failure_not_retried)
     async fn send(
         &self,
         method: Method,
@@ -233,9 +202,6 @@ fn encode<B: Serialize>(body: &B) -> Result<Vec<u8>> {
         .map_err(|_| Error::InvalidRequest("request body is not serializable".into()))
 }
 
-/// Every reqwest error that reaches [`Error`] from this module goes through here with its URL
-/// removed, so error text never carries the request path.
-/// (test: src/transport_tests.rs::body_read_failure_has_no_url)
 fn transport_err(e: reqwest::Error) -> Error {
     Error::Transport(e.without_url())
 }
@@ -245,7 +211,6 @@ async fn decode_response<T: DeserializeOwned>(resp: reqwest::Response) -> Result
     serde_json::from_slice(&bytes).map_err(|e| Error::decode("response body", &e))
 }
 
-/// Sorted, deduplicated, comma-joined; None when empty. (test: src/transport.rs::tests::beta_header_normalizes)
 fn beta_header(betas: &[&str]) -> Option<String> {
     let mut v: Vec<&str> = betas.iter().copied().filter(|b| !b.is_empty()).collect();
     v.sort_unstable();

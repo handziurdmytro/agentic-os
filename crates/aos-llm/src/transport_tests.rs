@@ -255,9 +255,6 @@ async fn error_display_never_contains_key() {
     assert!(!format!("{e:?}").contains("SECRETKEY"));
 }
 
-/// Serves one canned response per accepted connection; the last response repeats. Counts
-/// every accepted connection. The request is read to the end of its body before the
-/// response is written, and the socket is dropped after the write.
 fn raw_server(responses: Vec<Vec<u8>>) -> (String, Arc<AtomicUsize>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
@@ -277,7 +274,6 @@ fn raw_server(responses: Vec<Vec<u8>>) -> (String, Arc<AtomicUsize>) {
     (format!("http://{addr}"), count)
 }
 
-/// Reads the request headers up to the blank line, then `Content-Length` body bytes.
 fn read_request(sock: &mut TcpStream) {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 1024];
@@ -304,8 +300,6 @@ fn read_request(sock: &mut TcpStream) {
     }
 }
 
-/// A response whose Content-Length promises `declared` body bytes but carries only `body`.
-/// The server closes the socket after it, so the client sees a truncated body.
 fn truncated_response(status: &str, declared: usize, body: &str) -> Vec<u8> {
     format!(
         "HTTP/1.1 {status}\r\nContent-Type: text/event-stream\r\nContent-Length: {declared}\r\n\
@@ -412,7 +406,6 @@ async fn stream_not_retried_after_body_started() {
     assert_eq!(connections.load(Ordering::SeqCst), 1);
 }
 
-/// The raw header value is compared because wiremock's header matcher splits on commas and never equals "a-1,b-2".
 #[tokio::test]
 async fn get_stream_sends_betas() {
     let server = MockServer::start().await;

@@ -5,8 +5,6 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-/// Unknown fields are kept in `extra` and re-serialized (test: src/tools.rs::tests::tool_definition_keeps_unknown_fields).
-/// `None` optional fields are omitted on the wire (test: src/tools.rs::tests::eager_input_streaming_omitted_unless_set).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ToolDefinition {
     pub name: String,
@@ -24,9 +22,6 @@ pub struct ToolDefinition {
 }
 
 impl ToolDefinition {
-    /// `input_schema` is stored exactly as given, with no `additionalProperties` closing unlike
-    /// [`Self::for_type`] (test: src/tools.rs::tests::new_keeps_schema_verbatim).
-    /// Strict tool use additionally needs [`Self::strict`] (test: src/tools.rs::tests::new_with_description_and_strict).
     pub fn new(name: impl Into<String>, input_schema: Value) -> Self {
         Self {
             name: name.into(),
@@ -39,8 +34,6 @@ impl ToolDefinition {
         }
     }
 
-    /// The schema derived from `T` is closed (`additionalProperties: false`) and the tool is not
-    /// strict until [`Self::strict`] is called (test: src/tools.rs::tests::schema_from_schemars_type).
     pub fn for_type<T: schemars::JsonSchema>(
         name: impl Into<String>,
         description: impl Into<String>,
@@ -69,9 +62,6 @@ impl ToolDefinition {
     }
 }
 
-/// Only `auto` and `none` exist; forced tool use (`any`, `tool`) is unrepresentable because current
-/// models reject it and deserializes to `Unknown` (test: src/tools.rs::tests::forced_tool_choice_unrepresentable).
-/// `Unknown` is never sendable (test: src/tools.rs::tests::unknown_tool_choice_not_sendable).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[non_exhaustive]
@@ -91,9 +81,6 @@ impl ToolChoice {
     }
 }
 
-/// Errors: `Error::InvalidRequest` when `block` is not a `ToolUse` block, `Error::Decode` when its
-/// input does not match `T` (test: src/tools.rs::tests::parse_tool_input_mismatch_is_decode_error).
-/// The decode error never shows the input value (test: src/tools.rs::tests::parse_tool_input_error_hides_input_value).
 pub fn parse_tool_input<T: DeserializeOwned>(block: &ContentBlock) -> Result<T> {
     match block {
         ContentBlock::ToolUse(t) => {
@@ -105,8 +92,6 @@ pub fn parse_tool_input<T: DeserializeOwned>(block: &ContentBlock) -> Result<T> 
     }
 }
 
-/// `is_error` is `Some(true)` only for failures and `None` otherwise, so the wire omits the default
-/// (test: src/tools.rs::tests::tool_result_helper_sets_is_error).
 pub fn tool_result(
     tool_use_id: impl Into<String>,
     content: impl Into<String>,

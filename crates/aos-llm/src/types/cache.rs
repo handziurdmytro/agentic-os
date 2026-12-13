@@ -1,8 +1,5 @@
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-/// `ttl` is serialized only when `Some` (test: src/types/cache.rs::tests::cache_ttl_serializes_5m_1h).
-/// An unknown kind or ttl string is kept verbatim and re-serialized unchanged
-/// (test: src/types/cache.rs::tests::unknown_kind_round_trips_verbatim, src/types/cache.rs::tests::unknown_ttl_round_trips_verbatim).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CacheControl {
     #[serde(rename = "type")]
@@ -19,15 +16,11 @@ impl CacheControl {
         }
     }
 
-    /// `false` when `kind` or `ttl` is `Unknown` (test: src/types/cache.rs::tests::cache_control_unknown_not_sendable).
     pub fn is_sendable(&self) -> bool {
         self.kind.is_sendable() && self.ttl.as_ref().is_none_or(|t| t.is_sendable())
     }
 }
 
-/// `"ephemeral"` is the only known kind; any other string is held verbatim in `Unknown` and
-/// serializes back unchanged (test: src/types/cache.rs::tests::unknown_kind_round_trips_verbatim).
-/// `Unknown` must never be sent (test: src/types/cache.rs::tests::cache_control_unknown_not_sendable).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum CacheKind {
@@ -60,10 +53,6 @@ impl<'de> Deserialize<'de> for CacheKind {
     }
 }
 
-/// `"5m"` and `"1h"` are known; any other string is held verbatim in `Unknown` and serializes
-/// back unchanged (test: src/types/cache.rs::tests::unknown_ttl_round_trips_verbatim).
-/// A non-string ttl is a deserialize error (test: src/types/cache.rs::tests::non_string_ttl_is_error).
-/// `Unknown` must never be sent (test: src/types/cache.rs::tests::cache_control_unknown_not_sendable).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum CacheTtl {

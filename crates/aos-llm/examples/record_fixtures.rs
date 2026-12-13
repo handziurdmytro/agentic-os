@@ -21,8 +21,6 @@ const LIVE_ENV: &str = "AOS_LLM_LIVE";
 const DISABLED_MESSAGE: &str = "live recording disabled: pass --live and set AOS_LLM_LIVE=1";
 const DEFAULT_OUT: &str = "target/fixture-recordings";
 
-/// Pinned at `MicroUsd(50_000)`, which covers the summed worst case of two plain calls and one tool call (test: examples/record_fixtures.rs::tests::recorder_calls_fit_the_cap).
-/// Not `SpendLimit::from_env`, so the environment cannot raise it (unchecked).
 const RECORDER_LIMIT: SpendLimit = SpendLimit {
     cap: MicroUsd(50_000),
     max_requests_per_minute: 10,
@@ -35,7 +33,6 @@ const REDACTIONS: [(&str, &str); 4] = [
     ("toolu_", "toolu_REDACTED"),
 ];
 
-/// Billed run: both `--live` and `AOS_LLM_LIVE=1` must be set, else it prints `DISABLED_MESSAGE`, exits 0 and reads neither `ANTHROPIC_API_KEY` nor the network (unchecked).
 #[tokio::main]
 async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -167,9 +164,6 @@ fn write_text(client: &MessagesClient, path: &Path, body: &str) -> Result<(), Bo
     Ok(())
 }
 
-/// Replaces the body after each `sk-ant-`, `req_`, `msg_`, `toolu_` prefix (test: examples/record_fixtures.rs::tests::redact_removes_api_key, examples/record_fixtures.rs::tests::redact_replaces_ids).
-/// A prefix glued to a preceding letter or digit is left as is (unchecked).
-/// Idempotent (test: examples/record_fixtures.rs::tests::redact_is_stable_and_idempotent).
 pub fn redact(text: &str) -> String {
     REDACTIONS
         .iter()

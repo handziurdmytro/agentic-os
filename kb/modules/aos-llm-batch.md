@@ -34,10 +34,7 @@ reservation is never settled (see open items). Cancel and list endpoints are not
   `^[a-zA-Z0-9_-]{1,64}$` and is unique; `stream` is unset (`Some(false)` is rejected too); each
   `params` passes `validate()`. Failures are `Error::InvalidRequest`. Tests:
   `batch::tests::duplicate_custom_id_rejected_before_send`, `batch::tests::invalid_custom_id_rejected`.
-- The `http` field is private (`batch.rs`, `BatchClient`). A `compile_fail,E0616` doctest on the type
-  proves that `c.http` cannot be reached from outside the crate (test: doctest on `batch::BatchClient`,
-  verified by T-0022). Callers reach the wire only through `create`, `retrieve` and `results`, so nobody
-  can post an unvalidated batch body.
+- The `http` field is private (`batch.rs`, `BatchClient`). Callers reach the wire only through `create`, `retrieve` and `results`, so nobody can post an unvalidated batch body. (Formerly pinned by a `compile_fail,E0616` doctest, removed when code comments were stripped.)
 - Batch ids in URL paths must match `[a-zA-Z0-9_-]+` (`check_batch_id`), so an id cannot add a path
   segment. Tests: `batch::tests::check_batch_id_rejects_path_characters` (rejects `""`, `../x`, `a/b`,
   `a?b`, `a#b`, `a%2Fb`, `a b`, `é`; accepts `msgbatch_01ABC-x`) and

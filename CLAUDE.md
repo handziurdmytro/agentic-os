@@ -12,7 +12,7 @@ Talk to the owner in Ukrainian. Code, comments, commits, cards and kb/ are in En
 | What | Command |
 |---|---|
 | Full gate (comment lint, fmt, clippy -D warnings, rustdoc -D warnings, tests) | `scripts/check.sh` |
-| Comment lint (no //, //!; test refs resolve) | `scripts/comment-lint.sh [paths]` |
+| Comment lint (no //, //!, ///, /*, #[doc]) | `scripts/comment-lint.sh [paths]` |
 | One crate | `cargo check -p aos-core` / `cargo test -p aos-core` |
 | Card status / validate | `scripts/task.sh status` / `scripts/task.sh validate` |
 | Start / finish a card | `scripts/task.sh start T-0001` / `scripts/task.sh done T-0001` |

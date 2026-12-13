@@ -222,7 +222,6 @@ async fn e2e_budget_cap_stops_before_send() {
     assert_eq!(run_end_reason(&evs), RunEndReason::BudgetExceeded);
 }
 
-/// The resumed call sees the prior run's spend already charged to the new ledger (ADR-0015) (test: tests/e2e.rs::e2e_resume_after_turn_limit).
 #[tokio::test]
 async fn e2e_resume_after_turn_limit() {
     let h = harness(1_000_000_000, &["read_file.sse"]).await;

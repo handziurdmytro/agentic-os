@@ -1,9 +1,5 @@
 use serde_json::Value;
 
-/// No top-level `$schema`; `additionalProperties: false` on every object schema that lacks it, including `$defs`
-/// (test: src/schema.rs::tests::strips_schema_key_and_closes_objects, src/schema.rs::tests::map_additional_properties_kept).
-/// Literal values under `default`, `const`, `enum`, `examples` are untouched, while a property named `default` is still closed
-/// (test: src/schema.rs::tests::literal_values_untouched_but_named_properties_closed).
 pub fn json_schema_for<T: schemars::JsonSchema>() -> Value {
     let mut v = serde_json::to_value(schemars::schema_for!(T)).unwrap_or(Value::Null);
     if let Some(o) = v.as_object_mut() {

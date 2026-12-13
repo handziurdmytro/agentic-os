@@ -10,7 +10,6 @@ const ALLOWED: &[&str] = &[
     "enum",
 ];
 
-/// Subset aos-llm accepts with `strict: true`: closed objects and only the allowed keywords (test: src/schema.rs::tests::rejects_open_object_and_unknown_keyword).
 pub fn check_strict_schema(schema: &Value) -> Result<(), String> {
     let obj = schema.as_object().ok_or("schema must be an object")?;
     if obj.get("type").and_then(Value::as_str) != Some("object") {

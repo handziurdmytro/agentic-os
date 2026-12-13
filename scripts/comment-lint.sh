@@ -35,48 +35,6 @@ scan() {
     sed -E "s/^([^:]+:[0-9]+):.*/\\1: $2/"
 }
 
-check_refs() {
-  local hit file rest line text m refs ref fp last target items
-  local re='\(test:[[:space:]]*([^)]*)\)'
-  local reref='^[A-Za-z0-9_./-]+\.rs(::[A-Za-z0-9_]+)+$'
-  local recrate='^(crates/[^/]+)/'
-  while IFS= read -r hit; do
-    file=${hit%%:*}
-    rest=${hit#*:}
-    line=${rest%%:*}
-    text=${rest#*:}
-    while [[ $text =~ $re ]]; do
-      m=${BASH_REMATCH[0]}
-      refs=${BASH_REMATCH[1]}
-      text=${text#*"$m"}
-      items=()
-      IFS=',' read -ra items <<<"$refs" || true
-      if [[ ${#items[@]} -eq 0 ]]; then
-        items=("")
-      fi
-      for ref in "${items[@]}"; do
-        ref=${ref//[[:space:]]/}
-        if [[ ! $ref =~ $reref ]]; then
-          echo "$file:$line: R4"
-          continue
-        fi
-        fp=${ref%%.rs::*}.rs
-        last=${ref##*::}
-        if [[ $fp == crates/* ]]; then
-          target=$fp
-        elif [[ $file =~ $recrate ]]; then
-          target=${BASH_REMATCH[1]}/$fp
-        else
-          target=$fp
-        fi
-        if [[ ! -f $target ]] || ! rg -q -e "\\bfn ${last}\\b" -- "$target"; then
-          echo "$file:$line: R4"
-        fi
-      done
-    done
-  done < <(rg -n --no-heading -H --pcre2 -g '*.rs' -e '^\s*///.*\(test: [^)]*\)' -- "${paths[@]}" || true)
-}
-
 normalize() {
   { grep -vE '^[[:space:]]*//' || true; } | tr -d '[:space:]'
 }
@@ -118,10 +76,10 @@ if [[ $mode == same ]]; then
   out=$(same_code)
 else
   out=$({
-    scan '^\s*//(?!/(?!/))' R1
+    scan '^\s*//' R1
     scan '^(?!\s*//).*\S\s+//(\s|$)' R2
     scan '^\s*/\*' R3
-    check_refs
+    scan '^\s*#!?\[doc\b' R4
   })
 fi
 

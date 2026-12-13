@@ -3,21 +3,17 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 
-/// Unknown roles deserialize to `Unknown` (test: src/types/content.rs::tests::string_content_becomes_text_block).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Role {
     User,
     Assistant,
-    /// Mid-conversation system message.
     System,
     #[serde(other)]
     Unknown,
 }
 
-/// `content` always serializes as an array; a plain-string `content` on input becomes one Text block
-/// (test: src/types/content.rs::tests::string_content_becomes_text_block).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Message {
     pub role: Role,
@@ -49,8 +45,6 @@ impl<'de> Deserialize<'de> for Message {
     }
 }
 
-/// Serialized exactly as the stored `Value`: thinking and unmodelled blocks must go back to the API
-/// unchanged (test: src/types/content.rs::tests::thinking_blocks_round_trip_unchanged, src/types/content.rs::tests::unknown_block_kept_as_raw_value).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct RawBlock(pub Value);
@@ -65,7 +59,6 @@ impl RawBlock {
     }
 }
 
-/// Unknown fields are kept in `extra` and re-serialized (test: src/types/content.rs::tests::unknown_fields_on_typed_block_preserved).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TextBlock {
     pub text: String,
@@ -77,7 +70,6 @@ pub struct TextBlock {
     pub extra: Map<String, Value>,
 }
 
-/// Unknown fields are kept in `extra` (test: src/types/content.rs::tests::unknown_fields_on_typed_block_preserved).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ImageBlock {
     pub source: Value,
@@ -87,7 +79,6 @@ pub struct ImageBlock {
     pub extra: Map<String, Value>,
 }
 
-/// Unknown fields are kept in `extra` (test: src/types/content.rs::tests::unknown_fields_on_typed_block_preserved).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ToolUseBlock {
     pub id: String,
@@ -99,7 +90,6 @@ pub struct ToolUseBlock {
     pub extra: Map<String, Value>,
 }
 
-/// Unknown fields are kept in `extra` (unchecked).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ToolResultBlock {
     pub tool_use_id: String,
@@ -121,7 +111,6 @@ fn is_empty_blocks(c: &ToolResultContent) -> bool {
     matches!(c, ToolResultContent::Blocks(b) if b.is_empty())
 }
 
-/// A string stays a string, an array stays an array (test: src/types/content.rs::tests::tool_use_and_tool_result_round_trip).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum ToolResultContent {
@@ -129,9 +118,6 @@ pub enum ToolResultContent {
     Blocks(Vec<ContentBlock>),
 }
 
-/// `Thinking`, `RedactedThinking` and `Unknown` hold the raw JSON and round-trip unchanged
-/// (test: src/types/content.rs::tests::thinking_blocks_round_trip_unchanged, src/types/content.rs::tests::unknown_block_kept_as_raw_value).
-/// Typed blocks keep unknown fields (test: src/types/content.rs::tests::unknown_fields_on_typed_block_preserved).
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum ContentBlock {
@@ -154,7 +140,6 @@ impl ContentBlock {
         })
     }
 
-    /// `None` for raw blocks (test: src/types/content.rs::tests::unknown_block_kept_as_raw_value).
     pub fn cache_control_mut(&mut self) -> Option<&mut Option<CacheControl>> {
         match self {
             Self::Text(b) => Some(&mut b.cache_control),
@@ -194,8 +179,6 @@ fn parse_typed<T: DeserializeOwned>(v: &Value) -> Result<T, serde_json::Error> {
     serde_json::from_value(v)
 }
 
-/// Hazard: serde_json messages quote the offending value, so only `missing field` names are kept and
-/// everything else is reduced to the error category (test: src/types/content.rs::tests::safe_reason_never_contains_block_content).
 fn safe_reason(err: &serde_json::Error) -> String {
     let msg = err.to_string();
     if let Some(rest) = msg.strip_prefix("missing field `")
@@ -207,9 +190,6 @@ fn safe_reason(err: &serde_json::Error) -> String {
     format!("{:?}", err.classify())
 }
 
-/// A block never fails the enclosing message: a known type whose fields do not match its typed struct
-/// becomes `Unknown(RawBlock)` with the original JSON (test: src/types/content.rs::tests::malformed_text_block_falls_back_to_raw, src/types/content.rs::tests::malformed_tool_use_falls_back_to_raw).
-/// The `warn` logs only the block type and a value-free reason (unchecked).
 impl<'de> Deserialize<'de> for ContentBlock {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let v = Value::deserialize(d)?;

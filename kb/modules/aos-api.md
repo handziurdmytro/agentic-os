@@ -19,6 +19,7 @@ Seam: binary `aos-api`; lib `ApiConfig` — `crates/aos-api/src/lib.rs`.
 - aos-kernel — Kernel
 
 ## Invariants
+- `ApiConfig.bind` is a valid `host:port` (unchecked)
 - Never returns or logs the API key (I1) (check: review)
 - No business logic; every endpoint maps onto Kernel (check: review)
 

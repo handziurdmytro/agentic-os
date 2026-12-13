@@ -7,11 +7,9 @@ use sha2::{Digest, Sha256};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Staleness {
     NotRead,
-    /// The file changed since it was last read or written by a tool.
     Changed,
 }
 
-/// Remembers a sha256 digest per file the model has read. Invariant: `check` is `NotRead` for an unread path and `Changed` when content differs from the last record (test: src/tracker.rs::tests::unread_is_not_read, src/tracker.rs::tests::changed_is_stale). In-memory per run, so it is empty after a resume and an edit then needs a fresh read (unchecked).
 #[derive(Debug, Default)]
 pub struct ReadTracker {
     seen: Mutex<HashMap<PathBuf, [u8; 32]>>,
@@ -26,7 +24,6 @@ impl ReadTracker {
         Self::default()
     }
 
-    /// Record the content `bytes` of `path` as seen (after a read or a successful write).
     pub fn record(&self, path: &Path, bytes: &[u8]) {
         let d = digest(bytes);
         let mut g = self.seen.lock().unwrap_or_else(|e| e.into_inner());

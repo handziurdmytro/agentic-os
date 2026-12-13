@@ -5,23 +5,16 @@ use serde::{Deserialize, Serialize};
 
 use crate::{ApiError, ApiErrorKind, Error};
 
-/// Upper bound on the body bytes kept as the message of a non-structured error.
-/// (test: src/api_error.rs::tests::non_json_body_falls_back_to_status)
 const MAX_FALLBACK_MESSAGE_BYTES: usize = 512;
 
-/// Invariant: `retry_after` is never negative or non-finite; it is None for an HTTP-date or a
-/// missing or unparseable header. (test: src/api_error.rs::tests::headers_request_id_retry_after_should_retry)
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResponseMeta {
     pub request_id: Option<String>,
     pub retry_after: Option<Duration>,
-    /// The `x-should-retry` header; when Some, it overrides the status-based retry rule.
     pub should_retry: Option<bool>,
 }
 
 impl ResponseMeta {
-    /// `retry-after-ms` is preferred over `retry-after` (seconds). (test: src/api_error.rs::tests::retry_after_ms_preferred_over_seconds)
-    /// A value that does not parse is ignored, never an error. (test: src/api_error.rs::tests::headers_request_id_retry_after_should_retry)
     pub fn from_headers(headers: &HeaderMap) -> Self {
         Self {
             request_id: header_str(headers, "request-id").map(str::to_owned),
@@ -45,10 +38,6 @@ fn header_secs(headers: &HeaderMap, name: &str, divisor: f64) -> Option<Duration
     Duration::try_from_secs_f64(value / divisor).ok()
 }
 
-/// `status` is None for an SSE `error` event. A body shaped `{"error":{"type":str,"message":str}}`
-/// is used as is. (test: src/api_error.rs::tests::parses_error_body_type_and_message)
-/// Any other body gives a kind derived from `status` and the body's first 512 bytes (lossy
-/// UTF-8) as message. (test: src/api_error.rs::tests::non_json_body_falls_back_to_status)
 pub fn api_error(status: Option<u16>, body: &[u8], meta: ResponseMeta) -> Error {
     let (kind, message) = match parse_structured(body) {
         Some(parsed) => parsed,

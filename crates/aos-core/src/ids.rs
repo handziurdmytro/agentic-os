@@ -43,30 +43,10 @@ macro_rules! id_type {
     };
 }
 
-id_type!(
-    /// Non-empty, also when deserialized
-    /// (test: src/ids.rs::tests::empty_id_is_rejected_on_construct_and_deserialize).
-    /// Unique within a deployment. (unchecked)
-    RequestId
-);
-id_type!(
-    /// Non-empty, also when deserialized
-    /// (test: src/ids.rs::tests::empty_id_is_rejected_on_construct_and_deserialize).
-    /// Unique within its graph. (unchecked)
-    NodeId
-);
-id_type!(
-    /// One append-only log: one node attempt or one interactive session. Non-empty, also when
-    /// deserialized (test: src/ids.rs::tests::empty_id_is_rejected_on_construct_and_deserialize).
-    /// Unique within a deployment and never reused. (unchecked)
-    SessionId
-);
-id_type!(
-    /// A fresh conversation on one model. Non-empty, also when deserialized
-    /// (test: src/ids.rs::tests::empty_id_is_rejected_on_construct_and_deserialize).
-    /// Unique within its node. (unchecked)
-    AttemptId
-);
+id_type!(RequestId);
+id_type!(NodeId);
+id_type!(SessionId);
+id_type!(AttemptId);
 
 #[cfg(test)]
 mod tests {

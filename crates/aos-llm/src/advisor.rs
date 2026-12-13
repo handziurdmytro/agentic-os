@@ -56,8 +56,6 @@ const SONNET_5_AND_HAIKU_ADVISORS: &[&str] = &[
     "claude-haiku-5-5",
 ];
 
-/// Source: Anthropic API reference, cached 2026-11-03.
-/// An executor absent from this table has no allowed advisor (test: src/advisor.rs::tests::unknown_executor_rejected).
 const PAIRINGS: &[(&str, &[&str])] = &[
     ("claude-sonnet-5-5", SONNET_55_ADVISORS),
     ("claude-fable-5-2", FABLE_MYTHOS_52_ADVISORS),
@@ -72,9 +70,6 @@ const PAIRINGS: &[(&str, &[&str])] = &[
     ("claude-haiku-5-5", SONNET_5_AND_HAIKU_ADVISORS),
 ];
 
-/// `Ok` only when the pair is in the pairing table (test: src/advisor.rs::tests::fable_52_accepts_only_fable_mythos_52, src/advisor.rs::tests::sonnet_55_accepts_opus_55).
-/// Errors are `Error::InvalidRequest` naming both ids (test: src/advisor.rs::tests::sonnet_55_rejects_opus_48_and_sonnet_5).
-/// An unknown executor is always rejected (test: src/advisor.rs::tests::unknown_executor_rejected).
 pub fn validate_pair(executor: &Model, advisor: &Model) -> Result<()> {
     let executor_id = executor.as_str();
     let advisor_id = advisor.as_str();
@@ -89,9 +84,6 @@ pub fn validate_pair(executor: &Model, advisor: &Model) -> Result<()> {
     }
 }
 
-/// True when advice comes back as opaque `advisor_redacted_result` content that must be replayed
-/// verbatim and never parsed (test: src/advisor.rs::tests::encrypted_advice_models).
-/// The block round-trips unchanged as `Unknown` (test: src/advisor.rs::tests::advisor_redacted_result_round_trips_opaque).
 pub fn advice_is_encrypted(advisor: &Model) -> bool {
     let id = advisor.as_str();
     matches!(
@@ -101,8 +93,6 @@ pub fn advice_is_encrypted(advisor: &Model) -> bool {
         || is_family_version(id, "mythos")
 }
 
-/// Matches `claude-<family>-5` and `claude-<family>-5-<minor>` only, so `claude-fable-50` does not
-/// (test: src/advisor.rs::tests::encrypted_advice_models).
 fn is_family_version(id: &str, family: &str) -> bool {
     id.strip_prefix("claude-")
         .and_then(|rest| rest.strip_prefix(family))
@@ -110,8 +100,6 @@ fn is_family_version(id: &str, family: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
 }
 
-/// Deserialization checks only `type` and `name` (test: src/advisor.rs::tests::advisor_tool_rejects_wrong_type).
-/// Hazard: the pairing is not re-checked, so re-run [`validate_pair`] before sending a deserialized value.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "AdvisorWire", into = "AdvisorWire")]
 pub struct AdvisorTool {
@@ -122,7 +110,6 @@ pub struct AdvisorTool {
 }
 
 impl AdvisorTool {
-    /// Fails when [`validate_pair`] rejects the pair (test: src/advisor.rs::tests::sonnet_55_rejects_opus_48_and_sonnet_5).
     pub fn new(executor: &Model, advisor: Model) -> Result<Self> {
         validate_pair(executor, &advisor)?;
         Ok(Self {
@@ -134,7 +121,6 @@ impl AdvisorTool {
     }
 }
 
-/// `kind` and `name` are always the fixed advisor values on output (test: src/advisor.rs::tests::advisor_tool_serializes_wire_shape).
 #[derive(Serialize, Deserialize)]
 struct AdvisorWire {
     #[serde(rename = "type")]

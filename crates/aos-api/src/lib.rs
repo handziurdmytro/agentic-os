@@ -2,7 +2,6 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Invariant: `bind` is a valid `host:port` (unchecked).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApiConfig {
     pub bind: String,

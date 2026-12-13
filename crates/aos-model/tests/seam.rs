@@ -57,7 +57,6 @@ fn request(model: &str) -> ChatRequest {
     }
 }
 
-/// Counts how many times `send` reached "I/O" (past validation and capability checks).
 struct Counting {
     id: ProviderId,
     io: AtomicUsize,

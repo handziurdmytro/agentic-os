@@ -76,7 +76,7 @@ failures; `UnsupportedSchema` by `SqliteEventLog::open`. `MemoryEventLog` return
 - Hazard: sqlx database errors carry SQLite's message only, never bound values (unchecked).
 - `open` creates schema v1 on a version-0 file (test: tests/sqlite.rs::round_trip_survives_reopen) and refuses a newer schema with `UnsupportedSchema` (test: tests/sqlite.rs::newer_schema_refused).
 - `sessions()`: every session with at least one event, ordered by session id (test: tests/sqlite.rs::sessions_lists_each_session_once).
-- `request_sessions()`: sessions whose seq 0 has kind `request_received`, newest first by seq 0 time, ties by id; `SessionInfo.last_seq` is the session's last seq (test: tests/sqlite.rs::request_sessions_lists_only_request_roots_newest_first).
+- `request_sessions()`: sessions whose seq 0 has kind `request_received`, newest first by seq 0 time, ties by id; `SessionInfo.last_seq` is the session's last seq and `started_at_unix_ms` is `at_unix_ms` of seq 0 (0 when seq 0 is missing) (test: tests/sqlite.rs::request_sessions_lists_only_request_roots_newest_first).
 - `routing_observations()`: one `RoutingObservation` per `attempt_recorded` row across sessions, ordered by session and seq. Skipped: `interrupted` attempts, legacy rows with reason `cancelled` or starting `the request spend cap` (cancel or budget stops), unknown model ids and attempts without effort. Failed agents and failed verifications count (test: tests/sqlite.rs::routing_observations_skip_interrupted_attempts)
 - `routing_sessions()`: sessions holding at least one `attempt_recorded`, ordered by id (test: tests/sqlite.rs::routing_observations_skip_interrupted_attempts)
 

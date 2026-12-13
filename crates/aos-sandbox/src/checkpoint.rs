@@ -17,9 +17,7 @@ use tokio::sync::Mutex;
 const HEAD_REF: &str = "refs/aos/head";
 const UNDO_PREFIX: &str = "refs/aos/undo/";
 const EMPTY_HOOKS: &str = "aos-empty-hooks";
-/// Bytes of git stderr kept in `Error::Git` (unchecked).
 const STDERR_CAP: usize = 4 * 1024;
-/// Valid only because `open` pins `--object-format=sha1` (unchecked).
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const FALLBACK_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
 const MODE_FILE: &str = "100644";
@@ -37,15 +35,11 @@ pub enum ChangeKind {
     Added,
     Modified,
     Deleted,
-    /// Restore left the path alone: a symlink or nested repo in a parent, or a new path that is ignored (test: tests/checkpoint.rs::symlink_not_followed, tests/checkpoint.rs::nested_git_repo_untouched, tests/checkpoint.rs::gitignored_files_untouched).
-    /// Also a file in a parent, a `.git` component, a directory leaf, a mode other than file, exec or symlink, a delete whose leaf is gone, or an I/O failure (unchecked).
     Conflict,
     #[serde(other)]
     Unknown,
 }
 
-/// `added`/`removed` count lines (test: tests/checkpoint.rs::diff_stat_lists_changes).
-/// Both are `None` for binary files and conflicts (unchecked).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileChange {
     pub path: String,
@@ -54,16 +48,12 @@ pub struct FileChange {
     pub removed: Option<u64>,
 }
 
-/// Restoring `undo` returns the workdir to its state before this restore (test: tests/checkpoint.rs::undo_returns_pre_restore_state).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RestoreOutcome {
     pub undo: String,
     pub changes: Vec<FileChange>,
 }
 
-/// Git runs with a cleared env and an empty hooks dir, so user config and hooks never apply (test: tests/checkpoint.rs::hooks_never_run).
-/// Snapshots skip ignored files, `.git` and nested repos (test: tests/checkpoint.rs::gitignored_files_untouched, tests/checkpoint.rs::nested_git_repo_untouched, tests/checkpoint.rs::workdir_git_dir_untouched).
-/// Hazard: calls are serialized per instance only; two instances on one workdir share the shadow index (unchecked).
 #[derive(Debug)]
 pub struct GitCheckpoints {
     git_dir: PathBuf,
@@ -93,8 +83,6 @@ struct Delta {
 }
 
 impl GitCheckpoints {
-    /// Refuses a `state_dir` equal to or inside the work tree with `InvalidRequest` and creates nothing then (test: tests/checkpoint.rs::state_dir_inside_workdir_refused).
-    /// One shadow repo per canonical work tree, shared by every session on it (unchecked).
     pub fn open(state_dir: &Path, work_tree: &Path) -> Result<Self> {
         let work = std::fs::canonicalize(work_tree).map_err(|e| {
             Error::InvalidRequest(format!("work tree {}: {e}", work_tree.display()))
@@ -163,7 +151,6 @@ impl GitCheckpoints {
         Ok(me)
     }
 
-    /// Each new commit's parent is the previous `refs/aos/head` (unchecked).
     pub async fn snapshot(&self) -> Result<String> {
         let _guard = self.lock.lock().await;
         let tree = self.stage_tree().await?;
@@ -175,7 +162,6 @@ impl GitCheckpoints {
         Ok(commit)
     }
 
-    /// Ids are checked as 40 or 64 lowercase hex before any git call (test: tests/checkpoint.rs::rejects_non_hex_commit).
     pub async fn diff_stat(&self, from: &str, to: &str) -> Result<Vec<FileChange>> {
         check_oid(from)?;
         check_oid(to)?;
@@ -189,7 +175,6 @@ impl GitCheckpoints {
             .collect())
     }
 
-    /// Equals the `changes` that `restore` would return for an unchanged workdir (test: tests/checkpoint.rs::plan_matches_restore).
     pub async fn plan_restore(&self, target: &str) -> Result<Vec<FileChange>> {
         check_oid(target)?;
         let _guard = self.lock.lock().await;
@@ -198,10 +183,6 @@ impl GitCheckpoints {
         Ok(planned.into_iter().map(|p| p.change).collect())
     }
 
-    /// Order: undo commit under `refs/aos/undo/<unix_ms>`, writes, deletes, then head moves to `target` (unchecked).
-    /// Deletes only paths in the head snapshot and not in `target` (test: tests/checkpoint.rs::unseen_file_survives_restore).
-    /// Hazard: never writes or deletes through a symlink, `.git` or a nested repo; such paths become `Conflict` (test: tests/checkpoint.rs::symlink_not_followed, tests/checkpoint.rs::nested_git_repo_untouched, src/checkpoint.rs::tests::path_safe_clauses).
-    /// Hazard: a parent swapped for a symlink between the check and the rename is followed (unchecked).
     pub async fn restore(&self, target: &str) -> Result<RestoreOutcome> {
         check_oid(target)?;
         let _guard = self.lock.lock().await;
@@ -645,8 +626,6 @@ fn ancestors(rel: &[u8]) -> impl Iterator<Item = &[u8]> {
         .map(move |(i, _)| &rel[..i])
 }
 
-/// Returns the outermost listed directories below the root that hold a `.git` entry (test: tests/checkpoint.rs::nested_git_repo_untouched).
-/// Never looks below a symlink or non-directory (unchecked).
 fn nested_repos(root: &Path, listing: &[&[u8]]) -> Vec<Vec<u8>> {
     let mut dirs: BTreeSet<&[u8]> = BTreeSet::new();
     for entry in listing {
@@ -780,7 +759,6 @@ fn classify(root: &Path, d: Delta, seen: &HashSet<Vec<u8>>, stats: &Stats) -> Op
     Some(p)
 }
 
-/// True iff no component is empty, `.`, `..` or `.git` (any case), every existing parent is a real directory without a `.git` entry, and the leaf is a file or symlink, or a parent or the leaf is absent and `write` holds (test: src/checkpoint.rs::tests::path_safe_clauses, tests/checkpoint.rs::symlink_not_followed, tests/checkpoint.rs::nested_git_repo_untouched).
 fn path_safe(root: &Path, rel: &[u8], write: bool) -> bool {
     let comps: Vec<&[u8]> = rel.split(|b| *b == b'/').collect();
     if comps

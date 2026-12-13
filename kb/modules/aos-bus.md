@@ -19,6 +19,7 @@ Seam: `Bus` (publish, pull, ack) — `crates/aos-bus/src/lib.rs`.
 
 ## Invariants
 - At-least-once delivery; consumers idempotent (check: M3/M7 tests)
+- `Bus::publish` ignores `BusMessage.id` and assigns it; `Bus::ack` stops redelivery of the message (unchecked)
 - An un-acked message is redelivered after its ack deadline (inferred from the `Bus::ack` contract in crates/aos-bus/src/lib.rs; no implementation yet)
 - Payload is ids/metadata only; state lives in the event log (check: review)
 

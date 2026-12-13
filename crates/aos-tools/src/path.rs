@@ -25,18 +25,6 @@ fn normalize(p: &Path) -> Option<PathBuf> {
     Some(out)
 }
 
-/// Resolve `requested` against `root` (absolute, canonical). Invariant: the result starts with
-/// `root` and no symlink on its existing part leads outside `root`, dangling links and link chains included (test: src/path.rs::tests::symlink_escape_rejected, src/path.rs::tests::dotdot_escape_rejected).
-/// A looping link is rejected as `OutsideRoot` (unchecked).
-///
-/// `.` and `..` are normalised lexically first. Then each existing component is inspected with
-/// `symlink_metadata`: a symlink must canonicalize (whole chain resolved) to a path inside
-/// `root`; a dangling or looping symlink is rejected as `OutsideRoot` (fail-safe). The walk stops
-/// at the first component that does not exist, so a new file or directory under an existing
-/// in-root directory is allowed. Any other stat error is also `OutsideRoot`.
-///
-/// Limit (TOCTOU): the check is a snapshot. A symlink created between `resolve` and the tool's
-/// open/write is followed by the OS; the sandbox, not this function, bounds that race (unchecked).
 pub fn resolve(root: &Path, requested: &str) -> Result<PathBuf, PathError> {
     if requested.is_empty() {
         return Err(PathError::Empty);

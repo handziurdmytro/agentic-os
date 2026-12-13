@@ -51,7 +51,6 @@ async fn exec_env_is_allowlisted() {
     assert_eq!(names, vec!["HOME", "LANG", "PATH", "TERM"]);
 }
 
-/// A killed-but-unreaped zombie still has /proc; the check treats state Z as gone.
 #[tokio::test]
 async fn exec_timeout_kills_process_group() {
     let (dir, sb, id) = setup().await;

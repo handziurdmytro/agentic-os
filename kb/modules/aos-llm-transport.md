@@ -68,7 +68,7 @@ T-0030 commit.
 - `HttpClient` and `ApiKey` are pub and constructible, but `post_json`, `get_json`, `post_stream` and
   `get_stream` are `pub(crate)`: outside the crate nothing can send through a bare `HttpClient`. Sends go
   through `MessagesClient` or `BatchClient`, which validate and reserve spend (ADR-0011).
-  Test: `crates/aos-llm/src/transport.rs` doctest `compile_fail,E0624` on `HttpClient`.
+  (Formerly pinned by a `compile_fail,E0624` doctest on `HttpClient`, removed when code comments were stripped.)
 - The transport tests are the in-crate module `transport::http_tests` (`src/transport_tests.rs`, 14 tests),
   so they can call the private methods. `tests/transport.rs` no longer exists.
 

@@ -24,8 +24,6 @@ fn req(argv: &[&str], timeout_secs: u64) -> ExecRequest {
     }
 }
 
-/// Creates a bwrap sandbox over a fresh tempdir; `None` (with a note on stderr) when the probe
-/// says bwrap is unavailable on this host.
 async fn setup(network: bool) -> Option<(tempfile::TempDir, LocalSandbox, SandboxId)> {
     let dir = tempfile::tempdir().unwrap();
     let sb = LocalSandbox::default();
@@ -68,7 +66,6 @@ async fn bwrap_cannot_write_outside_root() {
     assert!(entries.is_empty(), "host dir was written: {entries:?}");
 }
 
-/// A live host listener makes the check meaningful: the same connect succeeds with `network: true` (control) and fails in the empty network namespace.
 #[tokio::test]
 async fn bwrap_has_no_network() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -178,7 +175,6 @@ async fn bwrap_rejects_binding_slash_or_home() {
     }
 }
 
-/// bwrap's `--chdir` also sets PWD (the cwd inside the root); it carries nothing from the host.
 #[tokio::test]
 async fn bwrap_env_is_allowlisted_and_home_is_root() {
     let Some((dir, sb, id)) = setup(false).await else {
