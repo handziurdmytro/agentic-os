@@ -1,28 +1,73 @@
 @use "../../styles/tokens" as *;
 @use "../../styles/mixins" as *;
 
+.wrap {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.filters {
+  display: flex;
+  gap: $space-1;
+  padding: 6px $space-2;
+  border-bottom: 1px solid $border-subtle;
+  flex-wrap: wrap;
+}
+
+.filter {
+  @include button-base;
+
+  padding: 2px 8px;
+  font-size: 11px;
+  background: transparent;
+  border-color: transparent;
+  color: $text-secondary;
+}
+
+.filterActive {
+  background: $bg-elevated;
+  border-color: $border-strong;
+  color: $text-primary;
+}
+
 .pane {
   flex: 1;
   padding: $space-2;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 4px;
 
   @include panel-scroll;
 }
 
-.row {
-  display: grid;
-  grid-template-columns: 44px 128px 1fr;
-  gap: $space-2;
-  padding: 4px 8px;
-  border-radius: $radius-sm;
+.entry {
+  border: 1px solid $glass-border;
+  border-radius: $radius-md;
+  background: $bg-elevated;
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
   font-family: $font-mono;
   font-size: 11px;
+  cursor: pointer;
 
   &:hover {
-    background: $bg-hover;
+    border-color: $border-strong;
   }
+}
+
+.shellEntry {
+  border-color: $border-subtle;
+}
+
+.head {
+  display: grid;
+  grid-template-columns: 36px 110px 1fr auto;
+  gap: $space-2;
+  align-items: center;
 }
 
 .seq {
@@ -35,8 +80,38 @@
   @include truncate;
 }
 
+.shellType {
+  color: $accent-green;
+}
+
+.errType {
+  color: $accent-red;
+}
+
 .summary {
-  color: $text-secondary;
+  color: $text-primary;
 
   @include truncate;
+}
+
+.meta {
+  color: $text-muted;
+  white-space: nowrap;
+}
+
+.out {
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: $radius-sm;
+  background: $neu-surface;
+  box-shadow: $neu-pressed;
+  color: $text-secondary;
+  max-height: 160px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.stderr {
+  color: $accent-red;
 }

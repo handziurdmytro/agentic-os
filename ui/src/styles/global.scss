@@ -12,12 +12,18 @@ body,
   height: 100%;
   margin: 0;
   padding: 0;
-  background: $bg-canvas;
   color: $text-primary;
   font-family: $font-sans;
-  font-size: 13px;
-  line-height: 1.45;
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1.5;
   -webkit-font-smoothing: antialiased;
+}
+
+body {
+  background: $backdrop;
+  background-attachment: fixed;
+  background-color: $neu-surface;
 }
 
 pre,
@@ -31,4 +37,12 @@ textarea,
 button {
   font: inherit;
   color: inherit;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition: none !important;
+  }
 }

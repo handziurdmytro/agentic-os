@@ -3,15 +3,18 @@
 .panel {
   display: flex;
   flex-direction: column;
-  background: $bg-surface;
+  background: rgb(255 255 255 / 22%);
   min-height: 0;
 }
 
 .tabs {
   display: flex;
-  gap: 2px;
-  padding: 6px $space-3;
-  border-bottom: 1px solid $border-subtle;
+  gap: 4px;
+  margin: 8px $space-3;
+  padding: 4px;
+  border-radius: $radius-md;
+  background: $neu-surface;
+  box-shadow: $neu-pressed;
 }
 
 .tab {
@@ -29,7 +32,8 @@
 }
 
 .active {
-  background: $bg-elevated;
-  border-color: $border-strong;
+  background: $neu-surface;
+  box-shadow: $neu-raised-sm;
   color: $text-primary;
+  font-weight: 600;
 }

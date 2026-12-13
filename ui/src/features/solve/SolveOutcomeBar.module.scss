@@ -1,9 +1,9 @@
 @use "../../styles/tokens" as *;
+@use "../../styles/mixins" as *;
 
 .panel {
-  padding: $space-2 $space-4;
+  padding: $space-3 $space-4;
   border-bottom: 1px solid $border-subtle;
-  background: $bg-surface;
   display: flex;
   flex-direction: column;
   gap: $space-2;
@@ -16,42 +16,64 @@
   gap: $space-3;
 }
 
-.nodes {
+.summaryLeft {
   display: flex;
-  flex-wrap: wrap;
+  align-items: center;
   gap: $space-2;
 }
 
+.heading {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: $text-muted;
+}
+
+.count {
+  font-weight: 600;
+}
+
+.total {
+  color: $text-secondary;
+  font-size: 12px;
+
+  code {
+    color: $text-primary;
+    font-weight: 600;
+  }
+}
+
+.nodes {
+  display: flex;
+  gap: $space-3;
+  margin: 0;
+  padding: 2px 2px $space-2;
+  list-style: none;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
 .node {
+  flex: 0 0 220px;
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  gap: $space-1;
-  padding: 3px 8px;
-  border: 1px solid $border-subtle;
-  border-radius: $radius-md;
+  gap: 6px;
+  padding: $space-2 $space-3;
+  border: 1px solid $glass-border;
+  border-radius: $radius-lg;
   background: $bg-elevated;
+  box-shadow: 0 4px 14px rgb(20 24 34 / 8%);
   font-size: 12px;
+}
+
+.nodePassed {
+  box-shadow: 0 4px 14px rgb(20 24 34 / 8%), inset 3px 0 0 $accent-green;
 }
 
 .replaced {
   opacity: 0.45;
   text-decoration: line-through;
-}
-
-.attemptBtn {
-  border: none;
-  background: transparent;
-  color: $accent-blue;
-  font-family: $font-mono;
-  font-size: 11px;
-  cursor: pointer;
-  padding: 0 2px;
-  text-align: left;
-
-  &:hover {
-    text-decoration: underline;
-  }
 }
 
 .nodeHead {
@@ -60,8 +82,109 @@
   gap: $space-2;
 }
 
-.nodeTitle {
+.step {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: $radius-pill;
+  background: $neu-surface;
+  box-shadow: $neu-raised-sm;
+  font-size: 11px;
+  font-weight: 700;
+  color: $text-secondary;
+}
+
+.nodeId {
+  flex: 1;
+  min-width: 0;
+  font-family: $font-mono;
+  font-size: 11px;
   color: $text-muted;
+
+  @include truncate;
+}
+
+.nodeTitle {
+  display: -webkit-box;
+  min-height: 2.8em;
+  overflow: hidden;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  font-weight: 600;
+  color: $text-primary;
+  line-height: 1.4;
+}
+
+.ladder {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.waiting {
+  color: $text-muted;
+  font-size: 11px;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border: 1px solid transparent;
+  border-radius: $radius-pill;
+  font-family: $font-mono;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: box-shadow 0.15s ease, transform 0.12s ease;
+
+  &:hover {
+    box-shadow: 0 3px 10px rgb(20 24 34 / 18%);
+    transform: translateY(-1px);
+  }
+
+  @include focus-ring;
+}
+
+.haiku {
+  background: $accent-green-soft;
+  color: $accent-green;
+}
+
+.sonnet {
+  background: $accent-blue-soft;
+  color: $accent-blue;
+}
+
+.opus,
+.fable {
+  background: $accent-purple-soft;
+  color: $accent-purple;
+}
+
+.other {
+  background: $bg-hover;
+  color: $text-secondary;
+}
+
+.failed {
+  border-color: rgb(192 16 31 / 35%);
+  background: $accent-red-soft;
+  color: $accent-red;
+  text-decoration: line-through;
+  text-decoration-thickness: 1px;
+}
+
+.mark {
+  font-family: $font-sans;
+}
+
+.chipCost {
+  font-weight: 400;
+  opacity: 0.8;
 }
 
 .detail {

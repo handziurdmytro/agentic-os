@@ -7,11 +7,13 @@
   z-index: 50;
   max-width: 420px;
   padding: 10px 14px;
-  border: 1px solid $accent-red;
+  border: 1px solid $glass-border;
+  border-left: 3px solid $accent-red;
   border-radius: $radius-lg;
-  background: $bg-elevated;
+  background: $glass-bg-strong;
+  backdrop-filter: $glass-blur;
   color: $text-primary;
-  box-shadow: 0 10px 28px rgb(0 0 0 / 45%);
+  box-shadow: $glass-shadow;
   display: flex;
   align-items: center;
   gap: $space-3;

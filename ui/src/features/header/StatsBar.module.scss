@@ -1,13 +1,16 @@
 @use "../../styles/tokens" as *;
+@use "../../styles/mixins" as *;
 
 .bar {
   display: flex;
   align-items: center;
   gap: $space-5;
-  padding: 7px $space-4;
-  border-bottom: 1px solid $border-subtle;
-  background: $bg-canvas;
+  padding: 8px $space-4;
+  border-radius: $radius-lg;
+  background: rgb(255 255 255 / 38%);
+  border: 1px solid $glass-border;
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
   overflow-x: auto;
 }
 
@@ -29,4 +32,8 @@
 
 .err {
   color: $accent-red;
+}
+
+.ok {
+  color: $accent-green;
 }

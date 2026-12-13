@@ -2,23 +2,38 @@
 @use "../../styles/mixins" as *;
 
 .sidebar {
-  width: 280px;
-  min-width: 240px;
-  border-right: 1px solid $border-subtle;
-  background: $bg-surface;
+  width: 272px;
+  min-width: 230px;
+  overflow: hidden;
+
+  @include glass-panel;
+
   display: flex;
   flex-direction: column;
   min-height: 0;
 }
 
-.heading {
-  padding: 10px $space-3;
+.topBar {
+  padding: $space-2 $space-3;
   border-bottom: 1px solid $border-subtle;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: $space-2;
+}
+
+.heading {
   font-size: 11px;
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.06em;
   color: $text-muted;
+}
+
+.newBtn {
+  @include primary-button;
+
+  padding: 5px 11px;
 }
 
 .list {
@@ -56,8 +71,9 @@
 }
 
 .selected {
-  background: $bg-selected;
-  border-color: $border-strong;
+  background: $bg-elevated;
+  border-color: $glass-border;
+  box-shadow: 0 4px 14px rgb(20 24 34 / 12%), inset 3px 0 0 $ink;
 }
 
 .top {
@@ -68,7 +84,7 @@
 }
 
 .task {
-  font-weight: 500;
+  font-weight: 600;
   color: $text-primary;
 
   @include truncate;
@@ -83,8 +99,7 @@
   font-family: $font-mono;
 }
 
-.requests {
-  flex: none;
-  max-height: 35%;
-  border-bottom: 1px solid $border-subtle;
+.solve {
+  color: $accent-purple;
+  font-weight: 600;
 }

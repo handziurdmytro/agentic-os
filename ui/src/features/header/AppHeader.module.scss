@@ -7,8 +7,8 @@
   justify-content: space-between;
   gap: $space-3;
   padding: 10px $space-4;
-  border-bottom: 1px solid $border-subtle;
-  background: $bg-surface;
+
+  @include glass-panel(true);
 }
 
 .brand {
@@ -44,17 +44,9 @@
 }
 
 .primary {
-  @include button-base;
-
-  border-color: $accent-blue;
-  background: $accent-blue-soft;
-  color: $accent-blue;
+  @include primary-button;
 }
 
 .danger {
-  @include button-base;
-
-  border-color: $accent-red;
-  background: $accent-red-soft;
-  color: $accent-red;
+  @include tinted-button($accent-red, $accent-red-soft);
 }

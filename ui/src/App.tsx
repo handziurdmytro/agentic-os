@@ -1,17 +1,16 @@
 import { useCallback, useMemo, useState } from "react";
-import type { SessionEvent, SessionSummary } from "./api/types";
+import type { SessionEvent, SessionSummary, SolveOutcome } from "./api/types";
 import { Toast } from "./components/Toast/Toast";
 import { computeStats, parseJsonl } from "./domain/sessionTree";
 import { AppHeader } from "./features/header/AppHeader";
 import { StatsBar } from "./features/header/StatsBar";
-import { RoutingView } from "./features/routing/RoutingView";
 import { RollbackModal } from "./features/rollback/RollbackModal";
 import { useRollback } from "./features/rollback/useRollback";
+import { RoutingView } from "./features/routing/RoutingView";
 import { SessionSidebar } from "./features/sessions/SessionSidebar";
-import { useSessionData } from "./features/sessions/useSessionData";
+import { useSessions } from "./features/sessions/useSessions";
 import { useReplay } from "./features/timeline/useReplay";
 import { useSessionEvents } from "./features/timeline/useSessionEvents";
-import { StartModals } from "./StartModals";
 import { SessionWorkspace } from "./SessionWorkspace";
 import { useAppActions } from "./useAppActions";
 import styles from "./App.module.scss";
@@ -19,30 +18,56 @@ import styles from "./App.module.scss";
 function resolveActive(
   sessions: SessionSummary[],
   selectedId: string | null,
+  draftNew: boolean,
   hasLocalFile: boolean,
 ) {
-  if (hasLocalFile) {
+  if (draftNew || hasLocalFile) {
     return { id: null, session: null };
   }
   const id = selectedId ?? sessions[0]?.session ?? null;
   return { id, session: sessions.find((s) => s.session === id) ?? null };
 }
 
+function collectRecentDirs(sessions: SessionSummary[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const s of sessions) {
+    if (s.workdir && !seen.has(s.workdir)) {
+      seen.add(s.workdir);
+      out.push(s.workdir);
+    }
+  }
+  return out;
+}
+
+function finalCost(outcome: SolveOutcome | null, cursor: number, total: number): number | null {
+  return outcome && cursor >= total ? outcome.cost : null;
+}
+
+const SIDEBAR_KEY = "aos-sidebar-open";
+
+function useSidebarToggle() {
+  const [open, setOpen] = useState(() => window.localStorage.getItem(SIDEBAR_KEY) !== "false");
+  const toggle = useCallback(() => {
+    setOpen((prev) => {
+      window.localStorage.setItem(SIDEBAR_KEY, String(!prev));
+      return !prev;
+    });
+  }, []);
+  return [open, toggle] as const;
+}
+
 export function App() {
   const [toast, setToast] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [routingOpen, setRoutingOpen] = useState(false);
-  const [modal, setModal] = useState<"none" | "run" | "solve">("none");
+  const [draftNew, setDraftNew] = useState(false);
+  const [view, setView] = useState<"sessions" | "routing">("sessions");
+  const [sidebarOpen, toggleSidebar] = useSidebarToggle();
   const [localFile, setLocalFile] = useState<{ name: string; events: SessionEvent[] } | null>(null);
 
   const showToast = useCallback((msg: string) => setToast(msg), []);
-  const { config, sessions, offline, requests, refresh } = useSessionData(showToast);
-  const { id: effectiveId, session: activeSession } = resolveActive(
-    sessions,
-    selectedId,
-    localFile !== null,
-  );
-
+  const { config, sessions, requests, offline, refresh } = useSessions(showToast);
+  const { id: effectiveId, session: activeSession } = resolveActive(sessions, selectedId, draftNew, localFile !== null);
   const { events, approvals, rollbackPoints, solveOutcome, reload } = useSessionEvents({
     sessionId: effectiveId,
     sessionState: activeSession?.state ?? null,
@@ -52,25 +77,16 @@ export function App() {
 
   const selectSession = useCallback((id: string) => {
     setLocalFile(null);
+    setDraftNew(false);
+    setView("sessions");
     setSelectedId(id);
   }, []);
 
-  const actions = useAppActions({
-    sessionId: effectiveId,
-    onSelectSession: selectSession,
-    refreshSessions: refresh,
-    reloadEvents: reload,
-    onError: showToast,
-  });
-  const rollback = useRollback({
-    sessionId: effectiveId,
-    onRolledBack: selectSession,
-    refreshSessions: refresh,
-    onError: showToast,
-  });
-
+  const actions = useAppActions({ sessionId: effectiveId, onSelectSession: selectSession, refreshSessions: refresh, reloadEvents: reload, onError: showToast });
+  const rollback = useRollback({ sessionId: effectiveId, onRolledBack: selectSession, refreshSessions: refresh, onError: showToast });
+  const recentDirs = useMemo(() => collectRecentDirs(sessions), [sessions]);
   const allEvents = localFile ? localFile.events : events;
-  const resetKey = localFile ? localFile.name : effectiveId;
+  const resetKey = localFile ? localFile.name : (effectiveId ?? "new");
   const replay = useReplay(allEvents.length, resetKey);
   const stats = useMemo(() => computeStats(allEvents.slice(0, replay.cursor)), [allEvents, replay.cursor]);
 
@@ -80,45 +96,56 @@ export function App() {
         config={config}
         offline={offline}
         activeSession={activeSession}
-        routingOpen={routingOpen}
-        onToggleRouting={() => setRoutingOpen((open) => !open)}
-        onNewRun={() => setModal("run")}
-        onNewSolve={() => setModal("solve")}
-        onStop={actions.stop}
-        onResume={actions.resume}
-        onOpenFile={(text, name) => setLocalFile({ name, events: parseJsonl(text) })}
+        view={view}
+        sidebarOpen={sidebarOpen}
+        onToggleSidebar={toggleSidebar}
+        onToggleView={() => setView((v) => (v === "routing" ? "sessions" : "routing"))}
+        onOpenFile={(text, name) => { setView("sessions"); setDraftNew(false); setLocalFile({ name, events: parseJsonl(text) }); }}
       />
-      {routingOpen ? (
-        <RoutingView />
-      ) : (
-        <>
-      <StatsBar stats={stats} />
+      {view === "sessions" && <StatsBar stats={stats} totalCostMicroUsd={finalCost(solveOutcome, replay.cursor, allEvents.length)} />}
       <div className={styles.workspace}>
-        <SessionSidebar sessions={sessions} requests={requests} selectedId={effectiveId} onSelect={selectSession} />
-        <SessionWorkspace
-          key={resetKey ?? "empty"}
-          localFileName={localFile?.name ?? null}
-          activeSession={activeSession}
-          allEvents={allEvents}
-          cursor={replay.cursor}
-          playing={replay.playing}
-          approvals={approvals}
-          busyCallId={actions.busyCallId}
-          rollbackPoints={rollbackPoints}
-          solveOutcome={solveOutcome}
-          submitting={actions.submitting}
-          onClearLocalFile={() => setLocalFile(null)}
-          onSelectSession={selectSession}
-          onDecideApproval={(item, ok) => void actions.decideApproval(item, ok)}
-          onRequestRollback={(pt) => void rollback.request(pt)}
-          onSendMessage={actions.sendMessage}
-          onSeek={replay.seek}
-          onTogglePlay={replay.togglePlay}
-        />
+        {view === "routing" ? (
+          <RoutingView requests={[...requests.values()]} />
+        ) : (
+          <>
+            {sidebarOpen && (
+              <SessionSidebar
+                sessions={sessions}
+                requests={requests}
+                selectedId={effectiveId}
+                onNewSession={() => { setLocalFile(null); setDraftNew(true); }}
+                onSelect={selectSession}
+              />
+            )}
+            <SessionWorkspace
+              key={resetKey}
+              config={config}
+              localFileName={localFile?.name ?? null}
+              activeSession={activeSession}
+              recentDirs={recentDirs}
+              allEvents={allEvents}
+              cursor={replay.cursor}
+              playing={replay.playing}
+              approvals={approvals}
+              busyCallId={actions.busyCallId}
+              rollbackPoints={rollbackPoints}
+              solveOutcome={solveOutcome}
+              submitting={actions.submitting}
+              onClearLocalFile={() => setLocalFile(null)}
+              onSelectSession={selectSession}
+              onStartRun={actions.startRun}
+              onStartSolve={actions.startSolve}
+              onSendMessage={actions.sendMessage}
+              onStop={actions.stop}
+              onResume={actions.resume}
+              onDecideApproval={(item, ok) => void actions.decideApproval(item, ok)}
+              onRequestRollback={(pt) => void rollback.request(pt)}
+              onSeek={replay.seek}
+              onTogglePlay={replay.togglePlay}
+            />
+          </>
+        )}
       </div>
-        </>
-      )}
-      <StartModals modal={modal} config={config} actions={actions} onClose={() => setModal("none")} />
       <RollbackModal point={rollback.target} changes={rollback.changes} loading={rollback.loading} submitting={rollback.submitting} onClose={rollback.close} onConfirm={(seq, text) => void rollback.confirm(seq, text)} />
       <Toast message={toast} onDismiss={() => setToast(null)} />
     </div>

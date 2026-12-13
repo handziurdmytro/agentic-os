@@ -113,8 +113,33 @@ export type EventKind =
       undo: string | null;
     }
   | { type: "run_ended"; reason: string; detail: string | null }
-  | { type: "request_received"; request: string; text: string }
-  | { type: "node_routed"; choice: ModelChoice | null }
+  | { type: "request_received"; request: string; text: string; workdir?: string }
+  | { type: "follow_up_received"; text: string }
+  | {
+      type: "planned";
+      nodes: { id: string; title: string }[];
+      cost: number;
+      replan: boolean;
+      accepted: boolean;
+    }
+  | {
+      type: "node_routed";
+      choice: ModelChoice | null;
+      source?: string;
+      expected_cost?: number;
+      observations?: number;
+    }
+  | {
+      type: "attempt_recorded";
+      session: string;
+      model: string;
+      effort: EffortLevel | null;
+      passed: boolean;
+      cost: number;
+      reason: string;
+      complexity?: number;
+      budget?: number;
+    }
   | {
       type: "decided";
       question: string;

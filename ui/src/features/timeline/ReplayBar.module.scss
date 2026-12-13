@@ -7,7 +7,6 @@
   gap: $space-3;
   padding: $space-2 $space-4;
   border-top: 1px solid $border-subtle;
-  background: $bg-surface;
 }
 
 .btn {
@@ -16,7 +15,7 @@
 
 .slider {
   flex: 1;
-  accent-color: $accent-blue;
+  accent-color: $ink;
 }
 
 .pos {

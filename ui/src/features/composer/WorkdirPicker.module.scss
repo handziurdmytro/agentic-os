@@ -1,0 +1,27 @@
+@use "../../styles/tokens" as *;
+@use "../../styles/mixins" as *;
+
+.wrap {
+  display: flex;
+  align-items: center;
+  gap: $space-1;
+  flex: 1;
+  min-width: 220px;
+}
+
+.input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 10px;
+  font-family: $font-mono;
+  font-size: 12px;
+
+  @include input-well;
+}
+
+.browse {
+  @include button-base;
+
+  padding: 5px 9px;
+  white-space: nowrap;
+}

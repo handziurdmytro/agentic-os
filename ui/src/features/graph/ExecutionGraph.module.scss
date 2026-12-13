@@ -1,0 +1,136 @@
+@use "../../styles/tokens" as *;
+@use "../../styles/mixins" as *;
+
+.panel {
+  border-bottom: 1px solid $border-subtle;
+  display: flex;
+  flex-direction: column;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px $space-4;
+  border-bottom: 1px solid $border-subtle;
+  font-size: 11px;
+  color: $text-secondary;
+}
+
+.heading {
+  display: flex;
+  align-items: center;
+  gap: $space-2;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: $text-muted;
+}
+
+.legend {
+  display: flex;
+  align-items: center;
+  gap: $space-3;
+  color: $text-muted;
+}
+
+.toggle {
+  @include button-base;
+
+  padding: 2px 8px;
+  font-size: 11px;
+}
+
+.canvasWrap {
+  overflow: auto;
+  max-height: 240px;
+  background: rgb(233 237 245 / 45%);
+}
+
+.svg {
+  display: block;
+}
+
+.trunkEdge {
+  fill: none;
+  stroke: rgb(0 0 0 / 20%);
+  stroke-width: 1.5;
+}
+
+.branchEdge {
+  fill: none;
+  stroke: rgb(0 0 0 / 16%);
+  stroke-width: 1.25;
+  stroke-dasharray: 3 3;
+}
+
+.box {
+  fill: rgb(255 255 255 / 88%);
+  stroke: rgb(255 255 255 / 95%);
+  stroke-width: 1;
+  rx: 10;
+  filter: drop-shadow(3px 3px 5px rgb(150 164 192 / 45%));
+  transition: fill 0.12s ease, stroke 0.12s ease;
+}
+
+.nodeGroup {
+  cursor: pointer;
+  outline: none;
+
+  &:hover .box,
+  &:focus-visible .box {
+    stroke: $accent-blue;
+    fill: #fff;
+  }
+}
+
+.selectedBox {
+  fill: #f3f4f6;
+  stroke: $accent-blue;
+  stroke-width: 2;
+}
+
+.title {
+  fill: $text-primary;
+  font-family: $font-sans;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.sub {
+  fill: $text-secondary;
+  font-family: $font-mono;
+  font-size: 10px;
+}
+
+.checkpoint {
+  fill: $accent-purple;
+  font-size: 11px;
+}
+
+.ok {
+  fill: $accent-green;
+}
+
+.running {
+  fill: $accent-blue;
+}
+
+.warn {
+  fill: $accent-amber;
+}
+
+.err {
+  fill: $accent-red;
+}
+
+.muted {
+  fill: $text-muted;
+}
+
+.empty {
+  padding: $space-4;
+  text-align: center;
+  color: $text-muted;
+  font-size: 12px;
+}

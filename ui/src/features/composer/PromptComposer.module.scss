@@ -1,0 +1,75 @@
+@use "../../styles/tokens" as *;
+@use "../../styles/mixins" as *;
+
+.composer {
+  border-top: 1px solid $border-subtle;
+  background: rgb(255 255 255 / 30%);
+  padding: $space-3 $space-4;
+  display: flex;
+  flex-direction: column;
+  gap: $space-2;
+}
+
+.controls {
+  display: flex;
+  align-items: center;
+  gap: $space-2;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+
+.select {
+  padding: 6px 10px;
+  font-size: 12px;
+
+  @include input-well;
+}
+
+.check {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: $text-secondary;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.row {
+  display: flex;
+  align-items: flex-end;
+  gap: $space-2;
+}
+
+.textarea {
+  flex: 1;
+  min-height: 44px;
+  max-height: 160px;
+  padding: 10px 14px;
+  resize: vertical;
+  line-height: 1.45;
+
+  @include input-well;
+
+  border-radius: $radius-lg;
+}
+
+.send {
+  @include primary-button;
+
+  height: 44px;
+  padding: 0 $space-5;
+  border-radius: $radius-lg;
+}
+
+.danger {
+  @include tinted-button($accent-red, $accent-red-soft);
+}
+
+.statusRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: $space-3;
+  color: $text-secondary;
+  font-size: 12px;
+}

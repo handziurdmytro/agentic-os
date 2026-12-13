@@ -1,30 +1,116 @@
 @use "tokens" as *;
 
+@mixin glass-panel($strong: false) {
+  border: 1px solid $glass-border;
+  border-radius: $radius-xl;
+  background: $glass-bg;
+  box-shadow: $glass-shadow;
+  backdrop-filter: $glass-blur;
+
+  @if $strong {
+    background: $glass-bg-strong;
+  }
+
+  @supports not (backdrop-filter: blur(1px)) {
+    background: $glass-bg-strong;
+  }
+}
+
+@mixin neu-raised {
+  background: $neu-surface;
+  box-shadow: $neu-raised;
+}
+
+@mixin neu-pressed {
+  border: 1px solid transparent;
+  background: $neu-surface;
+  box-shadow: $neu-pressed;
+}
+
+@mixin focus-ring {
+  &:focus-visible {
+    outline: none;
+    box-shadow: $focus-ring;
+  }
+}
+
 @mixin button-base {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: $space-1;
-  padding: 5px 10px;
-  border: 1px solid $border-strong;
+  padding: 6px 12px;
+  border: 1px solid rgb(255 255 255 / 55%);
   border-radius: $radius-md;
-  background: $bg-elevated;
+  background: $neu-surface;
+  box-shadow: $neu-raised-sm;
   color: $text-primary;
   font-family: $font-sans;
-  font-size: 12px;
-  font-weight: 500;
+  font-size: 12.5px;
+  font-weight: 600;
   line-height: 1.3;
   cursor: pointer;
-  transition: background 0.12s ease, border-color 0.12s ease;
+  transition: box-shadow 0.16s ease, color 0.12s ease, transform 0.12s ease;
 
   &:disabled {
-    opacity: 0.45;
+    opacity: 0.5;
+    box-shadow: none;
     cursor: not-allowed;
   }
 
   &:hover:not(:disabled) {
-    background: $bg-hover;
-    border-color: $accent-blue;
+    color: $accent-blue;
+    box-shadow: $neu-raised;
+  }
+
+  &:active:not(:disabled) {
+    box-shadow: $neu-pressed;
+    transform: translateY(1px);
+  }
+
+  @include focus-ring;
+}
+
+@mixin primary-button {
+  @include button-base;
+
+  border-color: transparent;
+  background: linear-gradient(160deg, $ink-soft 0%, $ink 100%);
+  box-shadow: 0 6px 16px rgb(17 19 24 / 28%), inset 0 1px 0 rgb(255 255 255 / 18%);
+  color: #fff;
+
+  &:hover:not(:disabled) {
+    color: #fff;
+    box-shadow: 0 9px 22px rgb(17 19 24 / 36%), inset 0 1px 0 rgb(255 255 255 / 22%);
+  }
+
+  &:active:not(:disabled) {
+    box-shadow: inset 0 2px 6px rgb(0 0 0 / 25%);
+  }
+}
+
+@mixin tinted-button($color, $soft) {
+  @include button-base;
+
+  color: $color;
+
+  &:hover:not(:disabled) {
+    color: $color;
+    background: color-mix(in srgb, $neu-surface 82%, $color);
+  }
+}
+
+@mixin input-well {
+  @include neu-pressed;
+
+  border-radius: $radius-md;
+  color: $text-primary;
+  transition: box-shadow 0.16s ease;
+
+  &:focus,
+  &:focus-visible {
+    outline: none;
+    box-shadow: $neu-pressed, $focus-ring;
   }
 }
 

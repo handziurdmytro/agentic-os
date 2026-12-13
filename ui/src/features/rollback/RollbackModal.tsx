@@ -1,7 +1,6 @@
 import type { FormEvent } from "react";
 import { useState } from "react";
 import type { FileChange, RollbackPoint } from "../../api/types";
-import modalStyles from "../runs/NewRunModal.module.scss";
 import styles from "./RollbackModal.module.scss";
 
 interface RollbackModalProps {
@@ -38,16 +37,16 @@ export function RollbackModal({
   }
 
   return (
-    <div className={modalStyles.backdrop} role="dialog" aria-modal="true" aria-label="Rollback">
-      <form className={modalStyles.dialog} onSubmit={handleSubmit}>
-        <h2 className={modalStyles.title}>Rollback to #{point.seq}</h2>
-        <p className={modalStyles.note}>
-          Restores the workdir to checkpoint <code>{point.checkpoint?.slice(0, 8)}</code> and forks
-          a new session. The parent session stays unchanged.
+    <div className={styles.backdrop} role="dialog" aria-modal="true" aria-label="Rollback">
+      <form className={styles.dialog} onSubmit={handleSubmit}>
+        <h2 className={styles.title}>Rollback to #{point.seq}</h2>
+        <p className={styles.note}>
+          Restores workdir to checkpoint <code>{point.checkpoint?.slice(0, 8)}</code> and forks a
+          new session. The parent session stays untouched.
         </p>
 
         {loading ? (
-          <p className={modalStyles.note}>Computing file diff…</p>
+          <p className={styles.note}>Computing file diff…</p>
         ) : (
           <div className={styles.list}>
             {changes.length === 0 ? (
@@ -69,10 +68,10 @@ export function RollbackModal({
         )}
 
         {point.needs_message && (
-          <label className={modalStyles.field}>
+          <label className={styles.field}>
             <span>Optional follow-up message (starts immediately)</span>
             <textarea
-              className={modalStyles.textarea}
+              className={styles.textarea}
               value={text}
               onChange={(e) => setText(e.target.value)}
               placeholder="Leave empty to fork without continuing"
@@ -80,20 +79,11 @@ export function RollbackModal({
           </label>
         )}
 
-        <div className={modalStyles.actions}>
-          <button
-            type="button"
-            className={modalStyles.btn}
-            onClick={onClose}
-            disabled={submitting}
-          >
+        <div className={styles.actions}>
+          <button type="button" className={styles.btn} onClick={onClose} disabled={submitting}>
             Cancel
           </button>
-          <button
-            type="submit"
-            className={modalStyles.primary}
-            disabled={loading || submitting}
-          >
+          <button type="submit" className={styles.primary} disabled={loading || submitting}>
             {submitting ? "Rolling back…" : "Confirm Rollback"}
           </button>
         </div>

@@ -121,7 +121,11 @@ const EVENT_SUMMARIES: { [K in EventKind["type"]]: EventFormatter<K> } = {
   forked: (k) => `from ${k.parent} @ #${k.at_seq}`,
   run_ended: (k) => (k.detail ? `${k.reason}: ${truncate(k.detail, 60)}` : k.reason),
   request_received: (k) => `${k.request} · ${truncate(k.text, 64)}`,
+  follow_up_received: (k) => truncate(k.text, 72),
+  planned: (k) => `${k.replan ? "re-plan" : "plan"} · ${k.nodes.length} nodes · ${formatMicroUsd(k.cost)}`,
   node_routed: (k) => (k.choice ? `${k.choice.tier}/${k.choice.effort}` : "deterministic"),
+  attempt_recorded: (k) =>
+    `${k.model}/${k.effort ?? "default"} · ${k.passed ? "passed" : "failed"} · ${formatMicroUsd(k.cost)}`,
   decided: (k) => `${k.question} via ${k.backend} · p=${k.probability.toFixed(2)}`,
   verified: (k) => (k.passed ? "passed" : `failed: ${truncate(k.reason ?? "", 60)}`),
   unknown: () => "unknown",

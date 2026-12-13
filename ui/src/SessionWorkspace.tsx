@@ -2,23 +2,29 @@ import { useMemo, useState } from "react";
 import type {
   PendingApproval,
   RollbackPoint,
+  RunRequestPayload,
   SessionEvent,
   SessionSummary,
   SolveOutcome,
+  SolveRequestPayload,
+  UiConfig,
 } from "./api/types";
 import { LIVE_STATES } from "./api/types";
-import { buildTimeline, deriveMachineStage } from "./domain/sessionTree";
+import { buildTimeline } from "./domain/sessionTree";
 import { ApprovalBanner } from "./features/approvals/ApprovalBanner";
+import { ConversationStream } from "./features/chat/ConversationStream";
+import { PromptComposer } from "./features/composer/PromptComposer";
+import { ExecutionGraph } from "./features/graph/ExecutionGraph";
 import { DetailPanel } from "./features/inspector/DetailPanel";
 import { SolveOutcomeBar } from "./features/solve/SolveOutcomeBar";
-import { ExecutionTree } from "./features/timeline/ExecutionTree";
 import { ReplayBar } from "./features/timeline/ReplayBar";
-import { StateMachine } from "./features/timeline/StateMachine";
 import styles from "./App.module.scss";
 
 interface SessionWorkspaceProps {
+  config: UiConfig | null;
   localFileName: string | null;
   activeSession: SessionSummary | null;
+  recentDirs: string[];
   allEvents: SessionEvent[];
   cursor: number;
   playing: boolean;
@@ -29,79 +35,119 @@ interface SessionWorkspaceProps {
   submitting: boolean;
   onClearLocalFile: () => void;
   onSelectSession: (id: string) => void;
+  onStartRun: (payload: RunRequestPayload) => Promise<boolean>;
+  onStartSolve: (payload: SolveRequestPayload) => Promise<boolean>;
+  onSendMessage: (text: string) => void;
+  onStop: () => void;
+  onResume: () => void;
   onDecideApproval: (item: PendingApproval, approved: boolean) => void;
   onRequestRollback: (point: RollbackPoint) => void;
-  onSendMessage: (text: string) => void;
   onSeek: (pos: number) => void;
   onTogglePlay: () => void;
 }
 
-export function SessionWorkspace({
-  localFileName,
-  activeSession,
-  allEvents,
-  cursor,
-  playing,
-  approvals,
-  busyCallId,
-  rollbackPoints,
-  solveOutcome,
-  submitting,
-  onClearLocalFile,
-  onSelectSession,
-  onDecideApproval,
-  onRequestRollback,
-  onSendMessage,
-  onSeek,
-  onTogglePlay,
-}: SessionWorkspaceProps) {
-  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
-  const visible = useMemo(() => allEvents.slice(0, cursor), [allEvents, cursor]);
-  const nodes = useMemo(() => buildTimeline(visible), [visible]);
+function deriveSelection(
+  nodes: ReturnType<typeof buildTimeline>,
+  selectedNodeId: string | null,
+  rollbackPoints: RollbackPoint[],
+  props: Pick<SessionWorkspaceProps, "localFileName" | "activeSession">,
+) {
   const activeNode = nodes.find((n) => n.id === selectedNodeId) ?? nodes.at(-1) ?? null;
   const activeRollback = activeNode
     ? (rollbackPoints.find((p) => p.seq === activeNode.seqEnd) ?? null)
     : null;
   const canFollowUp =
-    !localFileName &&
-    activeSession !== null &&
-    !LIVE_STATES.has(activeSession.state) &&
+    !props.localFileName &&
+    props.activeSession !== null &&
+    !LIVE_STATES.has(props.activeSession.state) &&
     Boolean(rollbackPoints.at(-1)?.needs_message);
+  return { activeNode, activeRollback, canFollowUp };
+}
+
+export function SessionWorkspace(props: SessionWorkspaceProps) {
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const visible = useMemo(
+    () => props.allEvents.slice(0, props.cursor),
+    [props.allEvents, props.cursor],
+  );
+  const nodes = useMemo(() => buildTimeline(visible), [visible]);
+  const { activeNode, activeRollback, canFollowUp } = deriveSelection(
+    nodes,
+    selectedNodeId,
+    props.rollbackPoints,
+    props,
+  );
 
   return (
     <main className={styles.main}>
-      {localFileName && (
+      {props.localFileName && (
         <div className={styles.fileBanner}>
-          <span>Viewing local file: {localFileName}</span>
-          <button type="button" className={styles.clearBtn} onClick={onClearLocalFile}>
+          <span>Viewing local file: {props.localFileName}</span>
+          <button type="button" className={styles.clearBtn} onClick={props.onClearLocalFile}>
             Back to server
           </button>
         </div>
       )}
-      <ApprovalBanner approvals={approvals} busyCallId={busyCallId} onDecide={onDecideApproval} />
-      <SolveOutcomeBar outcome={solveOutcome} onSelectSession={onSelectSession} />
+
+      <ApprovalBanner
+        approvals={props.approvals}
+        busyCallId={props.busyCallId}
+        onDecide={props.onDecideApproval}
+      />
+
+      <SolveOutcomeBar outcome={props.solveOutcome} onSelectSession={props.onSelectSession} />
+
+      {nodes.length > 0 && (
+        <ExecutionGraph
+          nodes={nodes}
+          rollbackPoints={props.rollbackPoints}
+          selectedNodeId={activeNode?.id ?? null}
+          onSelect={setSelectedNodeId}
+        />
+      )}
+
       <div className={styles.split}>
         <section className={styles.left}>
-          <StateMachine stage={deriveMachineStage(visible)} />
-          <ExecutionTree nodes={nodes} selectedNodeId={activeNode?.id ?? null} onSelect={setSelectedNodeId} />
+          <ConversationStream
+            nodes={nodes}
+            rollbackPoints={props.rollbackPoints}
+            selectedNodeId={activeNode?.id ?? null}
+            onSelect={setSelectedNodeId}
+            onRollback={props.onRequestRollback}
+          />
+          {!props.localFileName && (
+            <PromptComposer
+              config={props.config}
+              activeSession={props.activeSession}
+              recentDirs={props.recentDirs}
+              canFollowUp={canFollowUp}
+              submitting={props.submitting}
+              onStartRun={props.onStartRun}
+              onStartSolve={props.onStartSolve}
+              onSendMessage={props.onSendMessage}
+              onStop={props.onStop}
+              onResume={props.onResume}
+            />
+          )}
         </section>
+
         <DetailPanel
           node={activeNode}
           events={visible}
           rollbackPoint={activeRollback}
-          canFollowUp={canFollowUp}
-          sending={submitting}
-          onRequestRollback={onRequestRollback}
-          onSendMessage={onSendMessage}
+          onRequestRollback={props.onRequestRollback}
         />
       </div>
-      <ReplayBar
-        total={allEvents.length}
-        cursor={cursor}
-        playing={playing}
-        onSeek={onSeek}
-        onTogglePlay={onTogglePlay}
-      />
+
+      {props.allEvents.length > 0 && (
+        <ReplayBar
+          total={props.allEvents.length}
+          cursor={props.cursor}
+          playing={props.playing}
+          onSeek={props.onSeek}
+          onTogglePlay={props.onTogglePlay}
+        />
+      )}
     </main>
   );
 }

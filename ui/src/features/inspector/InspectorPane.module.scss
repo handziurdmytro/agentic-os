@@ -68,9 +68,10 @@
 .pre {
   margin: 0;
   padding: $space-2 $space-3;
-  border: 1px solid $border-subtle;
+
+  @include neu-pressed;
+
   border-radius: $radius-md;
-  background: $bg-canvas;
   font-size: 12px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;

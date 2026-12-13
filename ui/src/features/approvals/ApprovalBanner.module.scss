@@ -6,7 +6,7 @@
   flex-direction: column;
   gap: $space-2;
   padding: $space-3 $space-4;
-  border-bottom: 1px solid $accent-amber;
+  border-bottom: 1px solid rgb(242 146 0 / 35%);
   background: $accent-amber-soft;
 }
 
@@ -16,9 +16,9 @@
   justify-content: space-between;
   gap: $space-3;
   padding: $space-2 $space-3;
-  border: 1px solid $border-strong;
+  border: 1px solid $glass-border;
   border-radius: $radius-md;
-  background: $bg-surface;
+  background: $bg-elevated;
 }
 
 .info {
@@ -42,7 +42,8 @@
   margin: 0;
   padding: 6px 8px;
   border-radius: $radius-sm;
-  background: $bg-canvas;
+  background: $neu-surface;
+  box-shadow: $neu-pressed;
   font-size: 11px;
   max-height: 120px;
   overflow: auto;

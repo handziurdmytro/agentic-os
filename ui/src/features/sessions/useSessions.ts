@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, api } from "../../api/client";
-import type { SessionSummary, UiConfig } from "../../api/types";
+import type { RequestSummary, SessionSummary, UiConfig } from "../../api/types";
 
 interface UseSessionsResult {
   config: UiConfig | null;
   sessions: SessionSummary[];
+  requests: Map<string, RequestSummary>;
   offline: boolean;
   refresh: () => Promise<void>;
 }
@@ -12,6 +13,7 @@ interface UseSessionsResult {
 export function useSessions(onAuthError: (msg: string) => void): UseSessionsResult {
   const [config, setConfig] = useState<UiConfig | null>(null);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
+  const [requests, setRequests] = useState<Map<string, RequestSummary>>(new Map());
   const [offline, setOffline] = useState(false);
   const authFailedRef = useRef(false);
 
@@ -34,8 +36,12 @@ export function useSessions(onAuthError: (msg: string) => void): UseSessionsResu
       return;
     }
     try {
-      const list = await api.getSessions();
+      const [list, reqs] = await Promise.all([
+        api.getSessions(),
+        api.listRequests().catch(() => [] as RequestSummary[]),
+      ]);
       setSessions(list);
+      setRequests(new Map(reqs.map((r) => [r.id, r])));
       setOffline(false);
     } catch (err) {
       handlePollError(err);
@@ -81,5 +87,5 @@ export function useSessions(onAuthError: (msg: string) => void): UseSessionsResu
     return () => window.clearInterval(id);
   }, [refresh]);
 
-  return { config, sessions, offline, refresh };
+  return { config, sessions, requests, offline, refresh };
 }

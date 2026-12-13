@@ -1,11 +1,13 @@
 @use "../../styles/tokens" as *;
+@use "../../styles/mixins" as *;
 
 .view {
   flex: 1;
   min-height: 0;
   overflow: auto;
-  padding: $space-4;
-  background: $bg-canvas;
+  padding: $space-5;
+
+  @include glass-panel;
 }
 
 .heading {
@@ -47,4 +49,90 @@
   margin: $space-4 0;
   color: $text-muted;
   font-size: 13px;
+}
+
+.kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: $space-3;
+  margin-bottom: $space-5;
+}
+
+.kpi {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: $space-3 $space-4;
+  border: 1px solid $glass-border;
+  border-radius: $radius-lg;
+  background: $bg-elevated;
+  box-shadow: 0 6px 18px rgb(20 24 34 / 8%);
+}
+
+
+.kpiLabel {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: $text-muted;
+}
+
+.kpiValue {
+  font-family: $font-mono;
+  font-size: 22px;
+  font-weight: 600;
+  color: $text-primary;
+  font-variant-numeric: tabular-nums;
+}
+
+.kpiHint {
+  font-size: 11px;
+  color: $text-muted;
+}
+
+.kpiAccent {
+  border-color: transparent;
+  background: linear-gradient(160deg, $ink-soft 0%, $ink 100%);
+  box-shadow: 0 12px 28px rgb(17 19 24 / 28%);
+
+  .kpiLabel,
+  .kpiHint,
+  .kpiValue {
+    color: #fff;
+  }
+}
+
+.passCell {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: $space-2;
+}
+
+.barTrack {
+  width: 72px;
+  height: 6px;
+  border-radius: $radius-pill;
+  background: $neu-surface;
+  box-shadow: inset 1px 1px 3px $neu-dark, inset -1px -1px 3px $neu-light;
+  overflow: hidden;
+}
+
+.barFill {
+  display: block;
+  height: 100%;
+  border-radius: $radius-pill;
+}
+
+.barOk {
+  background: $accent-green;
+}
+
+.barWarn {
+  background: #e08a00;
+}
+
+.barErr {
+  background: $accent-red;
 }
