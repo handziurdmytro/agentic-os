@@ -190,7 +190,7 @@ fn usd(cost: MicroUsd) -> String {
     format!("${:.4}", cost.0 as f64 / 1_000_000.0)
 }
 
-fn write_table(out: &mut impl Write, header: &[&str], rows: &[Vec<String>]) {
+pub(crate) fn write_table(out: &mut impl Write, header: &[&str], rows: &[Vec<String>]) {
     let mut widths: Vec<usize> = header.iter().map(|h| h.len()).collect();
     for row in rows {
         for (w, cell) in widths.iter_mut().zip(row) {

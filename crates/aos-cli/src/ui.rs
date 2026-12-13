@@ -778,6 +778,39 @@ impl UiState {
         Ok(crate::stats::report(&observations))
     }
 
+    async fn kb_view(&self, workdir: &str) -> Result<crate::kbview::KbView, UiError> {
+        let workdir = PathBuf::from(workdir);
+        let db = self.db.clone();
+        tokio::task::spawn_blocking(move || crate::kbview::KbView::open(&workdir, &db))
+            .await
+            .map_err(internal)?
+            .map_err(UiError::from)
+    }
+
+    pub async fn kb_listing(&self, workdir: &str) -> Result<crate::kbview::KbListing, UiError> {
+        Ok(self.kb_view(workdir).await?.listing())
+    }
+
+    pub async fn kb_search(
+        &self,
+        workdir: &str,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<crate::kbview::KbSearchRow>, UiError> {
+        Ok(self.kb_view(workdir).await?.search(query, limit)?)
+    }
+
+    pub async fn kb_entry(
+        &self,
+        workdir: &str,
+        id: &str,
+    ) -> Result<crate::kbview::KbEntryText, UiError> {
+        self.kb_view(workdir)
+            .await?
+            .entry(id)?
+            .ok_or_else(|| UiError::NotFound(format!("unknown kb entry '{id}'")))
+    }
+
     pub fn stop(&self, session: &str) -> Result<(), UiError> {
         match lock(&self.live).get(session) {
             Some(l) => {

@@ -270,6 +270,67 @@ async fn stats(State(st): State<Arc<UiState>>) -> ApiResult {
     Ok(json_with(StatusCode::OK, st.stats().await?))
 }
 
+#[derive(Deserialize)]
+struct KbWorkdir {
+    workdir: String,
+}
+
+#[derive(Deserialize)]
+struct KbSearch {
+    workdir: String,
+    q: String,
+    #[serde(default = "kb_default_limit")]
+    limit: usize,
+}
+
+#[derive(Deserialize)]
+struct KbEntryQuery {
+    workdir: String,
+    id: String,
+}
+
+fn kb_default_limit() -> usize {
+    10
+}
+
+const KB_MAX_LIMIT: usize = 100;
+
+fn kb_query<T>(q: Result<Query<T>, QueryRejection>) -> Result<T, UiError> {
+    q.map(|Query(v)| v)
+        .map_err(|e| UiError::BadRequest(e.body_text()))
+}
+
+async fn kb_list(
+    State(st): State<Arc<UiState>>,
+    q: Result<Query<KbWorkdir>, QueryRejection>,
+) -> ApiResult {
+    let q = kb_query(q)?;
+    Ok(json_with(StatusCode::OK, st.kb_listing(&q.workdir).await?))
+}
+
+async fn kb_search(
+    State(st): State<Arc<UiState>>,
+    q: Result<Query<KbSearch>, QueryRejection>,
+) -> ApiResult {
+    let q = kb_query(q)?;
+    let limit = q.limit.min(KB_MAX_LIMIT);
+    Ok(json_with(
+        StatusCode::OK,
+        st.kb_search(&q.workdir, &q.q, limit).await?,
+    ))
+}
+
+async fn kb_entry(
+    State(st): State<Arc<UiState>>,
+    q: Result<Query<KbEntryQuery>, QueryRejection>,
+) -> ApiResult {
+    let q = kb_query(q)?;
+    Ok(json_with(
+        StatusCode::OK,
+        st.kb_entry(&q.workdir, &q.id).await?,
+    ))
+}
+
 async fn stop(
     State(st): State<Arc<UiState>>,
     id: Result<Path<String>, PathRejection>,
@@ -380,6 +441,9 @@ pub fn router(state: Arc<UiState>) -> Router {
         .route("/api/requests/{id}", get(request))
         .route("/api/requests/{id}/message", post(follow_up))
         .route("/api/stats", get(stats))
+        .route("/api/kb", get(kb_list))
+        .route("/api/kb/search", get(kb_search))
+        .route("/api/kb/entry", get(kb_entry))
         .route("/api/approvals", get(approvals))
         .route("/api/approvals/{session}/{call_id}", post(decide))
         .fallback(not_found)

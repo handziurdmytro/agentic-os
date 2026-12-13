@@ -14,6 +14,10 @@ aos resume <SESSION> [--max-turns 30] [--db PATH] [--sandbox bwrap|none] [--ro-p
 aos events <SESSION> [--db PATH]
 aos stats [--db PATH] [--json]
 aos stats import <DB>... [--db PATH]
+aos kb list [--json] [--workdir DIR] [--db PATH]
+aos kb search <QUERY> [--limit 10] [--json] [--workdir DIR] [--db PATH]
+aos kb show <ID> [--workdir DIR] [--db PATH]
+aos kb path [--workdir DIR] [--db PATH]
 aos solve <REQUEST> --workdir <DIR> [--planner-model ID] [--judge jev|model|none] [--router policy|stats] [--no-context] [--no-librarian] [--db PATH]
         [--sandbox bwrap|none] [--ro-path PATH]... [--network] [--allow-cmd PREFIX]...
 aos solve --follow-up <REQUEST_ID> <MESSAGE> [same options, no --workdir]
@@ -69,6 +73,17 @@ writes into the repository's `kb/`.
 
 `--no-context` (or `"context": false` in the `POST /api/solve` and follow-up bodies) runs every
 attempt without a pack, for A/B comparisons of cost per verified task (ADR-0022).
+
+### Reading the knowledge base
+
+`aos kb` shows what the context packs draw on, for the project in `--workdir` (default the current
+directory): the repository's `kb/` (root `repo`, read-only) and the learned KB (root `learned`).
+`aos kb list` prints id, type, root, status, last_verified and a summary cut to 80 characters,
+repo entries first; `--json` prints `{learned_dir, entries}`. `aos kb search <QUERY>` prints the best
+`--limit` hits (default 10) with score and root. `aos kb show <ID>` prints the entry's file path and its
+full markdown. `aos kb path` prints the learned KB directory, so you can open or edit its files;
+nothing under `aos kb` writes. A project without learned entries prints a "no learned entries" line.
+`aos ui` serves the same data at `GET /api/kb`, `/api/kb/search` and `/api/kb/entry`.
 
 ### Lessons (librarian)
 

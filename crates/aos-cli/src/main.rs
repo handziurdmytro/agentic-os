@@ -4,6 +4,7 @@ use std::sync::Arc;
 use aos_cli::app::{self, AppError, Deps, RunOpts, SandboxConfig};
 use aos_cli::approve::TerminalApprover;
 use aos_cli::args::{Cli, Command, StatsCommand};
+use aos_cli::kbview;
 use aos_cli::solve::{self, SolveRunOpts};
 use aos_cli::stats;
 use aos_cli::ui::{self, ProviderDeps, ProviderFactory, UiState};
@@ -158,6 +159,11 @@ async fn dispatch(cli: Cli) -> Result<i32, Failure> {
                 0
             }
         },
+        Command::Kb(a) => {
+            let db = db_path(a.command.target().db.clone())?;
+            kbview::run(&a.command, &db, &mut out)?;
+            0
+        }
         Command::Events(a) => {
             let db = db_path(a.db)?;
             app::print_events(&a.session, &db, &mut out).await?

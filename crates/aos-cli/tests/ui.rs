@@ -1216,3 +1216,155 @@ fn solve_and_follow_up_bodies_default_context_on() {
         serde_json::from_value(json!({"text": "x", "librarian": false})).unwrap();
     assert!(!quiet.librarian);
 }
+
+fn kb_markdown(id: &str, summary: &str) -> String {
+    format!(
+        "---\nid: {id}\ntype: gotcha\ntitle: {id}\nsummary: {summary}\ntags: [lesson]\nrelated: []\nsources: [src/lib.rs]\nstatus: active\nconfidence: inferred\nlast_verified: 2026-12-13@abc1234\n---\n# {id}\n\nBody of {id} about zebras.\n"
+    )
+}
+
+async fn kb_ui() -> (Ui, std::path::PathBuf, std::path::PathBuf) {
+    let ui = start(SandboxChoice::None).await;
+    let work = ui.work.path().canonicalize().unwrap();
+    std::fs::create_dir_all(work.join("kb")).unwrap();
+    std::fs::write(
+        work.join("kb/repo-fact.md"),
+        kb_markdown("repo-fact", "a fact from the repository"),
+    )
+    .unwrap();
+    let db = ui._state.path().join("events.db");
+    let learned = aos_cli::kbview::learned_dir_for(&work, &db).unwrap();
+    std::fs::create_dir_all(&learned).unwrap();
+    let kb = aos_kb::DirKb::open(vec![aos_kb::KbRoot {
+        path: learned.clone(),
+        writable: true,
+    }])
+    .unwrap();
+    let id = aos_kb::KnowledgeBase::propose(
+        &kb,
+        aos_kb::KbProposal {
+            path: "gotchas/learned-fact.md".into(),
+            markdown: kb_markdown("learned-fact", "a learned fact"),
+        },
+    )
+    .await
+    .unwrap();
+    aos_kb::KnowledgeBase::commit(&kb, &id).await.unwrap();
+    (ui, work, learned)
+}
+
+async fn get_query(ui: &Ui, path: &str, query: &[(&str, &str)]) -> (StatusCode, Value) {
+    let url = reqwest::Url::parse_with_params(&format!("{}{path}", ui.base), query).unwrap();
+    let r = ui
+        .client
+        .get(url)
+        .header("x-aos-token", &ui.token)
+        .send()
+        .await
+        .unwrap();
+    let status = r.status();
+    (status, r.json().await.unwrap_or(Value::Null))
+}
+
+#[tokio::test]
+async fn kb_routes_list_search_and_show_entries() {
+    let (ui, work, learned) = kb_ui().await;
+    let w = work.to_str().unwrap();
+    let (st, v) = get_query(&ui, "/api/kb", &[("workdir", w)]).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["learned_dir"], learned.to_str().unwrap());
+    let entries = v["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0]["id"], "repo-fact");
+    assert_eq!(entries[0]["root"], "repo");
+    assert_eq!(entries[0]["type"], "gotcha");
+    assert_eq!(entries[0]["status"], "active");
+    assert_eq!(entries[0]["last_verified"], "2026-12-13@abc1234");
+    assert_eq!(entries[0]["tags"], json!(["lesson"]));
+    assert_eq!(entries[1]["id"], "learned-fact");
+    assert_eq!(entries[1]["root"], "learned");
+
+    let (st, v) = get_query(
+        &ui,
+        "/api/kb/search",
+        &[("workdir", w), ("q", "zebras"), ("limit", "1")],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v.as_array().unwrap().len(), 1);
+    assert!(v[0]["score"].as_f64().unwrap() > 0.0);
+    assert!(v[0]["summary"].is_string());
+    let (_, v) = get_query(&ui, "/api/kb/search", &[("workdir", w), ("q", "learned")]).await;
+    assert_eq!(v[0]["id"], "learned-fact");
+    assert_eq!(v[0]["root"], "learned");
+
+    let (st, v) = get_query(
+        &ui,
+        "/api/kb/entry",
+        &[("workdir", w), ("id", "learned-fact")],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["id"], "learned-fact");
+    assert_eq!(v["root"], "learned");
+    assert_eq!(
+        v["path"],
+        learned.join("gotchas/learned-fact.md").to_str().unwrap()
+    );
+    assert_eq!(
+        v["markdown"].as_str().unwrap(),
+        kb_markdown("learned-fact", "a learned fact")
+    );
+}
+
+#[tokio::test]
+async fn kb_routes_reject_bad_workdir_and_unknown_ids() {
+    let (ui, work, _) = kb_ui().await;
+    let w = work.to_str().unwrap();
+    let missing = work.join("nope");
+    let missing = missing.to_str().unwrap();
+    for (path, query) in [
+        ("/api/kb", vec![("workdir", missing)]),
+        ("/api/kb/search", vec![("workdir", missing), ("q", "x")]),
+        ("/api/kb/entry", vec![("workdir", missing), ("id", "x")]),
+    ] {
+        let (st, v) = get_query(&ui, path, &query).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{path}: {v}");
+    }
+    let state_dir = ui._state.path().to_str().unwrap();
+    let (st, _) = get_query(&ui, "/api/kb", &[("workdir", state_dir)]).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _) = get_query(&ui, "/api/kb", &[]).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _) = get_query(&ui, "/api/kb/search", &[("workdir", w)]).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, v) = get_query(&ui, "/api/kb/entry", &[("workdir", w), ("id", "ghost")]).await;
+    assert_eq!(st, StatusCode::NOT_FOUND, "{v}");
+}
+
+#[tokio::test]
+async fn kb_routes_need_the_token_and_are_read_only() {
+    let (ui, work, _) = kb_ui().await;
+    let w = work.to_str().unwrap();
+    for path in ["/api/kb", "/api/kb/search", "/api/kb/entry"] {
+        let url = reqwest::Url::parse_with_params(
+            &format!("{}{path}", ui.base),
+            [("workdir", w), ("q", "x"), ("id", "x")],
+        )
+        .unwrap();
+        let r = ui.client.get(url).send().await.unwrap();
+        assert_eq!(r.status(), StatusCode::UNAUTHORIZED, "{path}");
+    }
+    let (st, _) = ui.post("/api/kb", json!({})).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn kb_listing_of_a_fresh_workdir_is_empty() {
+    let ui = start(SandboxChoice::None).await;
+    let w = ui.work.path().to_str().unwrap().to_owned();
+    let (st, v) = get_query(&ui, "/api/kb", &[("workdir", &w)]).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["entries"], json!([]));
+    assert!(!ui._state.path().join("kb").exists());
+}

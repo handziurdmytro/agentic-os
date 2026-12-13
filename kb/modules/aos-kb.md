@@ -82,3 +82,4 @@ in `crates/aos-kb/src/lib.rs`. Implementation: `DirKb` in `src/dir.rs`. Parser: 
 - 2026-12-13: `Frontmatter` gained optional `decision` (ADRs); status and confidence stay strings validated by
   the parser. `Error::Unimplemented` was removed; `Error` stays `#[non_exhaustive]`.
 - 2026-12-13: `KnowledgeBase` gained `get` and `list`; the only implementor is `DirKb`.
+- 2026-12-13 (M5 part E): `DirKb::root_of(id)` returns the `KbRoot` an entry was loaded from (by path prefix), so `aos kb` and `GET /api/kb` can label entries `repo` or `learned` (test: crates/aos-kb/tests/kb.rs::root_of_names_the_root_an_entry_came_from).

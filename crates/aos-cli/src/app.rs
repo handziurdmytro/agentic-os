@@ -53,6 +53,8 @@ pub enum AppError {
     Spend(#[from] SpendError),
     #[error(transparent)]
     Kernel(#[from] aos_kernel::Error),
+    #[error(transparent)]
+    Kb(#[from] aos_kb::Error),
     #[error("budget exhausted: session already spent {spent} of {cap}")]
     BudgetExhausted { spent: String, cap: String },
 }

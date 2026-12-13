@@ -317,3 +317,26 @@ async fn invalid_markdown_is_refused_and_nothing_is_written() {
     assert!(matches!(r, Err(Error::Invalid { .. })));
     assert!(!dir.path().join("kb/bad.md").exists());
 }
+
+#[test]
+fn root_of_names_the_root_an_entry_came_from() {
+    let first = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    fs::write(first.path().join("one.md"), md("one", "One", "Body.")).unwrap();
+    fs::write(second.path().join("two.md"), md("two", "Two", "Body.")).unwrap();
+    let kb = DirKb::open(vec![
+        KbRoot {
+            path: first.path().to_path_buf(),
+            writable: false,
+        },
+        KbRoot {
+            path: second.path().to_path_buf(),
+            writable: true,
+        },
+    ])
+    .unwrap();
+    assert_eq!(kb.root_of("one").unwrap().path, first.path());
+    assert!(!kb.root_of("one").unwrap().writable);
+    assert_eq!(kb.root_of("two").unwrap().path, second.path());
+    assert!(kb.root_of("missing").is_none());
+}

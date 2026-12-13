@@ -82,6 +82,11 @@ impl DirKb {
         lock(&self.state).entries.get(id).cloned()
     }
 
+    pub fn root_of(&self, id: &str) -> Option<&KbRoot> {
+        let path = lock(&self.state).entries.get(id)?.path.clone();
+        self.roots.iter().find(|r| path.starts_with(&r.path))
+    }
+
     pub fn list_entries(&self) -> Vec<Frontmatter> {
         lock(&self.state)
             .entries

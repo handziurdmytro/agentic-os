@@ -6,6 +6,7 @@ pub mod app;
 pub mod approve;
 pub mod args;
 pub mod context;
+pub mod kbview;
 pub mod render;
 pub mod solve;
 pub mod stats;

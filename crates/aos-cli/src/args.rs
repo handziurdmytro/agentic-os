@@ -33,6 +33,85 @@ pub enum Command {
         about = "Routing statistics: buckets and router picks; `import` copies attempts from other event databases"
     )]
     Stats(StatsArgs),
+    #[command(
+        about = "Read the knowledge base AOS uses for a workdir: the repository kb/ (read-only) and the learned kb"
+    )]
+    Kb(KbArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct KbTarget {
+    #[arg(
+        long,
+        default_value = ".",
+        help = "Project directory; selects <workdir>/kb and the learned kb of this project"
+    )]
+    pub workdir: PathBuf,
+    #[arg(long, help = "Event database; defaults to the per-user one")]
+    pub db: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub struct KbArgs {
+    #[command(subcommand)]
+    pub command: KbCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum KbCommand {
+    #[command(about = "List entries: id, type, root, status, last_verified, summary")]
+    List(KbListArgs),
+    #[command(about = "Search entries by text")]
+    Search(KbSearchArgs),
+    #[command(about = "Print the full markdown of one entry and its file path")]
+    Show(KbShowArgs),
+    #[command(about = "Print the directory of the learned kb of the workdir")]
+    Path(KbPathArgs),
+}
+
+impl KbCommand {
+    pub fn target(&self) -> &KbTarget {
+        match self {
+            KbCommand::List(a) => &a.target,
+            KbCommand::Search(a) => &a.target,
+            KbCommand::Show(a) => &a.target,
+            KbCommand::Path(a) => &a.target,
+        }
+    }
+}
+
+#[derive(Debug, Args)]
+pub struct KbListArgs {
+    #[command(flatten)]
+    pub target: KbTarget,
+    #[arg(long, help = "Print the entries as JSON")]
+    pub json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct KbSearchArgs {
+    #[arg(help = "Search text")]
+    pub query: String,
+    #[arg(long, default_value_t = 10, help = "Most hits to print")]
+    pub limit: usize,
+    #[command(flatten)]
+    pub target: KbTarget,
+    #[arg(long, help = "Print the hits as JSON")]
+    pub json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct KbShowArgs {
+    #[arg(help = "Entry id")]
+    pub id: String,
+    #[command(flatten)]
+    pub target: KbTarget,
+}
+
+#[derive(Debug, Args)]
+pub struct KbPathArgs {
+    #[command(flatten)]
+    pub target: KbTarget,
 }
 
 #[derive(Debug, Args)]
@@ -353,6 +432,42 @@ mod tests {
             Cli::try_parse_from(["aos", "solve", "--follow-up", "r", "x", "--workdir", "/w"])
                 .is_err()
         );
+    }
+
+    #[test]
+    fn kb_parses() {
+        let cli = Cli::try_parse_from(["aos", "kb", "list", "--json"]).unwrap();
+        let Command::Kb(k) = cli.command else {
+            panic!("expected kb");
+        };
+        let KbCommand::List(l) = &k.command else {
+            panic!("expected list");
+        };
+        assert!(l.json);
+        assert_eq!(k.command.target().workdir, PathBuf::from("."));
+        let cli = Cli::try_parse_from([
+            "aos",
+            "kb",
+            "search",
+            "retry",
+            "--limit",
+            "3",
+            "--workdir",
+            "/w",
+            "--db",
+            "/d",
+        ])
+        .unwrap();
+        let Command::Kb(k) = cli.command else {
+            panic!("expected kb");
+        };
+        let KbCommand::Search(s) = &k.command else {
+            panic!("expected search");
+        };
+        assert_eq!((s.query.as_str(), s.limit), ("retry", 3));
+        assert_eq!(k.command.target().db, Some(PathBuf::from("/d")));
+        assert!(Cli::try_parse_from(["aos", "kb", "show"]).is_err());
+        assert!(Cli::try_parse_from(["aos", "kb"]).is_err());
     }
 
     #[test]
