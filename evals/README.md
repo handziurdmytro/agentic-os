@@ -13,12 +13,12 @@ to test the checks) and `summary.sh` exist. The acceptance test of protocol step
 ```
 cargo build -p aos-cli
 evals/run.sh --arm reference --tasks E01,E02,E04
-evals/run.sh --arm aos --tasks E01,E02,E04 --n 1 --run-cap-usd 0.50 --budget-usd 1.50          # dry run: prints the plan
-evals/run.sh --arm aos --tasks E01,E02,E04 --n 1 --run-cap-usd 0.50 --budget-usd 1.50 --live  # spends money
+evals/run.sh --arm aos --tasks E01,E02,E04 --n 1 --run-cap-usd 0.70 --budget-usd 1.50          # dry run: prints the plan
+evals/run.sh --arm aos --tasks E01,E02,E04 --n 1 --run-cap-usd 0.70 --budget-usd 1.50 --live  # spends money
 evals/summary.sh evals/results/<date>-aos.jsonl
 ```
 
-Flags: `--run-cap-usd` (default 0.50) is the hard cap of every single run (`AOS_MAX_SPEND_USD` for
+Flags: `--run-cap-usd` (default 0.70) is the hard cap of every single run (`AOS_MAX_SPEND_USD` for
 `aos`, `--max-budget-usd` for `claude`). `--budget-usd` (default 2.00) is the total: the loop stops
 before a run when the spent total plus one run cap would exceed it, so the total stays within the
 budget (`claude --max-budget-usd` checks between turns, so a baseline run can pass its cap slightly). The loop goes run index outer, tasks inner, so an early stop still covers the tasks evenly.
@@ -30,7 +30,7 @@ Recommended $2 plan (all ten tasks):
 
 ```
 evals/run.sh --arm reference --tasks E01,E02,E03,E04,E05,E06,E07,E08,E09,E10
-evals/run.sh --arm aos --tasks E01,E02,E03,E04,E05,E06,E07,E08,E09,E10 --n 2 --run-cap-usd 0.50 --budget-usd 0.80 --live
+evals/run.sh --arm aos --tasks E01,E02,E03,E04,E05,E06,E07,E08,E09,E10 --n 1 --run-cap-usd 0.70 --budget-usd 1.40 --live
 evals/run.sh --arm baseline-opus --tasks E01,E02,E03,E04,E05,E06,E07,E08,E09,E10 --n 1 --run-cap-usd 0.30 --budget-usd 1.20 --live
 evals/summary.sh evals/results/<date>-aos.jsonl evals/results/<date>-baseline-opus.jsonl
 ```

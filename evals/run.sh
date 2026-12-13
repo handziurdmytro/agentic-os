@@ -7,12 +7,12 @@ arm=""
 tasks="E01,E02,E04"
 n=1
 budget="2.00"
-cap="0.50"
+cap="0.70"
 live=0
 rescore=""
 
 usage() {
-  echo "usage: evals/run.sh --arm aos|baseline-opus|reference [--tasks E01,E02,E04] [--n 1] [--run-cap-usd 0.50] [--budget-usd 2.00] [--live] [--rescore results/<file>.jsonl]" >&2
+  echo "usage: evals/run.sh --arm aos|baseline-opus|reference [--tasks E01,E02,E04] [--n 1] [--run-cap-usd 0.70] [--budget-usd 2.00] [--live] [--rescore results/<file>.jsonl]" >&2
   exit 2
 }
 
@@ -46,8 +46,8 @@ arm_cmd() {
   esac
 }
 
-if [ "$arm" = "aos" ] && awk -v c="$cap" 'BEGIN { exit !(c < 0.50) }'; then
-  echo "warning: \$$cap per run is below \$0.50; aos reserves the worst case of each call (16000 output tokens, about \$0.35 on opus, \$0.18 on sonnet) before sending, so escalated attempts stop with budget_exceeded. Unused reservation is not spent." >&2
+if [ "$arm" = "aos" ] && awk -v c="$cap" 'BEGIN { exit !(c < 0.70) }'; then
+  echo "warning: \$$cap per run is below \$0.70; aos reserves the worst case of each call before sending (16000 output tokens plus the rung's context input, about \$0.58 on opus, \$0.26 on sonnet), so an escalation to opus after a few cents of spend stops with budget_exceeded. Unused reservation is not spent." >&2
 fi
 
 if [ "$live" -eq 0 ] && [ "$arm" != "reference" ] && [ -z "$rescore" ]; then
