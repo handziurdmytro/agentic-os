@@ -1,0 +1,52 @@
+version: '3'
+
+env:
+  CARGO_BUILD_JOBS: '2'
+
+vars:
+  AOS: target/debug/aos-cli
+
+tasks:
+  default:
+    cmds:
+      - task --list
+
+  ui:install:
+    desc: Install frontend dependencies when node_modules is missing
+    dir: ui
+    status:
+      - test -d node_modules
+    cmds:
+      - npm ci
+
+  ui:build:
+    desc: Build the frontend into ui/viewer.html, which the binary embeds
+    dir: ui
+    deps: [ui:install]
+    cmds:
+      - npm run build
+
+  build:
+    desc: Build the frontend, then the aos binary
+    cmds:
+      - task: ui:build
+      - cargo build -p aos-cli
+
+  run:
+    desc: Build everything and start aos ui; extra flags after --, e.g. task run -- --sandbox none
+    deps: [build]
+    cmds:
+      - '{{.AOS}} ui --port 7700 {{.CLI_ARGS}}'
+
+  stats:
+    desc: Print routing statistics from the default event database
+    cmds:
+      - cargo build -p aos-cli
+      - '{{.AOS}} stats {{.CLI_ARGS}}'
+
+  check:
+    desc: Full gate, kb lint and frontend checks
+    cmds:
+      - scripts/check.sh --all </dev/null
+      - scripts/kb-lint.sh
+      - cd ui && npm run check
