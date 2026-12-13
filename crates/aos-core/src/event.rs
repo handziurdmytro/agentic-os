@@ -152,6 +152,12 @@ pub enum EventKind {
         #[serde(default)]
         error: Option<String>,
     },
+    CapabilityDenied {
+        call_id: String,
+        tool: String,
+        #[serde(default)]
+        reason: String,
+    },
     #[serde(other)]
     Unknown,
 }
@@ -350,6 +356,11 @@ mod tests {
                 cost: MicroUsd(420),
                 error: None,
             },
+            EventKind::CapabilityDenied {
+                call_id: "toolu_3".into(),
+                tool: "write_file".into(),
+                reason: "outside this node's write scope: src/b.rs; allowed: src/a.rs".into(),
+            },
         ]
     }
 
@@ -392,7 +403,22 @@ mod tests {
                 "request_received",
                 "context_assembled",
                 "lessons_recorded",
+                "capability_denied",
             ]
+        );
+    }
+
+    #[test]
+    fn capability_denied_without_reason_deserializes() {
+        let raw = r#"{"type":"capability_denied","call_id":"c1","tool":"bash","extra":1}"#;
+        let kind: EventKind = serde_json::from_str(raw).unwrap();
+        assert_eq!(
+            kind,
+            EventKind::CapabilityDenied {
+                call_id: "c1".into(),
+                tool: "bash".into(),
+                reason: String::new(),
+            }
         );
     }
 

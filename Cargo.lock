@@ -202,9 +202,11 @@ dependencies = [
  "aos-verify",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "thiserror",
  "tokio",
+ "tracing",
 ]
 
 [[package]]

@@ -4,11 +4,11 @@ type: module
 title: aos-core
 summary: Shared domain vocabulary: ids, TaskNode/TaskGraph, Budget/Spend/MicroUsd, Capability, Event, Tier/Effort/ModelChoice/Rung, BoxFuture. No I/O.
 tags: [module, core]
-related: [adr-0022-context-packs, adr-0002-event-log-source-of-truth, adr-0004-routing-ladder, adr-0007-boxfuture-trait-seams, adr-0013-event-vocabulary-tool-call-protocol, adr-0016-comments-for-agents, forward-compatible-serde, serde-unit-unknown-variant-rewrites-value, invariants]
-sources: [crates/aos-core/src/lib.rs, crates/aos-core/src/routing.rs, crates/aos-core/Cargo.toml, crates/aos-core/src/event.rs::EventKind, crates/aos-core/src/event.rs::RunEndReason, crates/aos-core/src/capability.rs::Capability, tasks/T-0037.json, tasks/T-0055.json]
+related: [adr-0024-capability-enforcement, adr-0022-context-packs, adr-0002-event-log-source-of-truth, adr-0004-routing-ladder, adr-0007-boxfuture-trait-seams, adr-0013-event-vocabulary-tool-call-protocol, adr-0016-comments-for-agents, forward-compatible-serde, serde-unit-unknown-variant-rewrites-value, invariants]
+sources: [crates/aos-core/src/lib.rs, crates/aos-core/src/routing.rs, crates/aos-core/Cargo.toml, crates/aos-core/src/event.rs::EventKind, crates/aos-core/src/event.rs::RunEndReason, crates/aos-core/src/capability.rs::Capability, crates/aos-core/src/capability.rs::CapabilitySet, crates/aos-core/src/capability.rs::validate_glob, tasks/T-0037.json, tasks/T-0055.json]
 status: active
 confidence: verified
-last_verified: 2026-12-09@030c17d
+last_verified: 2026-12-13@d4ecd47
 ---
 # aos-core
 
@@ -42,8 +42,11 @@ Seam: none (types only); `BoxFuture` is the async return type of every seam — 
 - TaskGraph::ready returns nodes whose deps are all done (test: src/task.rs::tests::ready_respects_deps)
 - Money is integer micro-USD; Budget::allows checks only max_cost in M0 (unchecked beyond types)
 - Budget.max_context_tokens applies to each model call (unchecked); a Budget field of None inherits from the parent, never unlimited (unchecked)
-- Capabilities only grant; absence denies. They are not enforced before M6 (inferred from the Capability doc; unchecked)
-- Capability Read/Write take repo-relative globs; Exec names argv[0] only, not a shell command; Mcp calls go through the credential proxy (unchecked, doc contracts)
+- Capabilities only grant; absence denies, with one exception: a `CapabilitySet` without any `Write` cap leaves writes unrestricted inside the workdir (`restricts_writes()` false, `allows_write` true for every path), today's behaviour for nodes with an empty `scope.write`; known gap, ADR-0024 (test: src/capability.rs::tests::empty_write_scope_does_not_restrict_writes). `CapabilitySet` order is irrelevant and duplicates are harmless (unchecked)
+- Capability fields: `Read`/`Write` take repo-relative globs; `Exec` names argv[0] only, not a shell command; `Network` is one outbound host; `Mcp` is one tool of one server, called through the credential proxy (M6 part B). Only `Write` is enforced (aos-harness, M6 part A); Read, Exec, Network and Mcp are carried but unchecked
+- `CapabilitySet::for_node(node, granted)`: one `Write {glob}` per distinct `scope.write` entry, then the granted `Mcp`, `Network`, `Exec` caps unchanged; granted `Read`/`Write` are dropped, so the owner cannot widen a node's write scope through grants (test: src/capability.rs::tests::for_node_takes_write_scope_and_passes_grants_through)
+- Glob dialect (pure matcher, no globset: I6 allows only serde, serde_json, thiserror): `/`-separated segments; `*` any run inside one segment, `?` one char, `**` as a whole segment zero or more segments, but a trailing `**` needs at least one (`docs/**` does not match `docs`). `validate_glob` rejects empty, padded, absolute, `.`/`..` or empty segments, `**` inside a segment, and `[ ] { }`, backslash and NUL; an invalid glob matches nothing. `allows_write` never allows an absolute path, a `..` segment or an empty path; `./` and empty segments are ignored (test: src/capability.rs::tests::star_stays_in_a_segment_and_double_star_crosses, src/capability.rs::tests::escaping_or_absolute_paths_are_never_allowed, src/capability.rs::tests::invalid_globs_match_nothing_and_are_reported)
+- `allows_mcp(server, tool)`: an `Mcp` cap with that server and that tool or tool `*` (test: src/capability.rs::tests::mcp_needs_a_matching_grant)
 
 ## Status
 M0: real types with unit tests; fields will grow as M1–M4 need them.
@@ -59,5 +62,6 @@ Resolved 2026-12-01 (T-0055): `argv[0]` in the `Exec` doc of src/capability.rs i
 - 2026-12-09 (M4 part B): `NodeRouted` gains `source` (policy|stats|pooled|explore, empty for old logs), `expected_cost` and `observations`, all `#[serde(default)]`. (test: crates/aos-core/src/event.rs::tests::node_routed_without_reason_deserializes)
 - 2026-12-09 (ADR-0021): `EventKind::FollowUpReceived {text}` starts a new round of a request session; `RequestReceived.workdir` (`#[serde(default)]`, empty in old logs) is the request's workdir. (test: crates/aos-core/src/event.rs::tests::follow_up_and_request_without_workdir_deserialize, crates/aos-core/src/event.rs::tests::m2_kinds_round_trip)
 - 2026-12-13 (M5 part C, ADR-0022): `EventKind::ContextAssembled {items: [ContextItemRef {source, tokens}], tokens, budget, error}`, every field `#[serde(default)]`, logged by aos-kernel on the node before each attempt. (test: crates/aos-core/src/event.rs::tests::context_assembled_with_missing_fields_deserializes, crates/aos-core/src/event.rs::tests::m2_kinds_round_trip)
+- 2026-12-13 (M6 part A, ADR-0024): `EventKind::CapabilityDenied {call_id, tool, reason}` (`reason` `#[serde(default)]`), placed before `Unknown`, logged by aos-harness between `ToolStarted` and `ToolFinished` of a write refused by the node's write scope; the projection ignores it. (test: crates/aos-core/src/event.rs::tests::m2_kinds_round_trip, crates/aos-core/src/event.rs::tests::capability_denied_without_reason_deserializes)
 - 2026-12-09 (M4 part D): `EventKind::AttemptRecorded.budget` (`MicroUsd`, `#[serde(default)]`, 0 for old logs) is the attempt's spend cap. (test: crates/aos-core/src/event.rs::tests::attempt_recorded_without_reason_deserializes)
 - 2026-12-13 (M5 part D): `EventKind::LessonsRecorded {written, updated, dropped, cost, error}`, every field `#[serde(default)]`, logged by aos-kernel in the request session before `run_ended` when the librarian ran; `cost` counts toward the request. (test: crates/aos-core/src/event.rs::tests::lessons_recorded_with_missing_fields_deserializes, crates/aos-core/src/event.rs::tests::m2_kinds_round_trip)

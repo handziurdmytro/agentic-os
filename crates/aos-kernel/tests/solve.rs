@@ -24,7 +24,8 @@ use aos_planner::LlmPlanner;
 use aos_router::PolicyRouter;
 use aos_sandbox::{Confinement, LocalSandbox, Sandbox, SandboxSpec};
 use aos_store::{EventLog, MemoryEventLog};
-use aos_tools::{ToolContext, ToolSet};
+use aos_tools::fs::{ReadFile, WriteFile};
+use aos_tools::{ReadTracker, Risk, Tool, ToolContext, ToolOutput, ToolSet, ToolSpec};
 use aos_verify::CommandVerifier;
 use serde_json::json;
 
@@ -171,6 +172,23 @@ async fn build_routed(
     router: Option<Arc<dyn aos_router::Router>>,
     context: Option<Arc<dyn ContextAssembler>>,
 ) -> Harness {
+    build_full(
+        provider, ledger, judge, decider, advisor_ok, router, context, false,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn build_full(
+    provider: Arc<dyn ModelProvider>,
+    ledger: Arc<SpendLedger>,
+    judge: Option<Arc<dyn aos_model::Decider>>,
+    decider: Option<Arc<dyn aos_model::Decider>>,
+    advisor_ok: bool,
+    router: Option<Arc<dyn aos_router::Router>>,
+    context: Option<Arc<dyn ContextAssembler>>,
+    fs_tools: bool,
+) -> Harness {
     let dir = tempfile::tempdir().unwrap();
     let workdir = dir.path().to_string_lossy().into_owned();
     let sandbox = Arc::new(LocalSandbox::default());
@@ -192,10 +210,20 @@ async fn build_routed(
         root: dir.path().to_path_buf(),
     };
     let agents: aos_kernel::AgentFactory = Arc::new(move || {
+        let tools: Vec<Arc<dyn Tool>> = if fs_tools {
+            let tracker = Arc::new(ReadTracker::new());
+            vec![
+                Arc::new(ReadFile::new(tracker.clone())),
+                Arc::new(WriteFile::new(tracker)),
+                Arc::new(SandboxedShell),
+            ]
+        } else {
+            vec![]
+        };
         Ok(AgentLoop::new(
             agent_provider.clone(),
             agent_log.clone(),
-            ToolSet::new(vec![]).map_err(|e| e.to_string())?,
+            ToolSet::new(tools).map_err(|e| e.to_string())?,
             Arc::new(DenyAll),
             ctx.clone(),
         ))
@@ -2124,4 +2152,276 @@ async fn librarian_is_skipped_when_its_worst_case_call_does_not_fit() {
         "{error:?}"
     );
     assert_eq!(*cost, MicroUsd(0));
+}
+
+#[tokio::test]
+async fn a_write_outside_the_node_scope_is_denied_in_its_attempt() {
+    let f = fake();
+    let mut a = node("a", &[], 1, "test ! -e src/b.rs");
+    a["write"] = json!(["src/a.rs"]);
+    f.push(text(&plan(vec![a]), 0));
+    f.push(Ok(ChatResponse {
+        model: ModelRef::new(pid(), "claude-haiku-5-5").unwrap(),
+        parts: vec![Part::ToolCall {
+            id: "w1".into(),
+            name: "write_file".into(),
+            input: json!({"path": "src/b.rs", "content": "x"}),
+        }],
+        stop: StopReason::ToolUse,
+        usage: Usage::default(),
+        cost: Cost::Priced(MicroUsd(0)),
+    }));
+    f.push(text("ok", 0));
+    let h = build_full(
+        f.clone(),
+        ledger(5_000_000),
+        None,
+        None,
+        false,
+        None,
+        None,
+        true,
+    )
+    .await;
+    let seen: Mutex<Vec<aos_core::Event>> = Mutex::new(Vec::new());
+    let observer = |p: Progress<'_>| {
+        if let Progress::Event(e) = p {
+            seen.lock().unwrap().push(e.clone());
+        }
+    };
+    let out = h
+        .kernel
+        .solve(
+            "build the thing",
+            &h.workdir,
+            SolveOpts::new(RequestId::new("req-cap1").unwrap()),
+            &observer,
+        )
+        .await
+        .unwrap();
+    assert!(out.verified, "{out:?}");
+    let events = seen.into_inner().unwrap();
+    let denied: Vec<_> = events
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EventKind::CapabilityDenied {
+                call_id,
+                tool,
+                reason,
+            } => Some((
+                e.session.to_string(),
+                call_id.clone(),
+                tool.clone(),
+                reason.clone(),
+            )),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        denied,
+        [(
+            out.nodes[0].attempts[0].session.to_string(),
+            "w1".to_owned(),
+            "write_file".to_owned(),
+            "outside this node's write scope: src/b.rs; allowed: src/a.rs".to_owned(),
+        )]
+    );
+    assert!(!std::path::Path::new(&h.workdir).join("src/b.rs").exists());
+    let t = first_task_text(&f);
+    assert!(
+        t.contains("Write only paths matching these repository-relative globs; writes elsewhere are refused or need the user's approval:\n- src/a.rs\n"),
+        "{t}"
+    );
+}
+
+struct SandboxedShell;
+
+impl Tool for SandboxedShell {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "bash".into(),
+            description: "writes files".into(),
+            input_schema: json!({"type": "object", "additionalProperties": false, "properties": {}}),
+            risk: Risk::Reversible,
+        }
+    }
+
+    fn risk_for(&self, _input: &serde_json::Value, _ctx: &ToolContext) -> (Risk, String) {
+        (Risk::Reversible, aos_tools::SANDBOXED_REASON.to_owned())
+    }
+
+    fn execute<'a>(
+        &'a self,
+        ctx: &'a ToolContext,
+        input: serde_json::Value,
+    ) -> BoxFuture<'a, aos_tools::Result<ToolOutput>> {
+        Box::pin(async move {
+            for w in input["writes"].as_array().unwrap() {
+                let path = ctx.root.join(w["path"].as_str().unwrap());
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, w["content"].as_str().unwrap()).unwrap();
+            }
+            Ok(ToolOutput {
+                content: "ok".into(),
+                is_error: false,
+                shell: None,
+            })
+        })
+    }
+}
+
+fn git(dir: &str, args: &[&str]) {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+fn put(h: &Harness, rel: &str, content: &str) {
+    let path = std::path::Path::new(&h.workdir).join(rel);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, content).unwrap();
+}
+
+fn read(h: &Harness, rel: &str) -> Option<String> {
+    std::fs::read_to_string(std::path::Path::new(&h.workdir).join(rel)).ok()
+}
+
+async fn scoped_repo(writes: serde_json::Value, retries: usize) -> (Harness, Arc<FakeProvider>) {
+    let f = fake();
+    let mut a = node("a", &[], 1, "true");
+    a["write"] = json!(["src/a.rs"]);
+    f.push(text(&plan(vec![a]), 0));
+    f.push(Ok(ChatResponse {
+        model: ModelRef::new(pid(), "claude-haiku-5-5").unwrap(),
+        parts: vec![Part::ToolCall {
+            id: "b1".into(),
+            name: "bash".into(),
+            input: json!({ "writes": writes }),
+        }],
+        stop: StopReason::ToolUse,
+        usage: Usage::default(),
+        cost: Cost::Priced(MicroUsd(0)),
+    }));
+    for _ in 0..=retries {
+        f.push(text("ok", 0));
+    }
+    let h = build_full(
+        f.clone(),
+        ledger(5_000_000),
+        None,
+        None,
+        false,
+        None,
+        None,
+        true,
+    )
+    .await;
+    git(&h.workdir, &["init", "-q"]);
+    put(&h, "src/a.rs", "a\n");
+    put(&h, "src/c.rs", "c\n");
+    put(&h, "src/d.rs", "d\n");
+    git(&h.workdir, &["add", "."]);
+    git(&h.workdir, &["commit", "-q", "-m", "init"]);
+    (h, f)
+}
+
+async fn solve_events(h: &Harness, request: &str) -> (SolveOutcome, Vec<aos_core::Event>) {
+    let seen: Mutex<Vec<aos_core::Event>> = Mutex::new(Vec::new());
+    let observer = |p: Progress<'_>| {
+        if let Progress::Event(e) = p {
+            seen.lock().unwrap().push(e.clone());
+        }
+    };
+    let out = h
+        .kernel
+        .solve(
+            "build the thing",
+            &h.workdir,
+            SolveOpts::new(RequestId::new(request).unwrap()),
+            &observer,
+        )
+        .await
+        .unwrap();
+    (out, seen.into_inner().unwrap())
+}
+
+fn scope_denials(events: &[aos_core::Event], request: &str) -> Vec<String> {
+    events
+        .iter()
+        .filter(|e| e.session.as_str() == request)
+        .filter_map(|e| match &e.kind {
+            EventKind::CapabilityDenied {
+                call_id,
+                tool,
+                reason,
+            } if call_id == "attempt" && tool == "scope_check" => Some(reason.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn sandboxed_writes_outside_the_scope_are_reverted_and_fail_the_attempt() {
+    let (h, _f) = scoped_repo(
+        json!([
+            {"path": "src/a.rs", "content": "agent a\n"},
+            {"path": "src/c.rs", "content": "agent c\n"},
+            {"path": "src/d.rs", "content": "agent d\n"},
+            {"path": "new/deep/file.txt", "content": "new\n"}
+        ]),
+        1,
+    )
+    .await;
+    put(&h, "src/d.rs", "dirty d\n");
+    let (out, events) = solve_events(&h, "req-scope1").await;
+    let expected = "the attempt wrote outside this node's write scope: new/deep/file.txt, src/c.rs, src/d.rs; allowed: src/a.rs; those changes were reverted";
+    let first = &out.nodes[0].attempts[0];
+    assert!(!first.passed);
+    assert_eq!(first.reason, expected);
+    assert_eq!(scope_denials(&events, "req-scope1"), [expected]);
+    assert!(out.verified, "{out:?}");
+    assert_eq!(out.nodes[0].attempts.len(), 2);
+    assert_eq!(read(&h, "src/a.rs").as_deref(), Some("agent a\n"));
+    assert_eq!(read(&h, "src/c.rs").as_deref(), Some("c\n"));
+    assert_eq!(read(&h, "src/d.rs").as_deref(), Some("dirty d\n"));
+    assert_eq!(read(&h, "new/deep/file.txt"), None);
+    assert!(!std::path::Path::new(&h.workdir).join("new").exists());
+}
+
+#[tokio::test]
+async fn sandboxed_writes_inside_the_scope_pass() {
+    let (h, _f) = scoped_repo(json!([{"path": "src/a.rs", "content": "agent a\n"}]), 0).await;
+    let (out, events) = solve_events(&h, "req-scope2").await;
+    assert!(out.verified, "{out:?}");
+    assert_eq!(out.nodes[0].attempts.len(), 1);
+    assert!(scope_denials(&events, "req-scope2").is_empty());
+    assert_eq!(read(&h, "src/a.rs").as_deref(), Some("agent a\n"));
+}
+
+#[tokio::test]
+async fn dirty_files_outside_the_scope_that_the_attempt_left_alone_stay() {
+    let (h, _f) = scoped_repo(json!([{"path": "src/a.rs", "content": "agent a\n"}]), 0).await;
+    put(&h, "src/c.rs", "my local edit\n");
+    put(&h, "notes.txt", "untracked notes\n");
+    let (out, events) = solve_events(&h, "req-scope3").await;
+    assert!(out.verified, "{out:?}");
+    assert!(scope_denials(&events, "req-scope3").is_empty());
+    assert_eq!(read(&h, "src/c.rs").as_deref(), Some("my local edit\n"));
+    assert_eq!(read(&h, "notes.txt").as_deref(), Some("untracked notes\n"));
 }

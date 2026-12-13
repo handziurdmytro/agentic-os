@@ -7,7 +7,7 @@ use aos_sandbox::{ExecRequest, Sandbox};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{Result, Risk, Tool, ToolContext, ToolOutput, ToolSpec};
+use crate::{Result, Risk, Tool, ToolContext, ToolOutput, ToolSpec, WriteTargets};
 
 pub struct Bash {
     sandbox: Arc<dyn Sandbox>,
@@ -114,6 +114,14 @@ impl Tool for Bash {
             Some(command) => crate::shell_policy::classify(command, &ctx.root, &self.allow),
             None => (Risk::Irreversible, "invalid input".to_owned()),
         }
+    }
+
+    fn write_targets(&self, input: &Value, ctx: &ToolContext) -> WriteTargets {
+        input
+            .get("command")
+            .and_then(Value::as_str)
+            .and_then(|command| crate::shell_policy::write_targets(command, &ctx.root, &self.allow))
+            .map_or(WriteTargets::Unknown, WriteTargets::Inferred)
     }
 
     fn execute<'a>(

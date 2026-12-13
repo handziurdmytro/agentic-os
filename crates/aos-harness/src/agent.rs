@@ -1,13 +1,15 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use aos_core::{Effort, Event, EventKind, MicroUsd, ModelRef, RunEndReason, SessionId, Spend};
+use aos_core::{
+    CapabilitySet, Effort, Event, EventKind, MicroUsd, ModelRef, RunEndReason, SessionId, Spend,
+};
 use aos_model::{
     CacheHint, ChatMessage, ChatRequest, ChatResponse, Cost, Decider, Decision, DecisionValue,
     ModelProvider, Part, Question, Role, SpendError, StopReason,
 };
 use aos_store::EventLog;
-use aos_tools::{Risk, ToolContext, ToolSet};
+use aos_tools::{Risk, Tool, ToolContext, ToolSet, WriteTargets};
 use serde::{Deserialize, Serialize};
 
 use crate::approval::{ApprovalRequest, Approver};
@@ -141,6 +143,41 @@ pub struct AgentLoop {
     pub(crate) checkpointer: Option<Arc<dyn Checkpointer>>,
     pub(crate) guard: Option<Guard>,
     pub(crate) advisor: Option<ModelRef>,
+    pub(crate) caps: CapabilitySet,
+}
+
+enum ScopeCheck {
+    Inside,
+    Deny(String),
+    Ask(String),
+}
+
+fn scope_check(
+    caps: &CapabilitySet,
+    tool: &dyn Tool,
+    input: &serde_json::Value,
+    ctx: &ToolContext,
+) -> ScopeCheck {
+    let allowed = caps.write_globs().join(", ");
+    let outside = |paths: Vec<String>| -> Option<String> {
+        let out: Vec<String> = paths
+            .into_iter()
+            .filter(|p| !caps.allows_write(p))
+            .collect();
+        (!out.is_empty()).then(|| {
+            format!(
+                "outside this node's write scope: {}; allowed: {allowed}",
+                out.join(", ")
+            )
+        })
+    };
+    match tool.write_targets(input, ctx) {
+        WriteTargets::Exact(paths) => outside(paths).map_or(ScopeCheck::Inside, ScopeCheck::Deny),
+        WriteTargets::Inferred(paths) => outside(paths).map_or(ScopeCheck::Inside, ScopeCheck::Ask),
+        WriteTargets::Unknown => ScopeCheck::Ask(format!(
+            "may write outside this node's write scope (write targets unknown); allowed: {allowed}"
+        )),
+    }
 }
 
 pub(crate) struct Emitter<'a> {
@@ -292,7 +329,13 @@ impl AgentLoop {
             checkpointer: None,
             guard: None,
             advisor: None,
+            caps: CapabilitySet::default(),
         }
+    }
+
+    pub fn with_capabilities(mut self, caps: CapabilitySet) -> Self {
+        self.caps = caps;
+        self
     }
 
     pub fn with_guard(mut self, decider: Arc<dyn Decider>, threshold: f64) -> Self {
@@ -761,8 +804,28 @@ impl AgentLoop {
         let (content, is_error) = match self.tools.get(name) {
             None => (format!("unknown tool: {name}"), true),
             Some(tool) => {
-                let (risk, reason) = tool.risk_for(&input, &self.ctx);
-                let blocked = if risk == Risk::ReadOnly || reason == aos_tools::SANDBOXED_REASON {
+                let (mut risk, mut reason) = tool.risk_for(&input, &self.ctx);
+                let mut denied = None;
+                if self.caps.restricts_writes() && risk != Risk::ReadOnly {
+                    match scope_check(&self.caps, tool.as_ref(), &input, &self.ctx) {
+                        ScopeCheck::Inside => {}
+                        ScopeCheck::Deny(why) => denied = Some(why),
+                        ScopeCheck::Ask(_) if reason == aos_tools::SANDBOXED_REASON => {}
+                        ScopeCheck::Ask(why) => {
+                            risk = Risk::Irreversible;
+                            reason = why;
+                        }
+                    }
+                }
+                let blocked = if let Some(why) = denied {
+                    em.emit(EventKind::CapabilityDenied {
+                        call_id: id.to_owned(),
+                        tool: name.to_owned(),
+                        reason: why.clone(),
+                    })
+                    .await?;
+                    Some(why)
+                } else if risk == Risk::ReadOnly || reason == aos_tools::SANDBOXED_REASON {
                     None
                 } else {
                     self.follows_task(em, name, &input, ctx, spend).await?

@@ -9,7 +9,9 @@ use serde_json::{Value, json};
 
 use crate::path::resolve;
 use crate::tracker::Staleness;
-use crate::{ReadTracker, Result, Risk, Tool, ToolContext, ToolOutput, ToolSpec};
+use crate::{
+    ReadTracker, Result, Risk, Tool, ToolContext, ToolOutput, ToolSpec, WriteTargets, root_relative,
+};
 
 const MAX_FILE_BYTES: u64 = 10 * 1024 * 1024;
 const BINARY_SNIFF_BYTES: usize = 8 * 1024;
@@ -120,6 +122,15 @@ fn atomic_write(path: &Path, shown: &str, bytes: &[u8]) -> std::result::Result<(
         let _ = std::fs::remove_file(&tmp);
     }
     res
+}
+
+fn path_target(root: &Path, input: &Value) -> WriteTargets {
+    let target = input
+        .get("path")
+        .and_then(Value::as_str)
+        .and_then(|requested| resolve(root, requested).ok())
+        .and_then(|path| root_relative(root, &path));
+    WriteTargets::Exact(target.into_iter().collect())
 }
 
 fn spec(name: &str, description: &str, schema: Value, risk: Risk) -> ToolSpec {
@@ -291,6 +302,10 @@ impl Tool for WriteFile {
         )
     }
 
+    fn write_targets(&self, input: &Value, ctx: &ToolContext) -> WriteTargets {
+        path_target(&ctx.root, input)
+    }
+
     fn execute<'a>(
         &'a self,
         ctx: &'a ToolContext,
@@ -380,6 +395,10 @@ impl Tool for EditFile {
             }),
             Risk::Reversible,
         )
+    }
+
+    fn write_targets(&self, input: &Value, ctx: &ToolContext) -> WriteTargets {
+        path_target(&ctx.root, input)
     }
 
     fn execute<'a>(

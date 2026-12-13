@@ -21,7 +21,9 @@ aos-librarian = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true, features = ["macros", "sync"] }
+tokio = { workspace = true, features = ["macros", "sync", "process"] }
+sha2 = { workspace = true }
+tracing = { workspace = true }
 
 [dev-dependencies]
 aos-model = { workspace = true, features = ["fake"] }

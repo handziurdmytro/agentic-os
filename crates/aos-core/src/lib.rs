@@ -11,7 +11,7 @@ mod routing;
 mod task;
 
 pub use budget::{Budget, MicroUsd, Spend};
-pub use capability::{Capability, CapabilitySet};
+pub use capability::{Capability, CapabilitySet, validate_glob};
 pub use error::{Error, Result};
 pub use event::{ContextItemRef, Event, EventKind, PlannedNode, RunEndReason, ShellRecord};
 pub use future::BoxFuture;

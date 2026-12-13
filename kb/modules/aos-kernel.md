@@ -4,11 +4,11 @@ type: module
 title: aos-kernel
 summary: LocalKernel::solve - plan, complexity check, route, attempt, verify, escalate-or-replan decision, escalate (max 2), one re-plan - sequentially under one spend ledger, logging a request session.
 tags: [module, kernel]
-related: [aos-librarian, adr-0022-context-packs, aos-context, adr-0002-event-log-source-of-truth, adr-0021-request-follow-ups, adr-0004-routing-ladder, adr-0018-jev-first-for-typed-judgments, aos-planner, aos-router, aos-verify, aos-harness]
+related: [adr-0024-capability-enforcement, aos-librarian, adr-0022-context-packs, aos-context, adr-0002-event-log-source-of-truth, adr-0021-request-follow-ups, adr-0004-routing-ladder, adr-0018-jev-first-for-typed-judgments, aos-planner, aos-router, aos-verify, aos-harness]
 sources: [crates/aos-kernel/src/lib.rs::outcome_from_events, crates/aos-kernel/src/lib.rs, crates/aos-kernel/Cargo.toml, crates/aos-kernel/tests/solve.rs]
 status: active
 confidence: verified
-last_verified: 2026-12-13@9ea2c26
+last_verified: 2026-12-13@d4ecd47
 ---
 # aos-kernel
 
@@ -17,7 +17,7 @@ SolveOutcome` — `crates/aos-kernel/src/lib.rs`. The old `Kernel` trait (submit
 removed on 2026-12-07; it had no implementation or user.
 
 ## Depends on
-- aos-planner, aos-router, aos-verify, aos-harness, aos-store, aos-model (SpendLedger, Decider), aos-sandbox (SandboxId), aos-context (ContextAssembler, 2026-12-13), aos-librarian (Librarian, 2026-12-13), tokio (select on cancel)
+- aos-planner, aos-router, aos-verify, aos-harness, aos-store, aos-model (SpendLedger, Decider), aos-sandbox (SandboxId), aos-context (ContextAssembler, 2026-12-13), aos-librarian (Librarian, 2026-12-13), tokio (select on cancel; `process` for git, 2026-12-13), sha2 and tracing (scope check, 2026-12-13)
 - Library crates only: the composition (provider, sandbox, store, agent tools) is injected through
   `KernelDeps`; `agents: AgentFactory` builds a fresh `AgentLoop` per attempt. aos-cli
   (`crates/aos-cli/src/solve.rs::prepare`) is the composition root.
@@ -79,8 +79,7 @@ removed on 2026-12-07; it had no implementation or user.
 - Decider calls (complexity, next_step) race `SolveOpts.cancel` and end the solve `Cancelled` (tests/solve.rs::cancel_during_complexity_question_returns_cancelled); the verifier judge already races it in the verify step.
 
 ## Decisions
-- 2026-12-08: Rust gate in the kernel, because the 2026-12-08 eval (evals/results/2026-12-08-*-rescored.jsonl) had nodes verified by AOS that failed fmt and clippy.
-- 2026-12-08: complexity raise threshold 0.6 -> 0.8, because the eval routed a simple rename to opus at p=0.61 and 0.68 ($0.08 vs ~$0.003 on haiku).
+- 2026-12-08: Rust gate in the kernel, because the 2026-12-08 eval (evals/results/2026-12-08-*-rescored.jsonl) had nodes verified by AOS that failed fmt and clippy. Same day: complexity raise threshold 0.6 -> 0.8, because the eval routed a simple rename to opus at p=0.61 and 0.68 ($0.08 vs ~$0.003 on haiku).
 
 - 2026-12-08: `attempt_recorded` carries the routing bucket and an `interrupted` flag, so the statistical router can aggregate from the log (M4 part A).
 
@@ -99,6 +98,9 @@ removed on 2026-12-07; it had no implementation or user.
 - Assembler error: the event carries `error`, empty items, and the attempt runs without context (test: crates/aos-kernel/tests/solve.rs::assembler_error_is_logged_and_the_attempt_still_runs). No assembler: no event, task text unchanged (test: crates/aos-kernel/tests/solve.rs::no_assembler_logs_no_context_event).
 - Worst-case input is per-tier input: `attempt_input(opts, tier)` = max(`attempt_input_tokens` 20_000, tier context budget + `CONTEXT_INPUT_OVERHEAD` 8_000), or just 20_000 when the tier budget is 0, giving haiku 20k, sonnet 24k, opus 32k, fable 40k; a flat 40_000 would push the opus worst case to about $0.64, over a $0.60 eval run cap (test: crates/aos-kernel/tests/solve.rs::context_budgets_default_by_tier_and_fit_the_input_assumption). Assembly is not raced against cancel; a cancel lands in the agent start right after.
 
+## Write scope (M6 part A, ADR-0024)
+- Each attempt's `AgentLoop` gets `with_capabilities(CapabilitySet::for_node(node, &SolveOpts.granted))` (`granted` default empty); the task text lists non-empty `scope.write` after the verify commands. (test: crates/aos-kernel/tests/solve.rs::a_write_outside_the_node_scope_is_denied_in_its_attempt)
+- Post-attempt check (`src/scope_guard.rs`, nodes that restrict writes): `WorkdirSnapshot::take` before the agent (`git status --porcelain -z --untracked-files=all` under the workdir prefix, sha256 plus bytes and permissions of each dirty path; git runs with `--literal-pathspecs`, `GIT_OPTIONAL_LOCKS=0`, `core.fsmonitor=false`); `enforce` right after the agent for every run outcome, before `cargo fmt` and verify: changed = dirty now and clean before, or dirty before with a new digest; out-of-scope ones are reverted (snapshot bytes / `git checkout HEAD --` / remove and unstage new files, prune empty dirs; never through a symlinked parent), `capability_denied {call_id: "attempt", tool: "scope_check"}` goes to the request session and the reason fails the attempt without verify (escalates). A status failure after the attempt fails it (fail closed). Not a git repo: `tracing::info`, no check (gap). Gitignored paths are invisible (gap). (test: crates/aos-kernel/tests/solve.rs::sandboxed_writes_outside_the_scope_are_reverted_and_fail_the_attempt, crates/aos-kernel/tests/solve.rs::sandboxed_writes_inside_the_scope_pass, crates/aos-kernel/tests/solve.rs::dirty_files_outside_the_scope_that_the_attempt_left_alone_stay, crates/aos-kernel/src/scope_guard.rs::tests::status_records_keep_both_rename_paths, crates/aos-kernel/src/scope_guard.rs::tests::restore_refuses_a_symlinked_parent)
 ## Not done (M3 gaps)
 - No parallelism, worktrees or integrator (all nodes share one workdir); no resume of a request after a crash.
 

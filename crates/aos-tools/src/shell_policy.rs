@@ -39,19 +39,47 @@ struct Simple {
 type Verdict = std::result::Result<Risk, String>;
 
 pub fn classify(command: &str, workdir: &Path, extra_allow: &[String]) -> (Risk, String) {
-    match classify_inner(command, workdir, extra_allow) {
-        Ok(Risk::ReadOnly) => (Risk::ReadOnly, "read-only commands".to_owned()),
-        Ok(Risk::Reversible) => (
+    match analyze(command, workdir, extra_allow) {
+        Ok((Risk::ReadOnly, _)) => (Risk::ReadOnly, "read-only commands".to_owned()),
+        Ok((Risk::Reversible, _)) => (
             Risk::Reversible,
             "writes stay inside the workdir; the checkpoint after the call can undo them"
                 .to_owned(),
         ),
-        Ok(Risk::Irreversible) => (Risk::Irreversible, "irreversible".to_owned()),
+        Ok((Risk::Irreversible, _)) => (Risk::Irreversible, "irreversible".to_owned()),
         Err(reason) => (Risk::Irreversible, reason),
     }
 }
 
-fn classify_inner(command: &str, workdir: &Path, extra_allow: &[String]) -> Verdict {
+pub fn write_targets(command: &str, workdir: &Path, extra_allow: &[String]) -> Option<Vec<String>> {
+    let (_, writes) = analyze(command, workdir, extra_allow).ok()?;
+    let root = workdir.canonicalize().ok()?;
+    writes?
+        .iter()
+        .map(|p| crate::root_relative(&root, p))
+        .collect()
+}
+
+#[derive(Default)]
+struct Writes(Option<BTreeSet<PathBuf>>);
+
+impl Writes {
+    fn add(&mut self, path: PathBuf) {
+        if let Some(set) = &mut self.0 {
+            set.insert(path);
+        }
+    }
+
+    fn unknown(&mut self) {
+        self.0 = None;
+    }
+}
+
+fn analyze(
+    command: &str,
+    workdir: &Path,
+    extra_allow: &[String],
+) -> std::result::Result<(Risk, Option<BTreeSet<PathBuf>>), String> {
     let root = workdir
         .canonicalize()
         .map_err(|e| format!("workdir unavailable: {e}"))?;
@@ -63,11 +91,12 @@ fn classify_inner(command: &str, workdir: &Path, extra_allow: &[String]) -> Verd
     let ctx = Ctx::new(&root);
     let mut cwds: Vec<PathBuf> = vec![root.clone()];
     let mut risk = Risk::ReadOnly;
+    let mut writes = Writes(Some(BTreeSet::new()));
     for cmd in commands {
-        let r = simple(&ctx, &mut cwds, &cmd, extra_allow)?;
+        let r = simple(&ctx, &mut cwds, &cmd, extra_allow, &mut writes)?;
         risk = risk.max(r);
     }
-    Ok(risk)
+    Ok((risk, writes.0))
 }
 
 fn lex(src: &str) -> std::result::Result<Vec<Tok>, String> {
@@ -620,7 +649,13 @@ fn read_only_args(prog: &str, args: &[String]) -> std::result::Result<(), String
     Ok(())
 }
 
-fn simple(ctx: &Ctx<'_>, cwds: &mut Vec<PathBuf>, cmd: &Simple, extra_allow: &[String]) -> Verdict {
+fn simple(
+    ctx: &Ctx<'_>,
+    cwds: &mut Vec<PathBuf>,
+    cmd: &Simple,
+    extra_allow: &[String],
+    writes: &mut Writes,
+) -> Verdict {
     let prog = cmd.words[0].as_str();
     let args = &cmd.words[1..];
     if prog.contains('=') {
@@ -631,7 +666,9 @@ fn simple(ctx: &Ctx<'_>, cwds: &mut Vec<PathBuf>, cmd: &Simple, extra_allow: &[S
         if target == "/dev/null" {
             continue;
         }
-        ctx.check_write(cwds, target)?;
+        for p in ctx.check_write(cwds, target)? {
+            writes.add(p);
+        }
         risk = Risk::Reversible;
     }
     if matches!(prog, "eval" | "exec" | "source" | "." | "sudo" | "su") {
@@ -639,6 +676,7 @@ fn simple(ctx: &Ctx<'_>, cwds: &mut Vec<PathBuf>, cmd: &Simple, extra_allow: &[S
     }
     if prefix_allowed(&cmd.words, extra_allow) {
         ctx.check_reads(cwds, prog, args, &cmd.inputs)?;
+        writes.unknown();
         return Ok(Risk::Reversible);
     }
     if prog.contains('/') {
@@ -686,6 +724,7 @@ fn simple(ctx: &Ctx<'_>, cwds: &mut Vec<PathBuf>, cmd: &Simple, extra_allow: &[S
                     && !a.starts_with("--")
                     && (a.contains('r') || a.contains('R')))
         });
+    let copies = matches!(prog, "cp" | "mv");
     for (i, arg) in paths.iter().enumerate() {
         let source = i + 1 < paths.len();
         for p in ctx.check_write(cwds, arg)? {
@@ -694,6 +733,10 @@ fn simple(ctx: &Ctx<'_>, cwds: &mut Vec<PathBuf>, cmd: &Simple, extra_allow: &[S
             }
             if recursive {
                 ctx.check_tree(&p, arg)?;
+            }
+            let dest_dir = copies && !source && p.is_dir();
+            if !(prog == "cp" && source) && !dest_dir {
+                writes.add(p);
             }
         }
     }
@@ -709,7 +752,9 @@ fn simple(ctx: &Ctx<'_>, cwds: &mut Vec<PathBuf>, cmd: &Simple, extra_allow: &[S
                         .ok_or_else(|| format!("source without a file name: {src}"))?;
                     let joined = d.join(name);
                     let shown = joined.to_string_lossy().into_owned();
-                    ctx.check_write(std::slice::from_ref(cwd), &shown)?;
+                    for p in ctx.check_write(std::slice::from_ref(cwd), &shown)? {
+                        writes.add(p);
+                    }
                 }
             }
         }
@@ -847,6 +892,35 @@ mod tests {
         std::os::unix::fs::symlink("/tmp", d.path().join("link")).unwrap();
         assert_eq!(risk(&d, "echo x > link/f"), Risk::Irreversible);
         assert_eq!(risk(&d, "rm link"), Risk::Irreversible);
+    }
+
+    fn writes(d: &tempfile::TempDir, cmd: &str) -> Option<Vec<String>> {
+        write_targets(cmd, d.path(), &[])
+    }
+
+    #[test]
+    fn write_targets_list_every_written_path() {
+        let d = tmp();
+        let s = |v: &[&str]| Some(v.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>());
+        assert_eq!(writes(&d, "cat a.txt | wc -l"), s(&[]));
+        assert_eq!(
+            writes(&d, "echo hi > sub/x.txt 2>/dev/null"),
+            s(&["sub/x.txt"])
+        );
+        assert_eq!(
+            writes(&d, "mkdir -p sub/new && touch sub/new/f"),
+            s(&["sub/new", "sub/new/f"])
+        );
+        assert_eq!(writes(&d, "cp a.txt b.txt"), s(&["b.txt"]));
+        assert_eq!(writes(&d, "cp a.txt sub"), s(&["sub/a.txt"]));
+        assert_eq!(writes(&d, "mv a.txt sub"), s(&["a.txt", "sub/a.txt"]));
+        assert_eq!(writes(&d, "cd sub && rm -f old"), s(&["old", "sub/old"]));
+        assert_eq!(writes(&d, "git status"), None);
+        assert_eq!(writes(&d, "echo x > ../out"), None);
+        assert_eq!(
+            write_targets("cargo fmt", d.path(), &["cargo fmt".to_owned()]),
+            None
+        );
     }
 
     #[test]

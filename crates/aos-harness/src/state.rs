@@ -393,10 +393,15 @@ mod tests {
                 call_id: "x".into(),
                 approved: true,
             },
+            EventKind::CapabilityDenied {
+                call_id: "x".into(),
+                tool: "write_file".into(),
+                reason: "outside this node's write scope: b; allowed: a".into(),
+            },
         ]))
         .unwrap();
         assert_eq!(s.messages.len(), 1);
-        assert_eq!(s.next_seq, 4);
+        assert_eq!(s.next_seq, 5);
     }
 
     #[test]

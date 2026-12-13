@@ -6,7 +6,7 @@ use std::sync::Arc;
 use aos_sandbox::SandboxId;
 use aos_tools::fs::{EditFile, ReadFile, WriteFile};
 use aos_tools::schema::check_strict_schema;
-use aos_tools::{ReadTracker, Risk, Tool, ToolContext, ToolOutput};
+use aos_tools::{ReadTracker, Risk, Tool, ToolContext, ToolOutput, WriteTargets};
 use serde_json::{Value, json};
 
 struct Env {
@@ -275,4 +275,37 @@ async fn schemas_are_strict() {
         assert_eq!(s.risk, risk);
         check_strict_schema(&s.input_schema).unwrap();
     }
+}
+
+#[test]
+fn write_targets_are_the_resolved_root_relative_path() {
+    let e = env();
+    assert_eq!(
+        e.write.write_targets(
+            &json!({"path": "./src/../src/b.rs", "content": "x"}),
+            &e.ctx
+        ),
+        WriteTargets::Exact(vec!["src/b.rs".into()])
+    );
+    let abs = e.root.join("docs/a.md").to_string_lossy().into_owned();
+    assert_eq!(
+        e.edit.write_targets(
+            &json!({"path": abs, "old_string": "a", "new_string": "b"}),
+            &e.ctx
+        ),
+        WriteTargets::Exact(vec!["docs/a.md".into()])
+    );
+    assert_eq!(
+        e.write
+            .write_targets(&json!({"path": "../x", "content": "x"}), &e.ctx),
+        WriteTargets::Exact(vec![])
+    );
+    assert_eq!(
+        e.write.write_targets(&json!({"content": "x"}), &e.ctx),
+        WriteTargets::Exact(vec![])
+    );
+    assert_eq!(
+        e.read.write_targets(&json!({"path": "a.txt"}), &e.ctx),
+        WriteTargets::Exact(vec![])
+    );
 }

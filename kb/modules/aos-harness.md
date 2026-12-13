@@ -4,11 +4,11 @@ type: module
 title: aos-harness
 summary: Stateless agent loop for one attempt: model call → tool dispatch → events, resumable from the log; resume never re-runs started tools; optional Decider tool guard (block, injection mark).
 tags: [module, harness, resume, projection, approval, cancel, checkpoint]
-related: [adr-0002-event-log-source-of-truth, adr-0018-jev-first-for-typed-judgments, adr-0009-provider-neutral-model-seam, adr-0011-per-run-spend-ledger, adr-0013-event-vocabulary-tool-call-protocol, adr-0014-irreversible-tool-approval-and-sandbox-policy, aos-model, aos-tools, aos-store, api-cache-invalidators, api-thinking-blocks-model-bound, trait-seam, aos-core, cancel-at-boundaries, tokio-select-macros-feature]
-sources: [crates/aos-harness/src/lib.rs, crates/aos-harness/src/state.rs, crates/aos-harness/src/agent.rs, crates/aos-harness/src/approval.rs, crates/aos-harness/src/rollback.rs, crates/aos-harness/src/cancel.rs, crates/aos-harness/src/checkpoint.rs, crates/aos-harness/tests/agent.rs, crates/aos-harness/tests/resume.rs, crates/aos-harness/tests/cancel.rs, crates/aos-harness/tests/checkpoints.rs, crates/aos-harness/tests/guard.rs, crates/aos-harness/Cargo.toml, tasks/T-0042.json, tasks/T-0046.json, tasks/T-0048.json, tasks/T-0068.json]
+related: [adr-0024-capability-enforcement, adr-0002-event-log-source-of-truth, adr-0018-jev-first-for-typed-judgments, adr-0009-provider-neutral-model-seam, adr-0011-per-run-spend-ledger, adr-0013-event-vocabulary-tool-call-protocol, adr-0014-irreversible-tool-approval-and-sandbox-policy, aos-model, aos-tools, aos-store, api-cache-invalidators, api-thinking-blocks-model-bound, trait-seam, aos-core, cancel-at-boundaries, tokio-select-macros-feature]
+sources: [crates/aos-harness/src/lib.rs, crates/aos-harness/src/state.rs, crates/aos-harness/src/agent.rs, crates/aos-harness/src/approval.rs, crates/aos-harness/src/rollback.rs, crates/aos-harness/src/cancel.rs, crates/aos-harness/src/checkpoint.rs, crates/aos-harness/tests/agent.rs, crates/aos-harness/tests/resume.rs, crates/aos-harness/tests/cancel.rs, crates/aos-harness/tests/checkpoints.rs, crates/aos-harness/tests/guard.rs, crates/aos-harness/tests/capabilities.rs, crates/aos-harness/Cargo.toml, tasks/T-0042.json, tasks/T-0046.json, tasks/T-0048.json, tasks/T-0068.json]
 status: active
 confidence: verified
-last_verified: 2026-12-08@831145e
+last_verified: 2026-12-13@d4ecd47
 ---
 # aos-harness
 
@@ -78,6 +78,12 @@ the shared `run_loop`. Projection: `state::project` — `src/state.rs`.
 - Order: `ToolStarted`, `Decided`, [`ToolApproval`], [`ShellExecuted`], [`Decided`], `ToolFinished`; errors
   log `Decided` with `{kind: error}`, p 0, cost 0. Decision cost is added to `RunOutcome.spend.cost`.
   Resume ignores the events and never re-asks for a started call (test: tests/guard.rs::resume_with_guard_events_matches_live_and_keeps_cost, resume_after_crash_between_guard_and_finish_does_not_rerun)
+
+## Write scope (M6 part A, ADR-0024; `with_capabilities(CapabilitySet)`, default empty = unrestricted)
+- Checked in `execute_started` before the guard and approval, only when the set has a `Write` cap and `risk_for` is not ReadOnly, via `Tool::write_targets`. `Exact` with a path outside every glob: `CapabilityDenied {call_id, tool, reason}` then `ToolFinished{is_error}` with the same text `outside this node's write scope: <paths>; allowed: <globs>`; no guard question, no approval, no execute, no checkpoint (test: tests/capabilities.rs::write_outside_scope_is_denied_and_logged). Inside: unchanged (test: tests/capabilities.rs::write_inside_scope_runs).
+- Confined bash (`risk_for` reason `SANDBOXED_REASON`) is exempt from the next rule and runs as before; aos-kernel's post-attempt check enforces the scope for it (test: tests/capabilities.rs::confined_bash_outside_scope_runs_without_the_approver, tests/capabilities.rs::file_writes_are_still_denied_next_to_confined_bash).
+- Otherwise `Inferred` outside, or `Unknown`: risk becomes Irreversible and the reason is that text (or `may write outside this node's write scope (write targets unknown); allowed: <globs>`), so the guard (the reason is no longer `SANDBOXED_REASON`) and the approver see it (test: tests/capabilities.rs::bash_outside_scope_goes_to_the_approver). Hazard: under a non-interactive approver every unparsable unconfined bash call of a scoped node (e.g. `cargo test`) is denied.
+- No caps or an empty set: behaviour unchanged (test: tests/capabilities.rs::no_capabilities_keep_the_old_behaviour). The caps are not logged; resume uses whatever the caller sets; a log with `CapabilityDenied` resumes like any finished call (test: tests/capabilities.rs::resume_over_a_log_with_a_capability_denial_works, src/state.rs::tests::unknown_kinds_are_skipped). `CapabilityDenied` is not a rollback point.
 
 ## Testing notes
 - aos-sandbox is not a harness dependency, so tests build `ToolContext` from JSON (`{"sandbox":"sb","root":"/w"}`); see tests/agent.rs and tests/resume.rs. Tests use FakeProvider and MemoryEventLog only.

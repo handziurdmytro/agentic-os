@@ -8,7 +8,7 @@ use aos_sandbox::{
 };
 use aos_tools::bash::Bash;
 use aos_tools::schema::check_strict_schema;
-use aos_tools::{Risk, Tool, ToolContext};
+use aos_tools::{Risk, Tool, ToolContext, WriteTargets};
 use serde_json::json;
 
 struct Fake {
@@ -167,4 +167,32 @@ async fn bash_runs_in_local_sandbox() {
     assert!(!r.is_error, "{}", r.content);
     assert!(r.content.contains("hi"));
     assert!(root.join("f").exists());
+}
+
+#[test]
+fn write_targets_come_from_the_shell_policy_or_are_unknown() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    std::fs::create_dir(root.join("src")).unwrap();
+    let ctx = ToolContext {
+        sandbox: SandboxId("s".into()),
+        root,
+    };
+    for confined in [false, true] {
+        let bash = Bash::new(Fake::new(Ok(ok(Some(0), "", "", false))), confined, 10, 60)
+            .with_allow(vec!["cargo fmt".into()]);
+        let targets = |command: &str| bash.write_targets(&json!({"command": command}), &ctx);
+        assert_eq!(
+            targets("echo x > src/b.rs && touch a.txt"),
+            WriteTargets::Inferred(vec!["a.txt".into(), "src/b.rs".into()])
+        );
+        assert_eq!(targets("ls -la"), WriteTargets::Inferred(vec![]));
+        assert_eq!(targets("cargo test"), WriteTargets::Unknown);
+        assert_eq!(targets("cargo fmt"), WriteTargets::Unknown);
+        assert_eq!(targets("echo $HOME > a"), WriteTargets::Unknown);
+        assert_eq!(
+            bash.write_targets(&json!({"cmd": "ls"}), &ctx),
+            WriteTargets::Unknown
+        );
+    }
 }

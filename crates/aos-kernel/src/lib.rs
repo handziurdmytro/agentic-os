@@ -1,14 +1,16 @@
 #![forbid(unsafe_code)]
 
+mod scope_guard;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use aos_context::{ContextAssembler, ContextPack, ContextQuery};
 use aos_core::{
-    Budget, Complexity, ContextItemRef, Effort, Event, EventKind, MicroUsd, ModelChoice, ModelRef,
-    NodeId, PlannedNode, ProviderId, RequestId, Risk, RunEndReason, Rung, SessionId, TaskGraph,
-    TaskNode, Tier,
+    Budget, CapabilitySet, Complexity, ContextItemRef, Effort, Event, EventKind, MicroUsd,
+    ModelChoice, ModelRef, NodeId, PlannedNode, ProviderId, RequestId, Risk, RunEndReason, Rung,
+    SessionId, TaskGraph, TaskNode, Tier,
 };
 use aos_harness::{AgentLoop, CancelToken, RunSpec};
 use aos_librarian::{AttemptNote, LessonInput, LessonReport, Librarian, NodeNote};
@@ -226,6 +228,7 @@ pub struct SolveOpts {
     pub attempt_multiplier: u64,
     pub attempt_input_tokens: u64,
     pub context_budgets: ContextBudgets,
+    pub granted: CapabilitySet,
 }
 
 pub const ATTEMPT_MULTIPLIER: u64 = 3;
@@ -326,6 +329,7 @@ impl SolveOpts {
             attempt_multiplier: ATTEMPT_MULTIPLIER,
             attempt_input_tokens: ATTEMPT_INPUT_TOKENS,
             context_budgets: ContextBudgets::default(),
+            granted: CapabilitySet::default(),
         }
     }
 }
@@ -707,6 +711,12 @@ fn task_text(
     t.push_str("\nThe node is accepted only if every one of these commands exits 0 when run with sh -c from the working directory:\n");
     for v in &node.verify {
         t.push_str(&format!("- {v}\n"));
+    }
+    if !node.scope.write.is_empty() {
+        t.push_str("\nWrite only paths matching these repository-relative globs; writes elsewhere are refused or need the user's approval:\n");
+        for w in &node.scope.write {
+            t.push_str(&format!("- {w}\n"));
+        }
     }
     if let Some(reason) = previous {
         t.push_str(&format!(
@@ -1196,10 +1206,26 @@ impl Run<'_> {
             .map(|t| ModelRef::new(self.deps.provider.clone(), model_id(t)))
             .transpose()
             .map_err(|e| Error::BadId(e.to_string()))?;
+        let caps = CapabilitySet::for_node(node, &self.opts.granted);
+        let snapshot = if caps.restricts_writes() {
+            match scope_guard::WorkdirSnapshot::take(std::path::Path::new(self.workdir)).await {
+                Ok(s) => Some(s),
+                Err(e) => {
+                    tracing::info!(
+                        node = %node.id,
+                        "write scope not checked after the attempt: {e}"
+                    );
+                    None
+                }
+            }
+        } else {
+            None
+        };
         let agent = (self.deps.agents)()
             .map_err(Error::Agent)?
             .with_advisor(advisor)
-            .with_cancel(self.opts.cancel.clone());
+            .with_cancel(self.opts.cancel.clone())
+            .with_capabilities(caps.clone());
         let spec = RunSpec {
             session: session.clone(),
             task: task_text(self.text, node, previous, context.as_ref()),
@@ -1249,6 +1275,24 @@ impl Run<'_> {
             }
         };
         self.outcome.cost = self.outcome.cost.saturating_add(result.cost);
+        if let Some(snapshot) = &snapshot
+            && let Some(why) = snapshot.enforce(&caps).await
+        {
+            self.emit(
+                Some(node.id.clone()),
+                EventKind::CapabilityDenied {
+                    call_id: "attempt".to_owned(),
+                    tool: "scope_check".to_owned(),
+                    reason: why.clone(),
+                },
+            )
+            .await?;
+            if result.reason.is_empty() {
+                result.reason = why;
+            } else {
+                result.reason = format!("{}; {why}", result.reason);
+            }
+        }
         if let Some(stop) = early {
             result.reason = match &stop {
                 Stop::Cancelled => "cancelled".to_owned(),

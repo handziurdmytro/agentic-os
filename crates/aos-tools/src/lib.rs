@@ -65,15 +65,39 @@ pub struct ToolOutput {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "paths", rename_all = "snake_case")]
+pub enum WriteTargets {
+    Exact(Vec<String>),
+    Inferred(Vec<String>),
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolContext {
     pub sandbox: SandboxId,
     pub root: PathBuf,
+}
+
+pub(crate) fn root_relative(root: &std::path::Path, path: &std::path::Path) -> Option<String> {
+    let rel = path.strip_prefix(root).ok()?;
+    let parts: Vec<String> = rel
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    (!parts.is_empty()).then(|| parts.join("/"))
 }
 
 pub trait Tool: Send + Sync {
     fn spec(&self) -> ToolSpec;
     fn risk_for(&self, _input: &serde_json::Value, _ctx: &ToolContext) -> (Risk, String) {
         (self.spec().risk, String::new())
+    }
+    fn write_targets(&self, _input: &serde_json::Value, _ctx: &ToolContext) -> WriteTargets {
+        if self.spec().risk == Risk::ReadOnly {
+            WriteTargets::Exact(Vec::new())
+        } else {
+            WriteTargets::Unknown
+        }
     }
     fn execute<'a>(
         &'a self,
