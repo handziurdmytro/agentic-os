@@ -1,0 +1,6 @@
+{"task":"E01","arm":"aos","run":1,"verified":false,"checks":{"hidden":false,"gate":true,"scope":true,"timeout":true},"cost_usd":0.000424,"wall_s":5,"commit":"4aef4f9"}
+{"task":"E02","arm":"aos","run":1,"verified":false,"checks":{"hidden":true,"gate":true,"scope":false,"timeout":true},"cost_usd":0.005248,"wall_s":161,"commit":"4aef4f9"}
+{"task":"E04","arm":"aos","run":1,"verified":false,"checks":{"hidden":true,"gate":true,"scope":false,"timeout":true},"cost_usd":0.004310,"wall_s":32,"commit":"4aef4f9"}
+{"task":"E01","arm":"aos","run":1,"verified":false,"checks":{"hidden":true,"gate":true,"scope":false,"timeout":true},"cost_usd":0.037484,"wall_s":23,"commit":"4aef4f9"}
+{"task":"E02","arm":"aos","run":1,"verified":true,"checks":{"hidden":true,"gate":true,"scope":true,"timeout":true},"cost_usd":0.003397,"wall_s":38,"commit":"4aef4f9"}
+{"task":"E04","arm":"aos","run":1,"verified":true,"checks":{"hidden":true,"gate":true,"scope":true,"timeout":true},"cost_usd":0.002817,"wall_s":20,"commit":"4aef4f9"}
