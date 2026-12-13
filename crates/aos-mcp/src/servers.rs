@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::client::McpClient;
 use crate::config::McpConfig;
+use crate::secret::{CredentialProxy, EnvCredentialProxy};
 use crate::tool::{McpTool, ToolInfo};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,10 +38,14 @@ impl std::fmt::Debug for McpServers {
 
 impl McpServers {
     pub async fn connect(config: &McpConfig) -> McpServers {
+        McpServers::connect_with(config, &EnvCredentialProxy::default()).await
+    }
+
+    pub async fn connect_with(config: &McpConfig, proxy: &dyn CredentialProxy) -> McpServers {
         let connected = futures_util::future::join_all(config.servers.iter().map(
             |(name, server)| async move {
                 let listed = async {
-                    let client = Arc::new(McpClient::connect(name, server).await?);
+                    let client = Arc::new(McpClient::connect_with(name, server, proxy).await?);
                     let tools = client.list_tools().await?;
                     Ok::<_, crate::Error>((client, tools))
                 };

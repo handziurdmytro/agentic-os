@@ -131,10 +131,22 @@ impl Tool for McpTool {
 
     fn execute<'a>(
         &'a self,
-        _ctx: &'a ToolContext,
+        ctx: &'a ToolContext,
         input: Value,
     ) -> BoxFuture<'a, aos_tools::Result<ToolOutput>> {
         Box::pin(async move {
+            if let Some(caps) = &ctx.caps
+                && !caps.allows_mcp(&self.server, &self.tool)
+            {
+                return Ok(ToolOutput {
+                    content: format!(
+                        "MCP tool {}/{} is not granted to this task node; nothing was sent",
+                        self.server, self.tool
+                    ),
+                    is_error: true,
+                    shell: None,
+                });
+            }
             if !input.is_object() {
                 return Ok(ToolOutput {
                     content: "input must be a JSON object".to_owned(),

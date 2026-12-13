@@ -171,11 +171,27 @@ timeout_secs = 60
 
 [servers.remote]
 url = "http://127.0.0.1:8931/mcp"
+
+[servers.github]
+command = "github-mcp-server"
+args = ["stdio"]
+env = ["PATH"]
+
+[servers.github.auth]
+secret_env = ["GITHUB_TOKEN"]
+
+[servers.hosted]
+url = "https://mcp.example.com/mcp"
+
+[servers.hosted.auth]
+token_env = "HOSTED_MCP_TOKEN"
+header = "Authorization"
+scheme = "Bearer"
 ```
 
 - Server names match `^[a-zA-Z0-9_-]{1,32}$`; set either `command` (stdio, with optional `args`,
   `env` variable names whose values are copied from aos's environment, and `cwd`) or `url`
-  (streamable HTTP, no auth yet). `trust_read_only_hint` defaults to false, `timeout_secs` (per
+  (streamable HTTP). `trust_read_only_hint` defaults to false, `timeout_secs` (per
   request) to 60. A stdio server starts with an empty environment plus the listed variables;
   list `PATH` if the server starts other programs. Provider keys (`ANTHROPIC_API_KEY`,
   `JEV_API_KEY`) are refused.
@@ -183,6 +199,17 @@ url = "http://127.0.0.1:8931/mcp"
   characters or collide are skipped with a warning. Results are the text content (other content as
   `[<type> content omitted]`), capped at 64 KiB. A timeout or a server that exits becomes an error
   result for the model, never a crash; an exited server stays down until aos restarts.
+- Credentials (`[servers.<name>.auth]`) name environment variables, never values. A url server
+  sends `<header>: <scheme> <token>` on every request (`header` defaults to `Authorization`,
+  `scheme` to `Bearer`, `scheme = ""` sends the bare token); a command server gets the
+  `secret_env` variables in its environment. Names match `^[A-Z_][A-Z0-9_]*$`, provider keys are
+  refused and a name must not also be in `env`. A variable that is unset, or a value shorter than
+  8 bytes, makes only that server fail to connect, naming the variable. Every text the server
+  sends back (results, errors, tool descriptions and schemas) has the token replaced by
+  `[redacted:<VAR>]` (also its URL-encoded and base64 forms) before aos logs it or the model sees
+  it.
+- In `aos solve` an MCP tool also refuses a call itself, before sending anything, when the node
+  was not granted it with `--allow-mcp`.
 - Risk: every MCP tool is irreversible (needs approval) unless `trust_read_only_hint = true` and
   the tool declares `readOnlyHint: true`.
 - Servers connect once per process; a server that fails is reported on stderr and skipped.

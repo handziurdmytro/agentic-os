@@ -19,7 +19,8 @@ Seam: `Tool` (spec, execute) — `crates/aos-tools/src/lib.rs`.
 - aos-sandbox — SandboxId in ToolContext
 
 ## Contracts
-- `ToolContext { sandbox, root }`: `root` is absolute and canonical. The fs and search tools resolve
+- `ToolContext { sandbox, root, caps }`: `caps` (`Option<CapabilitySet>`, serde default None) is set by
+  aos-harness `with_capabilities` so a tool can re-check its own grant (aos-mcp, ADR-0025). `root` is absolute and canonical. The fs and search tools resolve
   every path they touch inside it (test: tests/fs.rs::paths_outside_root_are_errors,
   tests/search.rs::path_outside_root_is_error). `bash` does not resolve paths, so only the sandbox
   bounds what it touches (unchecked). Doc on `ToolContext` in `lib.rs`.

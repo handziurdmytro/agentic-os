@@ -6,6 +6,7 @@ use aos_tools::ToolOutput;
 use serde_json::{Value, json};
 
 use crate::config::{Endpoint, ServerConfig};
+use crate::secret::{CredentialProxy, EnvCredentialProxy, Secrets};
 use crate::transport::{Conn, HttpConn, RpcError, StdioConn};
 use crate::{Error, Result};
 
@@ -21,19 +22,30 @@ pub struct McpClient {
     timeout: Duration,
     next_id: AtomicU64,
     protocol: String,
+    secrets: Secrets,
 }
 
 impl RpcError {
-    fn describe(&self, timeout: Duration) -> String {
+    fn describe(&self, timeout: Duration, secrets: &Secrets) -> String {
         match self {
-            RpcError::Closed(reason) => format!("{reason}; {NO_EFFECT_KNOWN}"),
+            RpcError::Closed(reason) => {
+                format!(
+                    "{}; {NO_EFFECT_KNOWN}",
+                    cut_chars(&secrets.redact(reason), MAX_ERROR_CHARS)
+                )
+            }
             RpcError::Timeout => {
                 format!("timed out after {} s; {NO_EFFECT_KNOWN}", timeout.as_secs())
             }
             RpcError::Rpc { code, message } => {
-                format!("error {code}: {}", cut_chars(message, MAX_ERROR_CHARS))
+                format!(
+                    "error {code}: {}",
+                    cut_chars(&secrets.redact(message), MAX_ERROR_CHARS)
+                )
             }
-            RpcError::Protocol(reason) | RpcError::Transport(reason) => reason.clone(),
+            RpcError::Protocol(reason) | RpcError::Transport(reason) => {
+                cut_chars(&secrets.redact(reason), MAX_ERROR_CHARS)
+            }
         }
     }
 }
@@ -47,21 +59,43 @@ fn cut_chars(text: &str, max: usize) -> String {
 
 impl McpClient {
     pub async fn connect(name: &str, config: &ServerConfig) -> Result<McpClient> {
+        McpClient::connect_with(name, config, &EnvCredentialProxy::default()).await
+    }
+
+    pub async fn connect_with(
+        name: &str,
+        config: &ServerConfig,
+        proxy: &dyn CredentialProxy,
+    ) -> Result<McpClient> {
+        let endpoint = config.endpoint(name)?;
+        let vars = endpoint.secret_vars();
+        let secrets = if vars.is_empty() {
+            Secrets::none()
+        } else {
+            proxy.resolve(name, &vars).await?
+        };
         let err = |reason: String| Error::Server {
             server: name.to_owned(),
-            reason,
+            reason: secrets.redact(&reason),
         };
-        let conn = match config.endpoint(name)? {
+        let conn = match endpoint {
             Endpoint::Stdio {
                 command,
                 args,
                 env,
                 cwd,
+                ..
             } => Conn::Stdio(
-                StdioConn::spawn(&command, &args, &env, cwd.as_ref())
+                StdioConn::spawn(&command, &args, &env, &secrets, cwd.as_ref())
                     .map_err(|e| err(format!("cannot start {command}: {}", e.kind())))?,
             ),
-            Endpoint::Http { url } => Conn::Http(HttpConn::new(url).map_err(err)?),
+            Endpoint::Http { url, auth } => {
+                let header = match auth {
+                    None => None,
+                    Some(auth) => Some(auth_header(name, &auth, &secrets)?),
+                };
+                Conn::Http(HttpConn::new(url, header).map_err(err)?)
+            }
         };
         let mut client = McpClient {
             server: name.to_owned(),
@@ -69,16 +103,23 @@ impl McpClient {
             timeout: Duration::from_secs(config.timeout_secs),
             next_id: AtomicU64::new(1),
             protocol: PROTOCOL_VERSION.to_owned(),
+            secrets,
+        };
+        let err = |reason: String| Error::Server {
+            server: name.to_owned(),
+            reason: client.secrets.redact(&reason),
         };
         let init = json!({
             "protocolVersion": PROTOCOL_VERSION,
             "capabilities": {},
             "clientInfo": {"name": "aos", "version": env!("CARGO_PKG_VERSION")},
         });
-        let result = client
-            .request("initialize", init)
-            .await
-            .map_err(|e| err(format!("initialize: {}", e.describe(client.timeout))))?;
+        let result = client.request("initialize", init).await.map_err(|e| {
+            err(format!(
+                "initialize: {}",
+                e.describe(client.timeout, &client.secrets)
+            ))
+        })?;
         if let Some(version) = result.get("protocolVersion").and_then(Value::as_str) {
             client.protocol = version.to_owned();
         }
@@ -86,14 +127,28 @@ impl McpClient {
             http.set_protocol(client.protocol.clone());
         }
         let initialized = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
-        match tokio::time::timeout(client.timeout, client.conn.notify(initialized)).await {
-            Ok(Ok(())) => Ok(client),
-            Ok(Err(e)) => Err(err(format!("initialized: {}", e.describe(client.timeout)))),
-            Err(_) => Err(err(format!(
-                "initialized: {}",
-                RpcError::Timeout.describe(client.timeout)
-            ))),
-        }
+        let sent = tokio::time::timeout(client.timeout, client.conn.notify(initialized)).await;
+        let failure = match sent {
+            Ok(Ok(())) => return Ok(client),
+            Ok(Err(e)) => e,
+            Err(_) => RpcError::Timeout,
+        };
+        let reason = format!(
+            "initialized: {}",
+            failure.describe(client.timeout, &client.secrets)
+        );
+        Err(Error::Server {
+            server: name.to_owned(),
+            reason: client.secrets.redact(&reason),
+        })
+    }
+
+    pub fn redact(&self, text: &str) -> String {
+        self.secrets.redact(text)
+    }
+
+    pub fn secrets(&self) -> &Secrets {
+        &self.secrets
     }
 
     pub fn server(&self) -> &str {
@@ -107,7 +162,7 @@ impl McpClient {
     pub async fn list_tools(&self) -> Result<Vec<Value>> {
         let err = |reason: String| Error::Server {
             server: self.server.clone(),
-            reason,
+            reason: self.secrets.redact(&reason),
         };
         let mut tools = Vec::new();
         let mut cursor: Option<String> = None;
@@ -117,12 +172,14 @@ impl McpClient {
                 Some(c) => json!({"cursor": c}),
                 None => json!({}),
             };
-            let result = self
-                .request("tools/list", params)
-                .await
-                .map_err(|e| err(format!("tools/list: {}", e.describe(self.timeout))))?;
+            let result = self.request("tools/list", params).await.map_err(|e| {
+                err(format!(
+                    "tools/list: {}",
+                    e.describe(self.timeout, &self.secrets)
+                ))
+            })?;
             if let Some(list) = result.get("tools").and_then(Value::as_array) {
-                tools.extend(list.iter().cloned());
+                tools.extend(list.iter().map(|t| self.secrets.redact_value(t)));
             }
             match result
                 .get("nextCursor")
@@ -142,13 +199,13 @@ impl McpClient {
     pub async fn call_tool(&self, tool: &str, arguments: Value) -> ToolOutput {
         let params = json!({"name": tool, "arguments": arguments});
         match self.request("tools/call", params).await {
-            Ok(result) => render_result(&result),
+            Ok(result) => render_redacted(&result, &self.secrets),
             Err(e) => ToolOutput {
-                content: format!(
+                content: self.secrets.redact(&format!(
                     "MCP tool {}/{tool}: {}",
                     self.server,
-                    e.describe(self.timeout)
-                ),
+                    e.describe(self.timeout, &self.secrets)
+                )),
                 is_error: true,
                 shell: None,
             },
@@ -186,7 +243,35 @@ impl McpClient {
     }
 }
 
+fn auth_header(
+    server: &str,
+    auth: &crate::config::HttpAuth,
+    secrets: &Secrets,
+) -> Result<(reqwest::header::HeaderName, reqwest::header::HeaderValue)> {
+    let secret_err = |reason: &str| Error::Secret {
+        server: server.to_owned(),
+        var: auth.token_env.clone(),
+        reason: reason.to_owned(),
+    };
+    let token = secrets
+        .get(&auth.token_env)
+        .ok_or_else(|| secret_err("was not resolved by the credential proxy"))?;
+    let text = if auth.scheme.is_empty() {
+        token.expose().to_owned()
+    } else {
+        format!("{} {}", auth.scheme, token.expose())
+    };
+    let mut value = reqwest::header::HeaderValue::from_str(&text)
+        .map_err(|_| secret_err("contains characters that cannot be sent in an HTTP header"))?;
+    value.set_sensitive(true);
+    Ok((auth.header.clone(), value))
+}
+
 pub fn render_result(result: &Value) -> ToolOutput {
+    render_redacted(result, &Secrets::none())
+}
+
+pub fn render_redacted(result: &Value, secrets: &Secrets) -> ToolOutput {
     let mut parts: Vec<String> = Vec::new();
     for item in result
         .get("content")
@@ -206,7 +291,7 @@ pub fn render_result(result: &Value) -> ToolOutput {
     {
         parts.push(structured.to_string());
     }
-    let mut content = parts.join("\n");
+    let mut content = secrets.redact(&parts.join("\n"));
     if content.is_empty() {
         content = "(empty result)".to_owned();
     }

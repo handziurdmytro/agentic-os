@@ -82,6 +82,8 @@ pub enum WriteTargets {
 pub struct ToolContext {
     pub sandbox: SandboxId,
     pub root: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caps: Option<aos_core::CapabilitySet>,
 }
 
 pub(crate) fn root_relative(root: &std::path::Path, path: &std::path::Path) -> Option<String> {

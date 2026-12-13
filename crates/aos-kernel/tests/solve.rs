@@ -208,6 +208,7 @@ async fn build_full(
     let ctx = ToolContext {
         sandbox: id.clone(),
         root: dir.path().to_path_buf(),
+        caps: None,
     };
     let agents: aos_kernel::AgentFactory = Arc::new(move |_: &aos_core::CapabilitySet| {
         let tools: Vec<Arc<dyn Tool>> = if fs_tools {

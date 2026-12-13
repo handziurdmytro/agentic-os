@@ -26,6 +26,7 @@ fn env() -> Env {
         ctx: ToolContext {
             sandbox: SandboxId("s".into()),
             root: root.clone(),
+            caps: None,
         },
         root,
         read: ReadFile::new(t.clone()),

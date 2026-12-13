@@ -56,6 +56,7 @@ fn ctx() -> ToolContext {
     ToolContext {
         sandbox: SandboxId("s".into()),
         root: std::env::temp_dir(),
+        caps: None,
     }
 }
 
@@ -159,6 +160,7 @@ async fn bash_runs_in_local_sandbox() {
     let ctx = ToolContext {
         sandbox: id,
         root: root.clone(),
+        caps: None,
     };
     let r = tool
         .execute(&ctx, json!({"command": "echo hi > f && cat f"}))
@@ -177,6 +179,7 @@ fn write_targets_come_from_the_shell_policy_or_are_unknown() {
     let ctx = ToolContext {
         sandbox: SandboxId("s".into()),
         root,
+        caps: None,
     };
     for confined in [false, true] {
         let bash = Bash::new(Fake::new(Ok(ok(Some(0), "", "", false))), confined, 10, 60)

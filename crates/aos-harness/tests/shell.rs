@@ -130,7 +130,11 @@ async fn rig(answer: bool, responses: Vec<ChatResponse>) -> Rig {
         seen: Mutex::new(Vec::new()),
     });
     let tools = ToolSet::new(vec![Arc::new(Bash::new(sandbox, false, 10, 10))]).unwrap();
-    let ctx = ToolContext { sandbox: id, root };
+    let ctx = ToolContext {
+        sandbox: id,
+        root,
+        caps: None,
+    };
     let provider: Arc<dyn aos_model::ModelProvider> = fake;
     let events: Arc<dyn EventLog> = log.clone();
     let approve: Arc<dyn Approver> = approver.clone();

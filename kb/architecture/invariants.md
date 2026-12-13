@@ -4,8 +4,8 @@ type: architecture
 title: System invariants
 summary: What must always hold in AOS (secrets, tests offline, serde forward-compat, errors, deps, event log, model switching, scopes, money) and how each is checked.
 tags: [invariants, security, architecture]
-related: [overview, aos-llm-transport, adr-0002-event-log-source-of-truth, adr-0003-own-anthropic-client, adr-0004-routing-ladder, adr-0009-provider-neutral-model-seam, adr-0011-per-run-spend-ledger, adr-0016-comments-for-agents, comment-lint-blind-spots]
-sources: [CLAUDE.md, Cargo.toml, crates/aos-core/src/event.rs, crates/aos-core/src/budget.rs, crates/aos-llm/src/messages.rs, crates/aos-llm/src/provider.rs, .claude/hooks/scope-guard.sh, .claude/hooks/impl-stop.sh, .claude/rules/rust.md, scripts/check.sh, scripts/comment-lint.sh]
+related: [overview, adr-0025-credential-proxy, aos-llm-transport, adr-0002-event-log-source-of-truth, adr-0003-own-anthropic-client, adr-0004-routing-ladder, adr-0009-provider-neutral-model-seam, adr-0011-per-run-spend-ledger, adr-0016-comments-for-agents, comment-lint-blind-spots]
+sources: [CLAUDE.md, crates/aos-mcp/src/secret.rs, Cargo.toml, crates/aos-core/src/event.rs, crates/aos-core/src/budget.rs, crates/aos-llm/src/messages.rs, crates/aos-llm/src/provider.rs, .claude/hooks/scope-guard.sh, .claude/hooks/impl-stop.sh, .claude/rules/rust.md, scripts/check.sh, scripts/comment-lint.sh]
 status: active
 confidence: verified
 last_verified: 2026-12-04@4ab355f
@@ -17,7 +17,7 @@ candidate for automation.
 
 | # | Invariant | Check |
 |---|---|---|
-| I1 | Each provider key is read only from its own env var (`ANTHROPIC_API_KEY` in aos-llm, others in their adapter, ADR-0009) and never appears in code, logs, tests, kb/, commits or sandboxes. | review; tests `transport::tests::api_key_debug_is_redacted`, `client_debug_has_no_key`, `error_display_never_contains_key` (T-0011) |
+| I1 | Each provider key is read only from its own env var (`ANTHROPIC_API_KEY` in aos-llm, others in their adapter, ADR-0009) and never appears in code, logs, tests, kb/, commits or sandboxes. | review; tests `transport::tests::api_key_debug_is_redacted`, `client_debug_has_no_key`, `error_display_never_contains_key` (T-0011). MCP server tokens (ADR-0025): named in `[servers.<n>.auth]`, resolved by aos-mcp's `CredentialProxy`, sent only as an HTTP header or stdio child env, and every server text is redacted before leaving aos-mcp; tests `crates/aos-mcp/tests/http.rs::http_auth_header_is_sent_on_every_request_and_echoes_are_redacted`, `crates/aos-mcp/tests/stdio.rs::stdio_secret_reaches_the_child_env_and_every_echo_is_redacted`, `crates/aos-cli/tests/mcp.rs::solve_keeps_an_mcp_secret_out_of_the_event_log_and_every_model_request` |
 | I2 | Tests never call the real API: wiremock + recorded fixtures. Live calls only in `examples/` behind an explicit flag. | review; `examples/record_fixtures.rs::main` two-switch gate (pattern gated-live-recording, T-0015); test `record_fixtures::tests::redact_removes_api_key`; exact-value redaction `transport::tests::redact_key_replaces_exact_value` (T-0028) |
 | I3 | Unknown API fields and enum variants deserialize (`#[serde(other)]` or raw `Value`); `deny_unknown_fields` is forbidden on wire types. | unit tests per wire type; events: `crates/aos-core/src/event.rs::tests::unknown_event_kind_deserializes` |
 | I4 | No `unwrap`/`expect`/`panic!` outside tests and binaries; typed `thiserror` errors. | `clippy::{unwrap_used, expect_used, panic}` = deny in root `Cargo.toml` |

@@ -338,6 +338,7 @@ impl AgentLoop {
     }
 
     pub fn with_capabilities(mut self, caps: CapabilitySet) -> Self {
+        self.ctx.caps = Some(caps.clone());
         self.caps = caps;
         self
     }

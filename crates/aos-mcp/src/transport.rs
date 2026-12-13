@@ -9,10 +9,12 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::oneshot;
 
+use crate::secret::Secrets;
 use crate::sse::SseParser;
 
 pub(crate) const MAX_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
 const EXITED: &str = "the MCP server exited";
+const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RpcError {
@@ -74,6 +76,7 @@ impl StdioConn {
         command: &str,
         args: &[String],
         env: &[String],
+        secrets: &Secrets,
         cwd: Option<&PathBuf>,
     ) -> std::io::Result<StdioConn> {
         let mut cmd = Command::new(command);
@@ -87,6 +90,9 @@ impl StdioConn {
             if let Some(value) = std::env::var_os(var) {
                 cmd.env(var, value);
             }
+        }
+        for (var, value) in secrets.iter() {
+            cmd.env(var, value.expose());
         }
         if let Some(dir) = cwd {
             cmd.current_dir(dir);
@@ -194,10 +200,14 @@ pub(crate) struct HttpConn {
     url: reqwest::Url,
     session: Mutex<Option<String>>,
     protocol: Mutex<Option<String>>,
+    auth: Option<(reqwest::header::HeaderName, reqwest::header::HeaderValue)>,
 }
 
 impl HttpConn {
-    pub(crate) fn new(url: reqwest::Url) -> Result<HttpConn, String> {
+    pub(crate) fn new(
+        url: reqwest::Url,
+        auth: Option<(reqwest::header::HeaderName, reqwest::header::HeaderValue)>,
+    ) -> Result<HttpConn, String> {
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .build()
@@ -207,6 +217,7 @@ impl HttpConn {
             url,
             session: Mutex::new(None),
             protocol: Mutex::new(None),
+            auth,
         })
     }
 
@@ -231,6 +242,9 @@ impl HttpConn {
         if let Some(version) = lock(&self.protocol).clone() {
             req = req.header("mcp-protocol-version", version);
         }
+        if let Some((name, value)) = &self.auth {
+            req = req.header(name.clone(), value.clone());
+        }
         let resp = req
             .send()
             .await
@@ -244,7 +258,7 @@ impl HttpConn {
         }
         let status = resp.status();
         if !status.is_success() {
-            return Err(RpcError::Transport(format!("HTTP {}", status.as_u16())));
+            return Err(RpcError::Transport(error_text(status, resp).await));
         }
         let Some(id) = id else {
             return Ok(None);
@@ -287,6 +301,24 @@ impl HttpConn {
         response_for(value, id)
             .map(Some)
             .ok_or_else(|| RpcError::Protocol("no response carries the request id".to_owned()))
+    }
+}
+
+async fn error_text(status: reqwest::StatusCode, resp: reqwest::Response) -> String {
+    let mut body = Vec::new();
+    let mut stream = resp.bytes_stream();
+    while let Some(Ok(chunk)) = stream.next().await {
+        body.extend_from_slice(&chunk);
+        if body.len() >= MAX_ERROR_BODY_BYTES {
+            break;
+        }
+    }
+    let text = String::from_utf8_lossy(&body);
+    let text = text.trim();
+    if text.is_empty() {
+        format!("HTTP {}", status.as_u16())
+    } else {
+        format!("HTTP {}: {text}", status.as_u16())
     }
 }
 

@@ -25,6 +25,7 @@ impl Approver for Recorded {
 
 struct FakeMcp {
     runs: Mutex<usize>,
+    seen: Mutex<Vec<Option<CapabilitySet>>>,
 }
 
 impl Tool for FakeMcp {
@@ -47,11 +48,12 @@ impl Tool for FakeMcp {
 
     fn execute<'a>(
         &'a self,
-        _ctx: &'a ToolContext,
+        ctx: &'a ToolContext,
         _input: Value,
     ) -> BoxFuture<'a, aos_tools::Result<ToolOutput>> {
         Box::pin(async move {
             *self.runs.lock().unwrap() += 1;
+            self.seen.lock().unwrap().push(ctx.caps.clone());
             Ok(ToolOutput {
                 content: "acted".into(),
                 is_error: false,
@@ -75,7 +77,9 @@ fn resp(parts: Vec<Part>, stop: StopReason) -> ChatResponse {
     }
 }
 
-async fn run(caps: Option<CapabilitySet>) -> (Vec<Event>, usize, usize) {
+async fn run(
+    caps: Option<CapabilitySet>,
+) -> (Vec<Event>, usize, usize, Vec<Option<CapabilitySet>>) {
     let fake = Arc::new(
         FakeProvider::new(ProviderId::new("test").unwrap(), 1).with_model(
             "m",
@@ -107,6 +111,7 @@ async fn run(caps: Option<CapabilitySet>) -> (Vec<Event>, usize, usize) {
     )));
     let tool = Arc::new(FakeMcp {
         runs: Mutex::new(0),
+        seen: Mutex::new(Vec::new()),
     });
     let approver = Arc::new(Recorded(Mutex::new(0)));
     let log = Arc::new(MemoryEventLog::default());
@@ -136,7 +141,8 @@ async fn run(caps: Option<CapabilitySet>) -> (Vec<Event>, usize, usize) {
     let evs = log.read(&SessionId::new("s").unwrap(), 0).await.unwrap();
     let runs = *tool.runs.lock().unwrap();
     let asked = *approver.0.lock().unwrap();
-    (evs, runs, asked)
+    let seen = tool.seen.lock().unwrap().clone();
+    (evs, runs, asked, seen)
 }
 
 fn approvals(evs: &[Event]) -> Vec<(bool, String)> {
@@ -169,8 +175,9 @@ async fn granted_mcp_tool_runs_without_the_approver() {
             },
         ]),
     ] {
-        let (evs, runs, asked) = run(Some(caps.clone())).await;
+        let (evs, runs, asked, seen) = run(Some(caps.clone())).await;
         assert_eq!((runs, asked), (1, 0), "{caps:?}");
+        assert_eq!(seen, [Some(caps.clone())]);
         assert_eq!(approvals(&evs), [(true, GRANTED_REASON.to_owned())]);
         assert!(
             !evs.iter()
@@ -189,7 +196,7 @@ async fn ungranted_mcp_tool_still_needs_the_approver() {
             tool: "*".into(),
         }])),
     ] {
-        let (evs, runs, asked) = run(caps.clone()).await;
+        let (evs, runs, asked, _) = run(caps.clone()).await;
         assert_eq!((runs, asked), (0, 1), "{caps:?}");
         assert_eq!(approvals(&evs), [(false, String::new())]);
     }

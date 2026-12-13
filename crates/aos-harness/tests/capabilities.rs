@@ -176,7 +176,11 @@ async fn rig_bash(
         Arc::new(Bash::new(sandbox, confined, 10, 10).with_allow(vec!["printf".into()])),
     ])
     .unwrap();
-    let ctx = ToolContext { sandbox: id, root };
+    let ctx = ToolContext {
+        sandbox: id,
+        root,
+        caps: None,
+    };
     let provider: Arc<dyn aos_model::ModelProvider> = fake.clone();
     let events: Arc<dyn EventLog> = log.clone();
     let approve: Arc<dyn Approver> = approver.clone();

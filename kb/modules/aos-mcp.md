@@ -2,18 +2,18 @@
 id: aos-mcp
 type: module
 title: aos-mcp
-summary: Own MCP client (JSON-RPC over stdio or streamable HTTP, protocol 2025-11-25) exposing server tools as AOS Tools named mcp__<server>__<tool>; config from TOML, capability filter for solve nodes.
+summary: Own MCP client (JSON-RPC over stdio or streamable HTTP, protocol 2025-11-25); server tools as AOS Tools mcp__<server>__<tool>; TOML config, capability filter, credential proxy.
 tags: [module, mcp, tools, capabilities]
-related: [adr-0023-mcp-client, adr-0024-capability-enforcement, aos-tools, aos-harness, aos-cli, aos-core, forward-compatible-serde, adr-0008-own-sse-parser]
-sources: [crates/aos-mcp/src/lib.rs, crates/aos-mcp/src/config.rs, crates/aos-mcp/src/client.rs, crates/aos-mcp/src/transport.rs, crates/aos-mcp/src/sse.rs, crates/aos-mcp/src/tool.rs, crates/aos-mcp/src/servers.rs, crates/aos-mcp/tests/stdio.rs, crates/aos-mcp/tests/http.rs, crates/aos-mcp/tests/fixtures/fake_server.sh, crates/aos-mcp/Cargo.toml]
+related: [adr-0023-mcp-client, adr-0024-capability-enforcement, adr-0025-credential-proxy, aos-tools, aos-harness, aos-cli, aos-core, forward-compatible-serde, adr-0008-own-sse-parser]
+sources: [crates/aos-mcp/src/lib.rs, crates/aos-mcp/src/config.rs, crates/aos-mcp/src/secret.rs, crates/aos-mcp/src/client.rs, crates/aos-mcp/src/transport.rs, crates/aos-mcp/src/sse.rs, crates/aos-mcp/src/tool.rs, crates/aos-mcp/src/servers.rs, crates/aos-mcp/tests/stdio.rs, crates/aos-mcp/tests/http.rs, crates/aos-mcp/tests/fixtures/fake_server.sh, crates/aos-mcp/Cargo.toml]
 status: active
 confidence: verified
-last_verified: 2026-12-14@6f9c0cc
+last_verified: 2026-12-14@cee1dd4
 ---
 # aos-mcp
 
-Seam: none of its own; `McpTool` implements `aos_tools::Tool`. Entry points: `McpConfig::load`,
-`McpServers::connect`, `McpServers::tools_for` (`src/servers.rs`), `McpClient` (`src/client.rs`).
+Seam: `CredentialProxy` (`src/secret.rs`, ADR-0025); `McpTool` implements `aos_tools::Tool`. Entry
+points: `McpConfig::load`, `McpServers::connect` / `connect_with(config, &dyn CredentialProxy)`, `McpServers::tools_for` (`src/servers.rs`), `McpClient` (`src/client.rs`).
 
 ## Depends on
 - aos-core — `Capability::Mcp`, `CapabilitySet::allows_mcp`, `BoxFuture` (edge added 2026-12-14)
@@ -27,8 +27,27 @@ Seam: none of its own; `McpTool` implements `aos_tools::Tool`. Entry points: `Mc
   `^[a-zA-Z0-9_-]{1,32}$`; exactly one of command/url; args/env/cwd only with a command; url http(s);
   env names `^[A-Za-z_][A-Za-z0-9_]*$`; `ANTHROPIC_API_KEY` and `JEV_API_KEY` are refused in `env`
   (test: src/config.rs::tests::invalid_configs_are_rejected, src/config.rs::tests::parses_stdio_and_http_servers_with_defaults).
+- `[servers.<name>.auth]` (ADR-0025): url -> `token_env` (required), `header` (default
+  `Authorization`, not one aos sets itself), `scheme` (default `Bearer`, `""` = bare token, one
+  printable word); command -> `secret_env = [..]`. Names `^[A-Z_][A-Z0-9_]*$`, provider keys refused,
+  a name in both `env` and `secret_env` or twice is refused (test: src/config.rs::tests::invalid_auth_is_rejected_with_the_reason, src/config.rs::tests::auth_parses_with_defaults_for_both_kinds).
 - `default_path`: `$XDG_CONFIG_HOME/aos/mcp.toml`, else `$HOME/.config/aos/mcp.toml`; empty = unset
   (test: src/config.rs::tests::default_path_prefers_xdg_config_home).
+
+## Credentials (`secret.rs`, M6 part C)
+- `McpClient::connect_with` resolves `Endpoint::secret_vars()` once through the proxy (no call when
+  empty); `EnvCredentialProxy::default()` reads the process env, `from_lookup` injects a lookup.
+  Missing var -> `Error::Secret` naming server and variable, only that server fails; a value under
+  `MIN_SECRET_BYTES` (8) is refused (test: tests/stdio.rs::stdio_missing_or_short_secret_fails_only_that_server, tests/http.rs::http_missing_token_fails_the_connect_naming_only_the_variable, src/secret.rs::tests::env_proxy_names_a_missing_variable_without_values).
+- `SecretValue` / `Secrets` Debug and Display print `[redacted]` / var names; no Serialize; values are
+  `pub(crate)` readable (test: src/secret.rs::tests::short_secrets_are_refused_and_debug_hides_values).
+- `Secrets::redact`: raw, JSON-escaped, percent-encoded and base64 (incl. embedded alignments) forms
+  -> `[redacted:<VAR>]`, longest first (test: src/secret.rs::tests::redacts_raw_json_url_and_base64_forms).
+  Applied to every listed tool value (`redact_value`, keys too), results (before the 64 KiB cap),
+  JSON-RPC/HTTP error text (before the 2000-char cut) and connect/list errors (test: tests/stdio.rs::stdio_secret_reaches_the_child_env_and_every_echo_is_redacted, tests/http.rs::http_auth_header_is_sent_on_every_request_and_echoes_are_redacted).
+  Hazard: other transformations of the token (hex, hashing, splitting) are not caught (unchecked).
+- `McpTool::execute` refuses a call when `ToolContext.caps` is `Some` and does not `allows_mcp` it,
+  before any I/O: is_error `... is not granted to this task node; nothing was sent` (test: tests/http.rs::ungranted_call_is_refused_before_any_request, tests/stdio.rs::ungranted_call_is_refused_by_the_tool_itself).
 
 ## Client contracts
 - Handshake: `initialize` with `protocolVersion` 2025-11-25, empty capabilities, clientInfo `aos`;
@@ -50,7 +69,7 @@ Seam: none of its own; `McpTool` implements `aos_tools::Tool`. Entry points: `Mc
 
 ## Transports (`transport.rs`)
 - stdio: newline-delimited JSON. The child gets `env_clear()` plus only the listed names copied
-  from the parent (unset names are skipped), stderr to /dev/null, `kill_on_drop`. A reader task
+  from the parent (unset names are skipped) plus the proxy's `secret_env` values, stderr to /dev/null, `kill_on_drop`. A reader task
   routes responses by numeric id; server pings get `{}`; other server requests get -32601;
   notifications and non-JSON stdout lines are ignored; a line over 16 MiB closes the connection
   (test: tests/stdio.rs::env_is_cleared_except_listed_names, tests/stdio.rs::call_renders_text_and_summarizes_other_content).
@@ -58,7 +77,8 @@ Seam: none of its own; `McpTool` implements `aos_tools::Tool`. Entry points: `Mc
   Hazard: only the direct child is killed on drop; grandchildren (e.g. `npx` workers) may survive (unchecked).
 - streamable HTTP: one POST per message, `Accept: application/json, text/event-stream`, redirects off,
   `Mcp-Session-Id` from any response is sent back on later requests. 202/no id = notification;
-  non-2xx -> `HTTP <status>`; JSON body (object or batch) or SSE stream read until the event with the
+  non-2xx -> `HTTP <status>` or `HTTP <status>: <body>` (first 64 KiB read, redacted, cut); the auth
+  header (sensitive `HeaderValue`) goes on every POST; JSON body (object or batch) or SSE stream read until the event with the
   request id; bodies and SSE events over 16 MiB are errors. No GET listening stream, no resumption
   (test: tests/http.rs::http_sse_responses_round_trip, tests/http.rs::http_errors_become_tool_errors_and_failed_connects_are_errors).
 - `sse.rs` is a 40-line parser (data lines, CRLF, comments ignored), chunking-invariant (test: src/sse.rs::tests::events_survive_any_chunking_and_ignore_other_fields). aos-llm's parser is not exposed and aos-mcp must not depend on the Anthropic adapter.
@@ -88,7 +108,6 @@ Seam: none of its own; `McpTool` implements `aos_tools::Tool`. Entry points: `Mc
 - HTTP tests use wiremock with a closure responder that echoes the request id.
 
 ## Open
-- No credential handling: HTTP servers get no auth header, stdio env values are copied as is (part C
-  adds the credential proxy).
+- No OAuth or token refresh; the vault/session-token proxy is M7 (ADR-0025).
 - Tool descriptions and outputs are untrusted text; the harness injection guard now also checks
   `mcp__*` outputs (aos-harness), descriptions are not checked.

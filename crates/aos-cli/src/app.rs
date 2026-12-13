@@ -313,6 +313,7 @@ pub(crate) fn loop_in(
     let ctx = ToolContext {
         sandbox: id,
         root: workdir.to_path_buf(),
+        caps: None,
     };
     let mut agent = AgentLoop::new(
         deps.provider.clone(),
