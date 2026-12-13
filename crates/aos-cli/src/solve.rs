@@ -188,6 +188,13 @@ pub async fn prepare(
     let decider = match judge(opts.judge, deps)? {
         Some((low, high)) => {
             verifier = verifier.with_judge(low.clone(), DEFAULT_JUDGE_THRESHOLD, high);
+            if opts.judge == JudgeChoice::Jev {
+                verifier = verifier.with_second_opinion(model_judge(
+                    &deps.provider,
+                    JUDGE_MODEL,
+                    Effort::Low,
+                )?);
+            }
             Some(low)
         }
         None => None,

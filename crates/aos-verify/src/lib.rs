@@ -22,8 +22,16 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 pub const DEFAULT_TIMEOUT_SECS: u64 = 300;
 pub const DEFAULT_JUDGE_THRESHOLD: f64 = 0.5;
+pub const UNCERTAIN_BAND: (f64, f64) = (0.35, 0.65);
 pub const FORMAT_COMMAND: &str = "cargo fmt";
 const TAIL_BYTES: usize = 2048;
+
+fn p_yes(d: &Decision) -> f64 {
+    match d.value {
+        DecisionValue::Yes(_) => d.probability,
+        _ => 0.0,
+    }
+}
 const DIFF_BYTES: usize = 12_000;
 const DIFF_COMMAND: &str = "git status --short 2>/dev/null; git diff --no-color 2>/dev/null";
 
@@ -84,6 +92,7 @@ pub struct Judge {
     pub decider: Arc<dyn Decider>,
     pub high_risk: Arc<dyn Decider>,
     pub threshold: f64,
+    pub second: Option<Arc<dyn Decider>>,
 }
 
 pub struct CommandVerifier {
@@ -114,7 +123,16 @@ impl CommandVerifier {
             decider,
             high_risk,
             threshold,
+            second: None,
         });
+        self
+    }
+
+    #[must_use]
+    pub fn with_second_opinion(mut self, second: Arc<dyn Decider>) -> Self {
+        if let Some(j) = self.judge.as_mut() {
+            j.second = Some(second);
+        }
         self
     }
 
@@ -174,19 +192,34 @@ impl CommandVerifier {
             .collect();
         let answers =
             futures_util::future::join_all(questions.iter().map(|q| decider.decide(q))).await;
+        let second = judge
+            .second
+            .as_ref()
+            .filter(|_| node.risk != aos_core::Risk::High);
         let mut decisions = Vec::with_capacity(answers.len());
         let mut failed = Vec::new();
         for ((q, item), answer) in questions.iter().zip(&node.acceptance).zip(answers) {
             match answer {
                 Ok(d) => {
-                    let p_yes = match d.value {
-                        DecisionValue::Yes(_) => d.probability,
-                        _ => 0.0,
-                    };
-                    if p_yes < judge.threshold {
-                        failed.push(format!("{} ({item}): P(yes) {p_yes:.2}", q.name));
-                    }
+                    let first = p_yes(&d);
                     decisions.push(d);
+                    let mut note = format!("P(yes) {first:.2}");
+                    let mut final_p = first;
+                    if let Some(second) = second
+                        && (UNCERTAIN_BAND.0..=UNCERTAIN_BAND.1).contains(&first)
+                        && let Ok(again) = second.decide(q).await
+                    {
+                        final_p = p_yes(&again);
+                        note = format!(
+                            "P(yes) {first:.2} from {}, {final_p:.2} from {}",
+                            decider.name(),
+                            second.name()
+                        );
+                        decisions.push(again);
+                    }
+                    if final_p < judge.threshold {
+                        failed.push(format!("{} ({item}): {note}", q.name));
+                    }
                 }
                 Err(e) => failed.push(format!("{} ({item}): judge unavailable: {e}", q.name)),
             }
@@ -596,6 +629,61 @@ mod tests {
         let verdict = v.verify(&node(&["false"]), &id).await.unwrap();
         assert!(!verdict.passed);
         assert_eq!(broken.questions().len(), before);
+    }
+
+    #[tokio::test]
+    async fn uncertain_answer_is_settled_by_the_second_opinion() {
+        let (_dir, v, id) = setup().await;
+        let (low, high) = judged(0.46);
+        let second = Arc::new(aos_model::decide::FakeDecider::yes_with(
+            "second",
+            0.82,
+            aos_core::MicroUsd(3),
+        ));
+        let v = v
+            .with_judge(low.clone(), DEFAULT_JUDGE_THRESHOLD, high.clone())
+            .with_second_opinion(second.clone());
+        let verdict = v.verify(&node(&["true"]), &id).await.unwrap();
+        assert!(verdict.passed, "{verdict:?}");
+        assert_eq!(second.questions().len(), 1);
+        assert_eq!(verdict.decisions.len(), 2);
+        let refuse = Arc::new(aos_model::decide::FakeDecider::yes_with(
+            "second",
+            0.2,
+            aos_core::MicroUsd(3),
+        ));
+        let (low, high) = judged(0.6);
+        let (_dir, v, id) = setup().await;
+        let v = v
+            .with_judge(low, DEFAULT_JUDGE_THRESHOLD, high)
+            .with_second_opinion(refuse);
+        let verdict = v.verify(&node(&["true"]), &id).await.unwrap();
+        assert!(!verdict.passed);
+        assert!(
+            verdict.reason.contains("0.60 from low, 0.20 from second"),
+            "{}",
+            verdict.reason
+        );
+    }
+
+    #[tokio::test]
+    async fn confident_or_high_risk_answers_skip_the_second_opinion() {
+        let (_dir, v, id) = setup().await;
+        let second = Arc::new(aos_model::decide::FakeDecider::yes_with(
+            "second",
+            0.99,
+            aos_core::MicroUsd(3),
+        ));
+        let (low, high) = judged(0.3);
+        let v = v
+            .with_judge(low, DEFAULT_JUDGE_THRESHOLD, high)
+            .with_second_opinion(second.clone());
+        let verdict = v.verify(&node(&["true"]), &id).await.unwrap();
+        assert!(!verdict.passed);
+        let mut risky = node(&["true"]);
+        risky.risk = Risk::High;
+        assert!(v.verify(&risky, &id).await.unwrap().passed);
+        assert!(second.questions().is_empty());
     }
 
     #[test]

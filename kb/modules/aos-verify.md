@@ -44,6 +44,7 @@ Seam: `Verifier` (verify) returning `Verdict {passed, checks, judge, reason, dec
   only if every P(yes) >= threshold; a judge error fails with `judge unavailable`. `Risk::High`
   nodes use `high_risk`. `judge` names the decider; `decisions` carry cost for the kernel.
   (test: src/lib.rs::tests::judge_asks_one_question_per_acceptance_item, judge_below_threshold_fails_and_high_risk_uses_other_decider)
+- Second opinion (`with_second_opinion(decider)`): an `accept-<n>` answer with P(yes) in `UNCERTAIN_BAND` [0.35, 0.65] is asked again of the second decider, whose P(yes) decides; both decisions are kept (costs counted), the reason shows both. A second-opinion error keeps the first answer. Never for `Risk::High` (already a model judge). aos-cli sets Haiku (low effort) as second opinion when the judge is Jev. (test: src/lib.rs::tests::uncertain_answer_is_settled_by_the_second_opinion, src/lib.rs::tests::confident_or_high_risk_answers_skip_the_second_opinion)
 - A failed verdict always has a non-empty reason.
 - Model-written verify commands never bypass ADR-0014/ADR-0017: with `unconfined(Unconfined {workdir, allow, approver})`
   (set by aos-cli when `bash_is_confined` is false: `--sandbox none` or `--network`) each command is
@@ -54,8 +55,9 @@ Seam: `Verifier` (verify) returning `Verdict {passed, checks, judge, reason, dec
 - Confined (bwrap without network): no classification, every command runs in the sandbox.
 
 ## Decisions
+- 2026-12-13: second opinion in the uncertain band (eval 2026-12-13 E05: Jev rejected a correct node at P(yes) 0.46 and the request ended on the budget).
 - 2026-12-08: added `Verifier::format` for the kernel Rust gate (eval 2026-12-08-*-rescored.jsonl: nodes passed AOS verify but failed fmt/clippy).
 
 ## Status
-M3 slice: commands and judge (2026-12-08). The judge has not run live yet. Previously listed: Opus judge for
+M3 slice: commands and judge (2026-12-08). The judge ran live in the 2026-12-09 and 2026-12-13 evals. Previously listed: Opus judge for
 high risk.
