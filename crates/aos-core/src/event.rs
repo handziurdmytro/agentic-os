@@ -64,6 +64,8 @@ pub enum EventKind {
     ToolApproval {
         call_id: String,
         approved: bool,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        reason: String,
     },
     ToolFinished {
         call_id: String,
@@ -265,6 +267,7 @@ mod tests {
             EventKind::ToolApproval {
                 call_id: "toolu_1".into(),
                 approved: false,
+                reason: String::new(),
             },
             EventKind::ToolFinished {
                 call_id: "toolu_1".into(),
@@ -420,6 +423,28 @@ mod tests {
                 reason: String::new(),
             }
         );
+    }
+
+    #[test]
+    fn tool_approval_reason_is_optional_and_omitted_when_empty() {
+        let raw = r#"{"type":"tool_approval","call_id":"c1","approved":true}"#;
+        let kind: EventKind = serde_json::from_str(raw).unwrap();
+        assert_eq!(
+            kind,
+            EventKind::ToolApproval {
+                call_id: "c1".into(),
+                approved: true,
+                reason: String::new(),
+            }
+        );
+        assert_eq!(serde_json::to_string(&kind).unwrap(), raw);
+        let granted = EventKind::ToolApproval {
+            call_id: "c1".into(),
+            approved: true,
+            reason: "granted by --allow-mcp".into(),
+        };
+        let v = serde_json::to_value(&granted).unwrap();
+        assert_eq!(v["reason"], "granted by --allow-mcp");
     }
 
     #[test]

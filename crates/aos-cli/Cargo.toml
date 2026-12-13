@@ -23,6 +23,7 @@ aos-jev = { workspace = true }
 aos-context = { workspace = true }
 aos-kb = { workspace = true }
 aos-librarian = { workspace = true }
+aos-mcp = { workspace = true }
 sha2 = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

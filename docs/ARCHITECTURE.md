@@ -94,7 +94,8 @@ with `count_tokens`. See kb/gotchas/ for details and corrections.
 | aos-store | append-only event log; SQLite now, Postgres later | `EventLog` |
 | aos-bus | message bus; in-process now, NATS JetStream later | `Bus` |
 | aos-sandbox | git worktrees, landlock/bubblewrap, resource limits | `Sandbox` |
-| aos-tools | tools with risk levels; fs read/edit with staleness check, bash, search, git; MCP client (rmcp) | `Tool` |
+| aos-tools | tools with risk levels; fs read/edit with staleness check, bash, search, git | `Tool` |
+| aos-mcp | own minimal MCP client (stdio, streamable HTTP; ADR-0023): server tools as `mcp__<server>__<tool>` tools, capability-filtered per solve node | implements `Tool` |
 | aos-kb | markdown + frontmatter KB; tantivy index | `KnowledgeBase` |
 | aos-context | ContextPack under a token budget | `ContextAssembler` |
 | aos-router | ladder, cost model, stats | `Router` |

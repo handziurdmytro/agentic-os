@@ -164,7 +164,8 @@ pub enum Progress<'a> {
 
 pub type Observer<'a> = &'a (dyn Fn(Progress<'_>) + Send + Sync);
 
-pub type AgentFactory = Arc<dyn Fn() -> std::result::Result<AgentLoop, String> + Send + Sync>;
+pub type AgentFactory =
+    Arc<dyn Fn(&CapabilitySet) -> std::result::Result<AgentLoop, String> + Send + Sync>;
 
 pub struct KernelDeps {
     pub planner: Arc<dyn Planner>,
@@ -1221,7 +1222,7 @@ impl Run<'_> {
         } else {
             None
         };
-        let agent = (self.deps.agents)()
+        let agent = (self.deps.agents)(&caps)
             .map_err(Error::Agent)?
             .with_advisor(advisor)
             .with_cancel(self.opts.cancel.clone())

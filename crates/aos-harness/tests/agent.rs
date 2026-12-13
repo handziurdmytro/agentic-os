@@ -28,6 +28,7 @@ impl Tool for Tst {
             description: "test tool".into(),
             input_schema: json!({"type": "object"}),
             risk: self.risk,
+            strict: true,
         }
     }
     fn execute<'a>(
@@ -363,6 +364,7 @@ async fn irreversible_approved_logs_started_approval_finished() {
             EventKind::ToolApproval {
                 call_id: b,
                 approved,
+                ..
             },
             EventKind::ToolFinished { call_id: c, .. },
         ) => {
@@ -393,6 +395,7 @@ async fn irreversible_denied_logs_started_approval_finished() {
             EventKind::ToolApproval {
                 call_id: b,
                 approved,
+                ..
             },
             EventKind::ToolFinished { call_id: c, .. },
         ) => {

@@ -17,13 +17,10 @@ use crate::types::response::{MessageResponse, StopReason};
 
 type ModelResult<T> = aos_model::Result<T>;
 
-/// `to_wire` sets this and `ADVISOR_MAX_TOKENS` on the advisor tool (test: src/convert.rs::tests::advisor_maps_to_advisor_tool_and_beta).
-/// Both are required: `cost::worst_case` refuses an advisor without them (test: src/cost.rs::tests::worst_case_advisor_requires_limits).
 pub(crate) const ADVISOR_MAX_USES: u32 = 3;
 
 pub(crate) const ADVISOR_MAX_TOKENS: u32 = 2048;
 
-/// The result never contains the API key because aos-llm errors never carry it (unchecked).
 pub(crate) fn map_error(err: Error) -> aos_model::Error {
     match err {
         Error::InvalidRequest(m) => aos_model::Error::InvalidRequest(m),
@@ -74,9 +71,6 @@ fn part_to_block(part: &Part) -> ModelResult<ContentBlock> {
     }
 }
 
-/// A request for another provider is `WrongProvider` (test: src/convert.rs::tests::wrong_request_provider_rejected).
-/// The result passed `MessagesRequest::validate` (unchecked).
-/// Opaque parts are sent as the raw block they carry (test: tests/provider.rs::thinking_round_trips_as_opaque).
 pub(crate) fn to_wire(req: &ChatRequest) -> ModelResult<MessagesRequest> {
     if req.model.provider.as_str() != PROVIDER_ID {
         return Err(aos_model::Error::WrongProvider {
@@ -124,7 +118,7 @@ pub(crate) fn to_wire(req: &ChatRequest) -> ModelResult<MessagesRequest> {
             name: t.name.clone(),
             description: Some(t.description.clone()),
             input_schema: t.input_schema.clone(),
-            strict: Some(true),
+            strict: t.strict.then_some(true),
             eager_input_streaming: None,
             cache_control: None,
             extra: Map::new(),
@@ -209,8 +203,6 @@ fn stop_reason(r: Option<StopReason>) -> aos_model::StopReason {
     }
 }
 
-/// Thinking blocks become `Part::Opaque` whose `raw` equals the received JSON (test: tests/provider.rs::thinking_round_trips_as_opaque).
-/// Redacted thinking and unknown blocks do the same (unchecked).
 pub(crate) fn from_wire(model: &ModelRef, resp: MessageResponse, cost: Cost) -> ChatResponse {
     ChatResponse {
         model: model.clone(),
@@ -328,6 +320,7 @@ mod tests {
             name: "search".into(),
             description: "Search the knowledge base".into(),
             input_schema: schema.clone(),
+            strict: true,
         }];
         let v = wire_json(&req);
         assert_eq!(
@@ -339,6 +332,19 @@ mod tests {
                 "strict": true
             }])
         );
+    }
+
+    #[test]
+    fn non_strict_tools_omit_strict() {
+        let mut req = request(vec![text_message(aos_model::Role::User, "hi")]);
+        req.tools = vec![ToolSpec {
+            name: "mcp__s__t".into(),
+            description: String::new(),
+            input_schema: json!({"type": "object"}),
+            strict: false,
+        }];
+        let v = wire_json(&req);
+        assert!(v["tools"][0].get("strict").is_none());
     }
 
     #[test]

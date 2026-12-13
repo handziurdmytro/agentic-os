@@ -45,6 +45,11 @@ in the working tree at HEAD 7fa828c, not yet committed when this card was writte
 - `map_error`: `Error::InvalidRequest` stays `InvalidRequest`, and `Error::Spend` stays `Spend`. Every other aos-llm error becomes `Provider { retryable: is_retryable(), message }`. Messages carry no API key (see [aos-llm-transport](aos-llm-transport.md)).
 - The key is read only in `ApiKey::from_env`, reached through `AnthropicProvider::from_env`. `ANTHROPIC_API_KEY` appears in no other crate. Verified by the card's grep (T-0014 report).
 
+## Contracts moved from code docs (2026-12-14, convert.rs)
+- `to_wire` sets the advisor tool's `max_uses` and `ADVISOR_MAX_TOKENS`; both are required because `cost::worst_case` refuses an advisor without them (test: src/convert.rs::tests::advisor_maps_to_advisor_tool_and_beta, src/cost.rs::tests::worst_case_advisor_requires_limits). A request for another provider is `WrongProvider` (test: src/convert.rs::tests::wrong_request_provider_rejected); the result passed `MessagesRequest::validate` (unchecked); Opaque parts are sent as the raw block they carry (test: tests/provider.rs::thinking_round_trips_as_opaque).
+- Tools map to `strict: true` only when `ToolSpec.strict`; otherwise no `strict` key (test: src/convert.rs::tests::tools_map_strict_with_description, src/convert.rs::tests::non_strict_tools_omit_strict).
+- Thinking blocks become `Part::Opaque` whose `raw` equals the received JSON (test: tests/provider.rs::thinking_round_trips_as_opaque); redacted thinking and unknown blocks do the same (unchecked). `map_error` text never contains the API key because aos-llm errors never carry it (unchecked).
+
 ## Decisions (cheap to reverse)
 - 2026-11-30: `to_wire` returns `aos_model::Result` because it must emit `WrongProvider`. Client-side validation maps to `InvalidRequest`, not `Provider`, since it is not a provider failure.
 - 2026-11-30: image response blocks are opaque too, not only thinking blocks.

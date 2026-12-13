@@ -392,6 +392,7 @@ mod tests {
             EventKind::ToolApproval {
                 call_id: "x".into(),
                 approved: true,
+                reason: String::new(),
             },
             EventKind::CapabilityDenied {
                 call_id: "x".into(),

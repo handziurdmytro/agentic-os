@@ -37,6 +37,34 @@ pub enum Command {
         about = "Read the knowledge base AOS uses for a workdir: the repository kb/ (read-only) and the learned kb"
     )]
     Kb(KbArgs),
+    #[command(
+        about = "MCP servers: `list` connects to each configured server and prints its tools"
+    )]
+    Mcp(McpArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct McpArgs {
+    #[command(subcommand)]
+    pub command: McpCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum McpCommand {
+    #[command(
+        about = "Connect to every configured MCP server and print server, tool, risk and errors; exit 1 if a server failed"
+    )]
+    List(McpListArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct McpListArgs {
+    #[arg(
+        long = "mcp-config",
+        value_name = "PATH",
+        help = "MCP server config (TOML); default ~/.config/aos/mcp.toml"
+    )]
+    pub mcp_config: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -214,6 +242,12 @@ pub struct RunArgs {
         help = "Command prefix (repeatable, e.g. \"cargo test\") that unconfined bash runs without approval"
     )]
     pub allow_cmds: Vec<String>,
+    #[arg(
+        long = "mcp-config",
+        value_name = "PATH",
+        help = "MCP server config (TOML); default ~/.config/aos/mcp.toml when that file exists"
+    )]
+    pub mcp_config: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -239,6 +273,12 @@ pub struct ResumeArgs {
         help = "Command prefix (repeatable) that unconfined bash runs without approval"
     )]
     pub allow_cmds: Vec<String>,
+    #[arg(
+        long = "mcp-config",
+        value_name = "PATH",
+        help = "MCP server config (TOML); default ~/.config/aos/mcp.toml when that file exists"
+    )]
+    pub mcp_config: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -311,6 +351,12 @@ pub struct SolveArgs {
     )]
     pub allow_cmds: Vec<String>,
     #[arg(
+        long = "mcp-config",
+        value_name = "PATH",
+        help = "MCP server config (TOML); default ~/.config/aos/mcp.toml when that file exists"
+    )]
+    pub mcp_config: Option<PathBuf>,
+    #[arg(
         long = "allow-mcp",
         value_name = "SERVER/TOOL",
         help = "Grant every node one MCP tool (repeatable); TOOL `*` grants every tool of the server"
@@ -363,6 +409,12 @@ pub struct UiArgs {
         help = "Command prefix (repeatable) that unconfined bash runs without approval"
     )]
     pub allow_cmds: Vec<String>,
+    #[arg(
+        long = "mcp-config",
+        value_name = "PATH",
+        help = "MCP server config (TOML); default ~/.config/aos/mcp.toml when that file exists"
+    )]
+    pub mcp_config: Option<PathBuf>,
 }
 
 #[cfg(test)]

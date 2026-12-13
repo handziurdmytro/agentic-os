@@ -4,7 +4,7 @@ type: adr
 title: Node write scopes enforced at the tool gate
 summary: Solve attempts get Write caps from scope.write; out-of-scope file writes are denied, unconfined bash asks, confined bash runs and a post-attempt git check reverts and fails; empty scope is open.
 tags: [decision, capabilities, security, aos-core, aos-harness, aos-kernel, aos-planner, aos-tools, aos-cli]
-related: [aos-core, aos-tools, aos-harness, aos-kernel, aos-planner, aos-cli, aos-ui, adr-0014-irreversible-tool-approval-and-sandbox-policy, adr-0017-per-call-shell-risk-classification, adr-0013-event-vocabulary-tool-call-protocol, adr-0018-jev-first-for-typed-judgments]
+related: [aos-mcp, adr-0023-mcp-client, aos-core, aos-tools, aos-harness, aos-kernel, aos-planner, aos-cli, aos-ui, adr-0014-irreversible-tool-approval-and-sandbox-policy, adr-0017-per-call-shell-risk-classification, adr-0013-event-vocabulary-tool-call-protocol, adr-0018-jev-first-for-typed-judgments]
 sources: [crates/aos-core/src/capability.rs::CapabilitySet, crates/aos-core/src/event.rs::EventKind, crates/aos-tools/src/lib.rs::WriteTargets, crates/aos-tools/src/shell_policy.rs::write_targets, crates/aos-harness/src/agent.rs::scope_check, crates/aos-kernel/src/lib.rs::SolveOpts, crates/aos-planner/src/lib.rs::plan_schema, crates/aos-cli/src/solve.rs::granted, crates/aos-harness/tests/capabilities.rs, crates/aos-kernel/tests/solve.rs::a_write_outside_the_node_scope_is_denied_in_its_attempt, crates/aos-kernel/src/scope_guard.rs, crates/aos-kernel/tests/solve.rs::sandboxed_writes_outside_the_scope_are_reverted_and_fail_the_attempt]
 status: active
 confidence: verified
@@ -52,8 +52,10 @@ need the same default-deny gate. ADR-0023 is reserved for the MCP client.
 5. A node with an empty write scope stays unrestricted inside the workdir (known gap, kept so
    old plans and planners that leave the list empty behave as before).
 6. `aos solve --allow-mcp SERVER/TOOL` / `--allow-net HOST` and `allow_mcp`/`allow_net` in the API
-   fill `granted`. They are carried to every attempt but not enforced until the MCP client and a
-   network-aware sandbox exist.
+   fill `granted`. They are carried to every attempt. Amended 2026-12-14 (M6 part B, ADR-0023):
+   an attempt's ToolSet holds only the MCP tools its caps allow, and the harness approves those
+   calls without asking (`ToolApproval.reason` "granted by --allow-mcp"); `--allow-net` is still
+   not enforced until a network-aware sandbox exists.
 7. Glob dialect: `*` within a segment, `?` one char, `**` whole segment (zero or more segments,
    one or more when trailing); a small pure matcher in aos-core, since I6 forbids globset there.
 

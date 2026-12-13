@@ -70,6 +70,7 @@ mod tests {
                 description: String::new(),
                 input_schema: serde_json::json!({"type":"object","additionalProperties":false}),
                 risk: Risk::ReadOnly,
+                strict: true,
             }
         }
         fn execute<'a>(

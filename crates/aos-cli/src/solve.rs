@@ -317,7 +317,7 @@ fn factory(
     hooks: RunHooks,
     guard: Option<Arc<dyn Decider>>,
 ) -> AgentFactory {
-    Arc::new(move || {
+    Arc::new(move |caps: &CapabilitySet| {
         let deps = Deps {
             provider: provider.clone(),
             ledger: ledger.clone(),
@@ -336,6 +336,7 @@ fn factory(
             sandbox.clone(),
             id.clone(),
             hooks,
+            Some(caps),
         )
         .map(|agent| match &guard {
             Some(g) => agent.with_guard(g.clone(), DEFAULT_GUARD_THRESHOLD),

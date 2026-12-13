@@ -23,6 +23,7 @@ impl Tool for Echo {
             description: "test tool".into(),
             input_schema: json!({"type": "object"}),
             risk: Risk::Reversible,
+            strict: true,
         }
     }
     fn execute<'a>(

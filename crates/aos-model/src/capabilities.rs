@@ -3,13 +3,9 @@ use serde::{Deserialize, Serialize};
 use crate::chat::ChatRequest;
 use crate::error::{Error, Result};
 
-/// A `false` flag means a request hinting that feature is rejected with `Error::Unsupported`
-/// (test: tests/seam.rs::unsupported_hint_rejected_before_send).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelCapabilities {
-    /// Tokens.
     pub context_window: u32,
-    /// Tokens.
     pub max_output: u32,
     pub tool_use: bool,
     pub effort: bool,
@@ -20,8 +16,6 @@ pub struct ModelCapabilities {
 }
 
 impl ModelCapabilities {
-    /// Names the first missing feature, checked in the order effort, output_schema, cache,
-    /// advisor, tools (test: src/capabilities.rs::tests::names_first_missing_feature_in_order).
     pub fn check(&self, req: &ChatRequest) -> Result<()> {
         let missing = if req.effort.is_some() && !self.effort {
             Some("effort")
@@ -99,6 +93,7 @@ mod tests {
             name: "t".into(),
             description: String::new(),
             input_schema: serde_json::Value::Null,
+            strict: true,
         }];
         assert_eq!(feature(&r), "tools");
         r.advisor = Some(r.model.clone());

@@ -3,8 +3,9 @@ use std::sync::Arc;
 
 use aos_cli::app::{self, AppError, Deps, RunOpts, SandboxConfig};
 use aos_cli::approve::TerminalApprover;
-use aos_cli::args::{Cli, Command, StatsCommand};
+use aos_cli::args::{Cli, Command, McpCommand, StatsCommand};
 use aos_cli::kbview;
+use aos_cli::mcp;
 use aos_cli::solve::{self, SolveRunOpts};
 use aos_cli::stats;
 use aos_cli::ui::{self, ProviderDeps, ProviderFactory, UiState};
@@ -67,6 +68,7 @@ async fn dispatch(cli: Cli) -> Result<i32, Failure> {
                 ro_paths: a.ro_paths,
                 network: a.network,
                 allow_cmds: a.allow_cmds,
+                mcp: mcp::connect(a.mcp_config.as_deref(), &mut std::io::stderr()).await?,
             };
             let opts = RunOpts {
                 task: a.task,
@@ -88,6 +90,7 @@ async fn dispatch(cli: Cli) -> Result<i32, Failure> {
                 ro_paths: a.ro_paths,
                 network: a.network,
                 allow_cmds: a.allow_cmds,
+                mcp: mcp::connect(a.mcp_config.as_deref(), &mut std::io::stderr()).await?,
             };
             app::resume_task_with(&a.session, a.max_turns, &cfg, deps, &db, &mut out).await?
         }
@@ -98,6 +101,7 @@ async fn dispatch(cli: Cli) -> Result<i32, Failure> {
                 ro_paths: a.ro_paths,
                 network: a.network,
                 allow_cmds: a.allow_cmds,
+                mcp: mcp::connect(a.mcp_config.as_deref(), &mut std::io::stderr()).await?,
             };
             let listener = tokio::net::TcpListener::bind(("127.0.0.1", a.port))
                 .await
@@ -126,6 +130,7 @@ async fn dispatch(cli: Cli) -> Result<i32, Failure> {
                 ro_paths: a.ro_paths,
                 network: a.network,
                 allow_cmds: a.allow_cmds,
+                mcp: mcp::connect(a.mcp_config.as_deref(), &mut std::io::stderr()).await?,
             };
             let workdir = match (&a.follow_up, a.workdir) {
                 (Some(request), _) => solve::follow_up_workdir(&db, request).await?,
@@ -165,6 +170,9 @@ async fn dispatch(cli: Cli) -> Result<i32, Failure> {
             kbview::run(&a.command, &db, &mut out)?;
             0
         }
+        Command::Mcp(a) => match a.command {
+            McpCommand::List(l) => mcp::list(l.mcp_config.as_deref(), &mut out).await?,
+        },
         Command::Events(a) => {
             let db = db_path(a.db)?;
             app::print_events(&a.session, &db, &mut out).await?

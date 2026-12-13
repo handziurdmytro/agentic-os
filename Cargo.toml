@@ -26,6 +26,7 @@ aos-verify = { path = "crates/aos-verify" }
 aos-planner = { path = "crates/aos-planner" }
 aos-kernel = { path = "crates/aos-kernel" }
 aos-jev = { path = "crates/aos-jev" }
+aos-mcp = { path = "crates/aos-mcp" }
 
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
@@ -38,6 +39,7 @@ schemars = "1.2.3"
 tracing = "0.1.44"
 fastrand = "2.5.0"
 wiremock = "0.6.5"
+toml = "1.2"
 
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite"] }
 clap = { version = "4.6", features = ["derive"] }

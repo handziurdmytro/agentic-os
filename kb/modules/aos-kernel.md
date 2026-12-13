@@ -19,7 +19,7 @@ removed on 2026-12-07; it had no implementation or user.
 ## Depends on
 - aos-planner, aos-router, aos-verify, aos-harness, aos-store, aos-model (SpendLedger, Decider), aos-sandbox (SandboxId), aos-context (ContextAssembler, 2026-12-13), aos-librarian (Librarian, 2026-12-13), tokio (select on cancel; `process` for git, 2026-12-13), sha2 and tracing (scope check, 2026-12-13)
 - Library crates only: the composition (provider, sandbox, store, agent tools) is injected through
-  `KernelDeps`; `agents: AgentFactory` builds a fresh `AgentLoop` per attempt. aos-cli
+  `KernelDeps`; `agents: AgentFactory` (`Fn(&CapabilitySet)`, M6 part B: gets the attempt's `CapabilitySet::for_node` caps so the root can add only granted MCP tools) builds a fresh `AgentLoop` per attempt. aos-cli
   (`crates/aos-cli/src/solve.rs::prepare`) is the composition root.
 
 ## Flow

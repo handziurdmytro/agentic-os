@@ -209,7 +209,7 @@ async fn build_full(
         sandbox: id.clone(),
         root: dir.path().to_path_buf(),
     };
-    let agents: aos_kernel::AgentFactory = Arc::new(move || {
+    let agents: aos_kernel::AgentFactory = Arc::new(move |_: &aos_core::CapabilitySet| {
         let tools: Vec<Arc<dyn Tool>> = if fs_tools {
             let tracker = Arc::new(ReadTracker::new());
             vec![
@@ -2243,6 +2243,7 @@ impl Tool for SandboxedShell {
             description: "writes files".into(),
             input_schema: json!({"type": "object", "additionalProperties": false, "properties": {}}),
             risk: Risk::Reversible,
+            strict: true,
         }
     }
 

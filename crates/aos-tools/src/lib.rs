@@ -54,6 +54,12 @@ pub struct ToolSpec {
     pub description: String,
     pub input_schema: serde_json::Value,
     pub risk: Risk,
+    #[serde(default = "strict_by_default")]
+    pub strict: bool,
+}
+
+fn strict_by_default() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -98,6 +104,9 @@ pub trait Tool: Send + Sync {
         } else {
             WriteTargets::Unknown
         }
+    }
+    fn capability(&self) -> Option<aos_core::Capability> {
+        None
     }
     fn execute<'a>(
         &'a self,

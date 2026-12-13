@@ -2,9 +2,9 @@
 id: aos-tools
 type: module
 title: aos-tools
-summary: Model-callable tools with Risk (ReadOnly|Reversible|Irreversible): fs read/edit with staleness check, bash in sandbox, search, git; MCP via rmcp. Seam: Tool.
+summary: Model-callable tools with Risk (ReadOnly|Reversible|Irreversible): fs read/edit with staleness check, bash in sandbox, search, git; MCP tools come from aos-mcp. Seam: Tool.
 tags: [module, tools]
-related: [adr-0024-capability-enforcement, aos-sandbox, aos-harness, path-canonicalize-dangling-symlink]
+related: [aos-mcp, adr-0023-mcp-client, adr-0024-capability-enforcement, aos-sandbox, aos-harness, path-canonicalize-dangling-symlink]
 sources: [crates/aos-tools/src/lib.rs, crates/aos-tools/src/path.rs, crates/aos-tools/src/tracker.rs, crates/aos-tools/src/toolset.rs, crates/aos-tools/src/schema.rs, crates/aos-tools/src/fs.rs, crates/aos-tools/src/search.rs, crates/aos-tools/tests/fs.rs, crates/aos-tools/tests/search.rs, crates/aos-tools/src/bash.rs, crates/aos-tools/src/shell_policy.rs, crates/aos-tools/tests/bash.rs, crates/aos-tools/Cargo.toml, T-0040, T-0043, T-0044, T-0045]
 status: active
 confidence: verified
@@ -81,6 +81,7 @@ Seam: `Tool` (spec, execute) — `crates/aos-tools/src/lib.rs`.
   Cross-crate contract: a caller may pass `confined = true` only for a sandbox that confines filesystem
   and network (ADR-0014 requires bubblewrap with no network); the flag is not checked by the tool.
 - Tool failures return is_error tool_result, never an AOS error (check: M2 harness tests).
+- `ToolSpec.strict` (M6 part B, serde default true): built-in tools set `true` and must pass `check_strict_schema`; only foreign schemas (MCP) set `false`, and aos-llm then sends no `strict` key (test: crates/aos-llm/src/convert.rs::tests::non_strict_tools_omit_strict). `Tool::capability()` (default None) names the cap an owner grant must hold for the harness to approve the tool without asking; only `McpTool` returns one (test: crates/aos-harness/tests/mcp_grant.rs::granted_mcp_tool_runs_without_the_approver).
 - `Risk`: `Reversible` side effects are confined to the sandbox worktree; `Irreversible` ones reach outside (push, publish, network writes). `Risk::Irreversible` calls are never auto-approved and add +1 to the routing rung of a node needing them (unchecked). `Tool::risk_for(ctx, input)` returns risk plus reason for one call and is never lower than what the call can do (unchecked); the spec risk of `Bash` is fixed at construction (test: tests/bash.rs::risk_follows_confinement).
 - `Bash::risk_for` (ADR-0017): confined is `Reversible`; otherwise `shell_policy::classify` against `ctx.root`; unparsable input is `Irreversible` (test: crates/aos-harness/tests/shell.rs::reversible_command_runs_without_approval). `classify` is `Reversible` only when every write lands on a non-ignored, non-`.git`, symlink-free path strictly inside the workdir, or the command starts with an `extra_allow` prefix, and every non-`echo`/`printf` argument and input redirect stays inside the workdir; anything unproven is `Irreversible` with a reason (tests: src/shell_policy.rs::tests::table, src/shell_policy.rs::tests::gitignored_and_git_targets_rejected).
 - Hazard: commands starting with an `extra_allow` token prefix run unconfined without approval (test: src/shell_policy.rs::tests::extra_allow_matches_token_prefix). Hazard: `Bash::new` `confined` must be true only when the sandbox confines filesystem and network; not checked. Timeout is clamped to `1..=max_timeout_secs` (test: tests/bash.rs::bash_passes_argv_and_clamps_timeout). A sandbox failure is an `is_error` result (test: tests/bash.rs::sandbox_failure_is_tool_error).
@@ -95,7 +96,7 @@ schema check. T-0043 (M2): ReadFile (ReadOnly), WriteFile and EditFile (Reversib
 tests in tests/fs.rs. T-0044 (M2): Search (`search`) and ListFiles (`list_files`) in `search.rs`
 (ReadOnly), 8 tests in tests/search.rs. T-0045 (M2): `Bash` (`bash`) in `bash.rs`, 5 tests in
 tests/bash.rs; not yet wired into a ToolSet. Its confinement input is the bwrap sandbox of T-0047 (aos-sandbox module card).
-M6: MCP client (rmcp, stateless spec 2026-07-28).
+M6 part B (2026-12-14): MCP tools are `aos_mcp::McpTool` in crate aos-mcp (own client, ADR-0023, not rmcp).
 
 ## Decisions (cheap to reverse)
 - 2026-11-30 (T-0040): `Error` gains `InvalidInput`, `Io { op, kind }`, `Sandbox(#[from])`,

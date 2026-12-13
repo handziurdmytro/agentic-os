@@ -27,6 +27,7 @@ impl Tool for Counted {
             description: "test tool".into(),
             input_schema: json!({"type": "object"}),
             risk: self.risk,
+            strict: true,
         }
     }
     fn execute<'a>(

@@ -98,6 +98,7 @@ fn spec(name: &str, description: &str, schema: Value) -> ToolSpec {
         description: description.to_string(),
         input_schema: schema,
         risk: Risk::ReadOnly,
+        strict: true,
     }
 }
 

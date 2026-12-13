@@ -103,6 +103,7 @@ impl Tool for Bash {
             } else {
                 Risk::Irreversible
             },
+            strict: true,
         }
     }
 

@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use aos_core::{Effort, Event, MicroUsd, ModelRef, RunEndReason, SessionId};
+use aos_core::{CapabilitySet, Effort, Event, MicroUsd, ModelRef, RunEndReason, SessionId};
 use aos_harness::approval::Approver;
 use aos_harness::state::SessionState;
 use aos_harness::{AgentLoop, CancelToken, Checkpointer, RunOutcome, RunSpec};
@@ -14,9 +14,10 @@ use aos_store::{EventLog, SqliteEventLog};
 use aos_tools::bash::Bash;
 use aos_tools::fs::{EditFile, ReadFile, WriteFile};
 use aos_tools::search::{ListFiles, Search};
-use aos_tools::{ReadTracker, ToolContext, ToolSet};
+use aos_tools::{ReadTracker, Tool, ToolContext, ToolSet};
 
 use crate::args::SandboxChoice;
+use crate::mcp::McpHandle;
 use crate::render::{format_usd, render_event, render_outcome};
 
 #[derive(Debug, thiserror::Error)]
@@ -55,6 +56,8 @@ pub enum AppError {
     Kernel(#[from] aos_kernel::Error),
     #[error(transparent)]
     Kb(#[from] aos_kb::Error),
+    #[error(transparent)]
+    Mcp(#[from] aos_mcp::Error),
     #[error("budget exhausted: session already spent {spent} of {cap}")]
     BudgetExhausted { spent: String, cap: String },
 }
@@ -68,7 +71,8 @@ impl AppError {
             | AppError::SandboxUnavailable(_)
             | AppError::NoStateDir
             | AppError::InvalidArgument(_)
-            | AppError::Spend(_) => 2,
+            | AppError::Spend(_)
+            | AppError::Mcp(_) => 2,
             AppError::BudgetExhausted { .. } => 3,
             _ => 1,
         }
@@ -105,6 +109,7 @@ pub struct SandboxConfig {
     pub ro_paths: Vec<PathBuf>,
     pub network: bool,
     pub allow_cmds: Vec<String>,
+    pub mcp: McpHandle,
 }
 
 impl SandboxConfig {
@@ -114,6 +119,7 @@ impl SandboxConfig {
             ro_paths: Vec::new(),
             network: false,
             allow_cmds: Vec::new(),
+            mcp: McpHandle::default(),
         }
     }
 }
@@ -238,7 +244,7 @@ pub(crate) async fn build_loop(
     hooks: RunHooks,
 ) -> Result<AgentLoop, AppError> {
     let (sandbox, id) = create_sandbox(workdir, cfg).await?;
-    loop_in(deps, log, workdir, cfg, sandbox, id, hooks)
+    loop_in(deps, log, workdir, cfg, sandbox, id, hooks, None)
 }
 
 fn host_cargo_home() -> Option<PathBuf> {
@@ -277,6 +283,7 @@ pub(crate) async fn create_sandbox(
     Ok((sandbox, id))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn loop_in(
     deps: &Deps,
     log: Arc<dyn EventLog>,
@@ -285,11 +292,12 @@ pub(crate) fn loop_in(
     sandbox: Arc<LocalSandbox>,
     id: SandboxId,
     hooks: RunHooks,
+    caps: Option<&CapabilitySet>,
 ) -> Result<AgentLoop, AppError> {
     let choice = cfg.choice;
     let network = cfg.network;
     let tracker = Arc::new(ReadTracker::new());
-    let tools = ToolSet::new(vec![
+    let mut tools: Vec<Arc<dyn Tool>> = vec![
         Arc::new(ReadFile::new(tracker.clone())),
         Arc::new(WriteFile::new(tracker.clone())),
         Arc::new(EditFile::new(tracker)),
@@ -299,7 +307,9 @@ pub(crate) fn loop_in(
             Bash::new(sandbox, bash_is_confined(choice, network), 120, 600)
                 .with_allow(cfg.allow_cmds.clone()),
         ),
-    ])?;
+    ];
+    tools.extend(cfg.mcp.tools_for(caps));
+    let tools = ToolSet::new(tools)?;
     let ctx = ToolContext {
         sandbox: id,
         root: workdir.to_path_buf(),

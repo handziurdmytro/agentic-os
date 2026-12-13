@@ -31,6 +31,7 @@ impl Tool for Counted {
             description: "test tool".into(),
             input_schema: json!({"type": "object"}),
             risk: self.risk,
+            strict: true,
         }
     }
     fn execute<'a>(
@@ -414,7 +415,8 @@ async fn cancel_during_approval_denies_without_running() {
         evs[4].kind,
         EventKind::ToolApproval {
             call_id: "c1".into(),
-            approved: false
+            approved: false,
+            reason: String::new(),
         }
     );
     assert_eq!(

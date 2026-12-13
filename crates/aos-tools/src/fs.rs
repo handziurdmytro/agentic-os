@@ -139,6 +139,7 @@ fn spec(name: &str, description: &str, schema: Value, risk: Risk) -> ToolSpec {
         description: description.to_string(),
         input_schema: schema,
         risk,
+        strict: true,
     }
 }
 

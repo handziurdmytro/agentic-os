@@ -4,11 +4,11 @@ type: architecture
 title: AOS architecture overview
 summary: Map of AOS - pipeline, routing ladder, crates and seams, dev-harness mapping, milestones. Canonical text is docs/ARCHITECTURE.md.
 tags: [architecture, pipeline, overview]
-related: [invariants, adr-0001-modular-monolith, adr-0002-event-log-source-of-truth, adr-0004-routing-ladder]
+related: [adr-0023-mcp-client, invariants, adr-0001-modular-monolith, adr-0002-event-log-source-of-truth, adr-0004-routing-ladder]
 sources: [docs/ARCHITECTURE.md, Cargo.toml, crates/aos-router/src/lib.rs::LADDER]
 status: active
 confidence: verified
-last_verified: 2026-11-29@0000000
+last_verified: 2026-12-14@6f9c0cc
 ---
 # AOS architecture overview
 
@@ -25,7 +25,8 @@ The canonical text is `docs/ARCHITECTURE.md`; this entry is the map to read befo
 - Crates and seams: one card per crate in `kb/modules/`; dependencies point toward aos-core
   (invariants I6). Edges as of M0: core ← everything; sandbox ← tools, verify; kb ← context;
   llm ← harness, verify, planner; tools, store, context ← harness; kernel ← api, cli; kernel
-  depends on store, bus, router, context, harness, verify, planner.
+  depends on store, bus, router, context, harness, verify, planner. M6 part B (2026-12-14): aos-mcp
+  depends on core and tools and is used only by cli (ADR-0023, not rmcp).
 - Dev harness mirrors the pipeline (`docs/ARCHITECTURE.md`, last table): cards = TaskNodes,
   implementer subagents = executors, Stop hook + aos-reviewer = verifier, `kb/routing/log.jsonl` =
   router prior. In M8 AOS takes this workflow over.

@@ -9,8 +9,9 @@ SQLite, prints per-turn spend and the remaining budget, and stops cleanly when t
 aos run <TASK> --workdir <DIR> [--model claude-sonnet-5-5] [--effort low|medium|high|xhigh|max]
         [--max-turns 30] [--max-output-tokens 16000] [--db PATH] [--session ID]
         [--sandbox bwrap|none] [--ro-path PATH]... [--network] [--allow-cmd PREFIX]...
+        [--mcp-config PATH]
 aos resume <SESSION> [--max-turns 30] [--db PATH] [--sandbox bwrap|none] [--ro-path PATH]...
-        [--network] [--allow-cmd PREFIX]...
+        [--network] [--allow-cmd PREFIX]... [--mcp-config PATH]
 aos events <SESSION> [--db PATH]
 aos stats [--db PATH] [--json]
 aos stats import <DB>... [--db PATH]
@@ -20,7 +21,8 @@ aos kb show <ID> [--workdir DIR] [--db PATH]
 aos kb path [--workdir DIR] [--db PATH]
 aos solve <REQUEST> --workdir <DIR> [--planner-model ID] [--judge jev|model|none] [--router policy|stats] [--no-context] [--no-librarian] [--db PATH]
         [--sandbox bwrap|none] [--ro-path PATH]... [--network] [--allow-cmd PREFIX]...
-        [--allow-mcp SERVER/TOOL]... [--allow-net HOST]...
+        [--allow-mcp SERVER/TOOL]... [--allow-net HOST]... [--mcp-config PATH]
+aos mcp list [--mcp-config PATH]
 aos solve --follow-up <REQUEST_ID> <MESSAGE> [same options, no --workdir]
 ```
 
@@ -149,8 +151,48 @@ task text lists them:
 `--allow-mcp SERVER/TOOL` (repeatable; TOOL `*` = every tool of the server) and `--allow-net HOST`
 (repeatable) grant those capabilities to every node of the request; `POST /api/solve` and the
 follow-up body take the same lists as `allow_mcp` and `allow_net`. A malformed value is exit 2 or
-HTTP 400. They are carried into each attempt but nothing enforces them yet: the MCP client
-(ADR-0023) and network grants come later. Grants are not logged, so a follow-up must pass them again.
+HTTP 400. MCP grants are enforced (next section); `--allow-net` is carried into each attempt but
+not enforced yet. Grants are not logged, so a follow-up must pass them again.
+
+## MCP servers
+
+`aos run`, `resume`, `ui` and `solve` add the tools of the MCP servers in `--mcp-config PATH`
+(default `$XDG_CONFIG_HOME/aos/mcp.toml`, else `~/.config/aos/mcp.toml`, used only when the file
+exists; an explicit path that is missing or invalid is exit 2). Example:
+
+```toml
+[servers.files]
+command = "npx"
+args = ["-y", "@modelcontextprotocol/server-filesystem", "/srv/data"]
+env = ["PATH", "HOME"]
+cwd = "/srv"
+trust_read_only_hint = true
+timeout_secs = 60
+
+[servers.remote]
+url = "http://127.0.0.1:8931/mcp"
+```
+
+- Server names match `^[a-zA-Z0-9_-]{1,32}$`; set either `command` (stdio, with optional `args`,
+  `env` variable names whose values are copied from aos's environment, and `cwd`) or `url`
+  (streamable HTTP, no auth yet). `trust_read_only_hint` defaults to false, `timeout_secs` (per
+  request) to 60. A stdio server starts with an empty environment plus the listed variables;
+  list `PATH` if the server starts other programs. Provider keys (`ANTHROPIC_API_KEY`,
+  `JEV_API_KEY`) are refused.
+- Each tool becomes `mcp__<server>__<tool>`; tools whose names contain other characters, exceed 64
+  characters or collide are skipped with a warning. Results are the text content (other content as
+  `[<type> content omitted]`), capped at 64 KiB. A timeout or a server that exits becomes an error
+  result for the model, never a crash; an exited server stays down until aos restarts.
+- Risk: every MCP tool is irreversible (needs approval) unless `trust_read_only_hint = true` and
+  the tool declares `readOnlyHint: true`.
+- Servers connect once per process; a server that fails is reported on stderr and skipped.
+- `aos run`, `resume` and `aos ui` offer every tool. `aos solve` offers each attempt only the
+  tools granted with `--allow-mcp SERVER/TOOL` (or `SERVER/*`), and runs those calls without asking:
+  the attempt log shows `tool_approval` with `reason: "granted by --allow-mcp"`.
+- A session that used MCP tools resumes only with the same tool set, so pass the same config.
+- `aos mcp list` connects to every server and prints `<server>: ok, N tools` with one line per
+  tool (`<tool>  <risk>  <aos name>`), or `<server>: error: ...`, then skipped-tool warnings; it
+  exits 1 if any server failed.
 
 ## Sandbox modes
 
@@ -223,7 +265,7 @@ skipped, so it can be rerun. Old attempts without a kind or complexity are kept 
 |---|---|
 | 0 | Completed |
 | 1 | Error (run error, store, provider) |
-| 2 | Configuration error (bad workdir, db inside workdir, unknown model, missing key, bad limit) |
+| 2 | Configuration error (bad workdir, db inside workdir, unknown model, missing key, bad limit, bad MCP config) |
 | 3 | Budget exceeded (also when `resume` finds the budget already used up) |
 | 4 | Turn limit reached |
 | 5 | Rate limited |
