@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use aos_core::{
     BoxFuture, Budget, Complexity, Effort, MicroUsd, ModelRef, NodeId, RequestId, Risk, Scope,
-    TaskGraph, TaskNode,
+    TaskGraph, TaskNode, validate_glob,
 };
 use aos_model::{ChatMessage, ChatRequest, Cost, ModelProvider, Part, Role, StopReason};
 use serde::{Deserialize, Serialize};
@@ -32,6 +32,7 @@ pub enum Error {
 pub type Result<T> = std::result::Result<T, Error>;
 
 pub const MAX_NODES: usize = 8;
+pub const MAX_WRITE_GLOBS: usize = 8;
 pub const DEFAULT_MODEL: &str = "claude-opus-5-5";
 const MAX_OUTPUT_TOKENS: u32 = 16000;
 const NODE_KIND: &str = "other";
@@ -250,6 +251,7 @@ otherwise use test, grep -q, diff or a short script. Never use a command that al
 - `complexity` 1 to 5: 1 mechanical one-file edit, 2 known pattern in two files, 3 feature inside one module, \
 4 cross-module design or ambiguous spec, 5 architecture, security or concurrency.\n\
 - `read`: 1 to 8 repository paths the node's agent needs to read or edit, each taken from the Repository files list or a new file the node creates inside an existing directory. Relative paths only, no `..`. Do not list files the node does not need.\n\
+- `write`: 0 to 8 repository-relative globs of the paths the node's agent may create, change or delete (`*` stays inside one path segment, `**` spans segments, e.g. `src/parser/**`). The agent is refused writes outside them, so include every file the node must touch, tests and new files too. An empty list leaves writes unrestricted. Relative paths only, no `..`, no `[`, `{` or `\\`.\n\
 - `kind`: one of rename, bugfix, feature, parser, types, errors, refactor, concurrency, client, debug, tests, docs, config, other; \
 the closest match for the kind of change the node makes.\n\
 - `risk`: low (local, easily reverted), medium (shared code or public API), high (irreversible operations or security).\n\
@@ -267,7 +269,7 @@ pub fn plan_schema() -> Value {
                 "items": {
                     "type": "object",
                     "additionalProperties": false,
-                    "required": ["id", "title", "kind", "goal", "acceptance", "read", "verify", "complexity", "risk", "deps"],
+                    "required": ["id", "title", "kind", "goal", "acceptance", "read", "write", "verify", "complexity", "risk", "deps"],
                     "properties": {
                         "id": {"type": "string"},
                         "title": {"type": "string"},
@@ -275,6 +277,7 @@ pub fn plan_schema() -> Value {
                         "goal": {"type": "string"},
                         "acceptance": strings,
                         "read": strings,
+                        "write": strings,
                         "verify": strings,
                         "complexity": {"type": "integer"},
                         "risk": {"type": "string", "enum": ["low", "medium", "high"]},
@@ -305,11 +308,32 @@ struct DraftNode {
     #[serde(default)]
     read: Vec<String>,
     #[serde(default)]
+    write: Vec<String>,
+    #[serde(default)]
     verify: Vec<String>,
     complexity: i64,
     risk: String,
     #[serde(default)]
     deps: Vec<String>,
+}
+
+fn clean_write_globs(id: &NodeId, raw: Vec<String>, issues: &mut Vec<String>) -> Vec<String> {
+    let mut kept: Vec<String> = Vec::new();
+    for g in raw {
+        let g = g.trim().trim_start_matches("./").to_owned();
+        match validate_glob(&g) {
+            Ok(()) if !kept.contains(&g) => kept.push(g),
+            Ok(()) => {}
+            Err(e) => issues.push(format!("node {id}: invalid write glob: {e}")),
+        }
+    }
+    if kept.len() > MAX_WRITE_GLOBS {
+        issues.push(format!(
+            "node {id}: {} write globs; at most {MAX_WRITE_GLOBS} are allowed",
+            kept.len()
+        ));
+    }
+    kept
 }
 
 fn strip_fences(text: &str) -> &str {
@@ -384,16 +408,14 @@ pub fn parse_plan_in(
         };
         let (read, lost) = clean_read_paths(d.read, index);
         dropped += lost;
+        let write = clean_write_globs(&id, d.write, &mut issues);
         nodes.push(TaskNode {
             id,
             title,
             kind: node_kind(&d.kind),
             goal: d.goal,
             acceptance: d.acceptance,
-            scope: Scope {
-                read,
-                write: Vec::new(),
-            },
+            scope: Scope { read, write },
             deps,
             complexity,
             risk,
@@ -975,6 +997,91 @@ mod tests {
             .collect();
         assert!(required.contains(&"read"));
         assert_eq!(item["properties"]["read"]["type"], "array");
+    }
+
+    #[test]
+    fn schema_asks_for_write_globs_and_stays_closed() {
+        let schema = plan_schema();
+        let item = &schema["properties"]["nodes"]["items"];
+        let required: Vec<&str> = item["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(required.contains(&"write"));
+        assert_eq!(item["properties"]["write"]["type"], "array");
+        assert_eq!(item["properties"]["write"]["items"]["type"], "string");
+        assert_eq!(item["additionalProperties"], false);
+        let props = item["properties"].as_object().unwrap();
+        assert_eq!(props.len(), required.len());
+    }
+
+    fn with_write(id: &str, write: &[&str]) -> Value {
+        let mut n = node_json(id, &[]);
+        n["write"] = json!(write);
+        n
+    }
+
+    #[test]
+    fn write_globs_land_in_scope_write() {
+        let text = plan_text(vec![
+            with_write("a", &["./src/a.rs", "src/a.rs", " tests/** "]),
+            node_json("b", &[]),
+        ]);
+        let graph = parse_plan(&RequestId::new("r").unwrap(), &text, &BTreeSet::new()).unwrap();
+        assert_eq!(graph.nodes[0].scope.write, ["src/a.rs", "tests/**"]);
+        assert!(graph.nodes[1].scope.write.is_empty());
+    }
+
+    #[test]
+    fn invalid_or_too_many_write_globs_are_plan_errors() {
+        let r = RequestId::new("r").unwrap();
+        for bad in [
+            "/etc/passwd",
+            "../x",
+            "src/../../x",
+            "src/[ab].rs",
+            "a**",
+            "",
+        ] {
+            let text = plan_text(vec![with_write("a", &[bad])]);
+            let issues = parse_plan(&r, &text, &BTreeSet::new()).unwrap_err();
+            assert!(
+                issues
+                    .iter()
+                    .any(|i| i.contains("node a: invalid write glob")),
+                "{bad:?}: {issues:?}"
+            );
+        }
+        let many: Vec<String> = (0..9).map(|i| format!("src/f{i}.rs")).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        let issues = parse_plan(
+            &r,
+            &plan_text(vec![with_write("a", &many)]),
+            &BTreeSet::new(),
+        )
+        .unwrap_err();
+        assert!(
+            issues.iter().any(|i| i.contains("9 write globs")),
+            "{issues:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn invalid_write_glob_is_retried_with_the_error() {
+        let f = fake();
+        f.push(reply(&plan_text(vec![with_write("a", &["/abs/x.rs"])]), 1));
+        f.push(reply(&plan_text(vec![with_write("a", &["src/x.rs"])]), 1));
+        let planner = LlmPlanner::new(f.clone()).unwrap();
+        let plan = planner.plan(req()).await.unwrap();
+        assert_eq!(plan.graph.nodes[0].scope.write, ["src/x.rs"]);
+        let sent = f.requests();
+        assert_eq!(sent.len(), 2);
+        let Part::Text { text } = &sent[1].messages[2].parts[0] else {
+            panic!("expected text");
+        };
+        assert!(text.contains("invalid write glob"), "{text}");
     }
 
     #[tokio::test]

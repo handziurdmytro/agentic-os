@@ -1198,6 +1198,23 @@ async fn follow_up_message_refused_while_the_request_runs() {
     ui.wait_state(&id, "cancelled").await;
 }
 
+#[tokio::test]
+async fn solve_rejects_a_malformed_grant() {
+    let ui = start(SandboxChoice::None).await;
+    let (st, v) = ui
+        .post(
+            "/api/solve",
+            json!({"text": "x", "workdir": ui.work.path(), "judge": "none", "allow_mcp": ["no-slash"]}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
+    assert!(
+        v.to_string().contains("--allow-mcp needs SERVER/TOOL"),
+        "{v}"
+    );
+    assert!(ui.fake.requests().is_empty());
+}
+
 #[test]
 fn solve_and_follow_up_bodies_default_context_on() {
     let on: aos_cli::ui::SolveRequest =
@@ -1215,6 +1232,15 @@ fn solve_and_follow_up_bodies_default_context_on() {
     let quiet: aos_cli::ui::FollowUpRequest =
         serde_json::from_value(json!({"text": "x", "librarian": false})).unwrap();
     assert!(!quiet.librarian);
+    assert!(on.allow_mcp.is_empty() && on.allow_net.is_empty());
+    assert!(follow.allow_mcp.is_empty() && follow.allow_net.is_empty());
+    let granted: aos_cli::ui::SolveRequest = serde_json::from_value(json!({
+        "text": "x", "workdir": "/w",
+        "allow_mcp": ["github/search_code"], "allow_net": ["crates.io"]
+    }))
+    .unwrap();
+    assert_eq!(granted.allow_mcp, ["github/search_code"]);
+    assert_eq!(granted.allow_net, ["crates.io"]);
 }
 
 fn kb_markdown(id: &str, summary: &str) -> String {

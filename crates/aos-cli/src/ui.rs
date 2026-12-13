@@ -121,6 +121,10 @@ pub struct SolveRequest {
     pub context: bool,
     #[serde(default = "context_on")]
     pub librarian: bool,
+    #[serde(default)]
+    pub allow_mcp: Vec<String>,
+    #[serde(default)]
+    pub allow_net: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -136,6 +140,10 @@ pub struct FollowUpRequest {
     pub context: bool,
     #[serde(default = "context_on")]
     pub librarian: bool,
+    #[serde(default)]
+    pub allow_mcp: Vec<String>,
+    #[serde(default)]
+    pub allow_net: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -599,6 +607,7 @@ impl UiState {
         if req.text.trim().is_empty() {
             return Err(UiError::BadRequest("text is empty".to_owned()));
         }
+        let granted = solve::granted(&req.allow_mcp, &req.allow_net)?;
         let workdir = app::canonical_workdir(Path::new(&req.workdir))?;
         app::check_db_outside(&self.db, &workdir)?;
         let request = solve::new_request_id();
@@ -618,6 +627,7 @@ impl UiState {
             follow_up: false,
             context: req.context,
             librarian: req.librarian,
+            granted,
         };
         let prepared = solve::prepare(opts, &self.sandbox, &deps, &self.db, hooks).await?;
         for note in &prepared.notes {
@@ -633,6 +643,7 @@ impl UiState {
         if req.text.trim().is_empty() {
             return Err(UiError::BadRequest("text is empty".to_owned()));
         }
+        let granted = solve::granted(&req.allow_mcp, &req.allow_net)?;
         let session = session_id(id)?;
         if self.is_live(id) {
             return Err(UiError::Conflict(format!("request {id} is running")));
@@ -675,6 +686,7 @@ impl UiState {
             follow_up: true,
             context: req.context,
             librarian: req.librarian,
+            granted,
         };
         let prepared = solve::prepare(opts, &self.sandbox, &deps, &self.db, hooks).await?;
         for note in &prepared.notes {
@@ -705,6 +717,7 @@ impl UiState {
             };
             let mut opts = SolveOpts::new(prepared.request.clone());
             opts.cancel = cancel;
+            opts.granted = prepared.granted.clone();
             let result = if follow_up {
                 prepared
                     .kernel

@@ -4,11 +4,11 @@ type: module
 title: aos-planner
 summary: Turns a request into a validated TaskGraph with one structured-output model call (retry once with the errors), validates deterministically, and re-plans remaining work. Seam: Planner; impl LlmPlanner.
 tags: [module, planner]
-related: [adr-0006-structured-output-over-forced-tools, adr-0009-provider-neutral-model-seam, aos-model, aos-kernel]
+related: [adr-0024-capability-enforcement, adr-0006-structured-output-over-forced-tools, adr-0009-provider-neutral-model-seam, aos-model, aos-kernel]
 sources: [crates/aos-planner/src/lib.rs, crates/aos-planner/src/repo_map.rs, crates/aos-planner/Cargo.toml]
 status: active
 confidence: verified
-last_verified: 2026-12-13@9ea2c26
+last_verified: 2026-12-13@d4ecd47
 ---
 # aos-planner
 
@@ -41,16 +41,20 @@ Seam: `Planner` (plan, replan) returning `Plan {graph, cost}`; `validate`, `vali
 - `repo_map(workdir, max_bytes) -> RepoMap {text, total_files, listed_files}` (`src/repo_map.rs`), no model: files from `git ls-files --cached --others --exclude-standard` (fallback: a walk skipping `.git`, `target`, `node_modules`, hidden dirs), sorted; line `path (N lines)`, `.rs` files append `: fn a, struct B` for top-level `pub fn/struct/enum/trait/mod/const/type` (max 16, indented and `pub(crate)` items ignored). (test: src/repo_map.rs::tests::git_repo_lists_tracked_and_untracked_sorted_without_ignored, src/repo_map.rs::tests::non_git_dir_walk_skips_hidden_target_and_node_modules, src/repo_map.rs::tests::rust_files_list_top_level_pub_items_only)
 - The cap is bytes, not tokens: the map is one prompt section and the planner prompt is not context-pack-budgeted; token counting belongs to the context assembler (M5 part C). Over the cap the listing stops at a file boundary and ends with `… N more files`; same input gives the same text. Default `DEFAULT_MAP_BYTES` = 12000. (test: src/repo_map.rs::tests::truncation_is_deterministic_and_ends_with_a_count_line)
 - `PlanRequest.repo_map` (`#[serde(default)]`) goes into the user message under `Repository files:` for `plan` and `replan` (`(none)` when empty). (test: src/lib.rs::tests::planner_message_carries_the_repository_map, src/lib.rs::tests::replan_message_carries_the_repository_map)
-- Each node has required `read: [paths]` in the schema (at most 8, enforced in parse) that becomes `scope.read`; `scope.write` stays empty. (test: src/lib.rs::tests::schema_requires_read_paths, src/lib.rs::tests::read_paths_land_in_scope_and_bad_ones_are_dropped)
+- Each node has required `read: [paths]` in the schema (at most 8, enforced in parse) that becomes `scope.read`. (test: src/lib.rs::tests::schema_requires_read_paths, src/lib.rs::tests::read_paths_land_in_scope_and_bad_ones_are_dropped)
 - `parse_plan_in(.., &MapIndex)` drops, never rejects: absolute paths, `..` components, empty or directory-like paths, duplicates, anything past 8, and paths neither listed in the map nor directly inside a directory the map shows (a root-level new file is kept). With an empty map only the safety checks apply. A missing `read` is an empty list. The count lands in `Plan.dropped_paths` (no tracing dep in this crate). A file cut by truncation is unlisted, so claims on it survive only through its directory. (test: src/repo_map.rs::tests::read_paths_drop_absolute_parent_and_unknown_dirs, src/repo_map.rs::tests::read_paths_are_capped_and_deduplicated, src/lib.rs::tests::missing_read_is_not_an_error)
 - Decision 2026-12-13 (M5 part B): the map is the planner's only view of the repo; paths are validated against the map text itself so the check needs no filesystem access.
+
+## Write globs (M6 part A, 2026-12-13, ADR-0024)
+- Each node has `write: [globs]`, listed in `required` like every property (strict structured output wants all keys required; an empty list means "no restriction"), `#[serde(default)]` in the draft, so a missing key is an empty list. Parse trims, strips `./`, dedups, and checks each with `aos_core::validate_glob`; an invalid glob (absolute, `..`, `[`/`{`, ...) or more than `MAX_WRITE_GLOBS` = 8 is a plan issue, so the planner retries once with it and then fails `InvalidPlan`. Globs are not checked against the repo map (new files are expected). Unlike `read`, nothing is dropped silently. (test: src/lib.rs::tests::schema_asks_for_write_globs_and_stays_closed, src/lib.rs::tests::write_globs_land_in_scope_write, src/lib.rs::tests::invalid_or_too_many_write_globs_are_plan_errors, src/lib.rs::tests::invalid_write_glob_is_retried_with_the_error)
+- ScopeOverlap is still not checked: nodes run sequentially in one workdir.
 
 ## validate
 - Reports: Empty, TooManyNodes (> 8), DuplicateId, UnknownDep, Cycle (Kahn; lists the nodes left
   on a cycle or behind one), NoVerify, NoAcceptance. Unknown variants deserialize to `Unknown`.
   (test: src/lib.rs::tests::validate_reports_duplicates_unknown_deps_and_cycles)
-- ScopeOverlap was dropped on 2026-12-07: the planner schema has no write scopes and the kernel
-  runs nodes sequentially, so there is nothing to compare. Bring it back with parallel execution.
+- ScopeOverlap was dropped on 2026-12-07; write scopes exist again since M6 part A, but nodes run
+  sequentially, so there is nothing to compare. Bring it back with parallel execution.
 - No budget check: the graph carries none.
 
 ## Invariants

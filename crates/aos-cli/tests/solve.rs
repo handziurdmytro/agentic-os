@@ -110,6 +110,7 @@ async fn solve_at(
         follow_up: false,
         context: true,
         librarian: true,
+        granted: Default::default(),
     };
     let mut out = Vec::new();
     let code = solve_with(
@@ -319,6 +320,7 @@ async fn follow_up_continues_the_request_in_its_workdir() {
         follow_up,
         context: true,
         librarian: true,
+        granted: Default::default(),
     };
     let cfg = SandboxConfig::new(SandboxChoice::None);
     let mut out = Vec::new();
@@ -397,6 +399,7 @@ async fn solve_uses_a_workdir_kb_read_only_in_the_context_pack() {
         follow_up: false,
         context: true,
         librarian: true,
+        granted: Default::default(),
     };
     let mut out = Vec::new();
     let code = solve_with(
@@ -474,6 +477,7 @@ async fn no_context_logs_no_context_event() {
         follow_up: false,
         context: false,
         librarian: true,
+        granted: Default::default(),
     };
     let mut out = Vec::new();
     let code = solve_with(
@@ -553,6 +557,7 @@ async fn solve_with_marker(
         follow_up: false,
         context: true,
         librarian,
+        granted: Default::default(),
     };
     let mut cfg = SandboxConfig::new(SandboxChoice::None);
     cfg.allow_cmds = vec!["sh check.sh".into()];

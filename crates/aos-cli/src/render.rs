@@ -1,19 +1,14 @@
 use aos_core::{Event, EventKind, MicroUsd, RunEndReason};
 use aos_harness::RunOutcome;
 
-/// Unit: characters; tool input and error text are cut to this (unchecked).
 const MAX_LINE_CHARS: usize = 200;
 
-/// Formats `amount` as `$D.DDDDDD`; the fraction always has six digits (test: crates/aos-cli/src/render.rs::tests::usd_formats_with_integer_math).
-/// Integer math only, no float (unchecked).
 pub fn format_usd(amount: MicroUsd) -> String {
     let dollars = amount.0 / 1_000_000;
     let micros = amount.0 % 1_000_000;
     format!("${dollars}.{micros:06}")
 }
 
-/// `None` for events not shown; tool input and error text are cut to `MAX_LINE_CHARS` (unchecked).
-/// Error text keeps only its first line; a run-end detail is never cut (unchecked).
 pub fn render_event(ev: &Event, remaining: MicroUsd) -> Option<String> {
     match &ev.kind {
         EventKind::ModelResponded {
@@ -59,6 +54,10 @@ pub fn render_event(ev: &Event, remaining: MicroUsd) -> Option<String> {
             Some(detail) => format!("run ended: {}: {detail}", reason_name(*reason)),
             None => format!("run ended: {}", reason_name(*reason)),
         }),
+        EventKind::CapabilityDenied { tool, reason, .. } => Some(format!(
+            "  capability denied: {tool}: {}",
+            truncate_chars(reason, MAX_LINE_CHARS)
+        )),
         EventKind::Decided {
             question,
             backend,
@@ -102,8 +101,6 @@ fn reason_name(reason: RunEndReason) -> &'static str {
     }
 }
 
-/// Never splits a character (unchecked).
-/// The result has at most `max` characters when `max` is at least 3 (unchecked).
 pub(crate) fn truncate_chars(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
         return text.to_string();
@@ -153,6 +150,25 @@ mod tests {
         assert_eq!(
             line,
             "turn 2: in 100 out 20 cache r 50 w 7, cost $0.012345, remaining $4.987655"
+        );
+    }
+
+    #[test]
+    fn capability_denied_is_shown() {
+        let ev = Event {
+            session: SessionId::new("s1").unwrap(),
+            seq: 4,
+            at_unix_ms: 0,
+            node: None,
+            kind: EventKind::CapabilityDenied {
+                call_id: "c1".into(),
+                tool: "write_file".into(),
+                reason: "outside this node's write scope: src/b.rs; allowed: src/a.rs".into(),
+            },
+        };
+        assert_eq!(
+            render_event(&ev, MicroUsd(0)).unwrap(),
+            "  capability denied: write_file: outside this node's write scope: src/b.rs; allowed: src/a.rs"
         );
     }
 

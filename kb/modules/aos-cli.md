@@ -4,11 +4,11 @@ type: module
 title: aos-cli
 summary: Binary `aos`: run, resume, events, solve (with Jev/model judge) and `aos ui`; bubblewrap default, bash Reversible when confined; composition root for Anthropic and Jev.
 tags: [module, cli, sandbox]
-related: [aos-librarian, aos-context, adr-0022-context-packs, aos-kernel, aos-api, aos-ui, adr-0021-request-follow-ups, aos-harness, aos-tools, aos-store, aos-model, aos-llm-provider, aos-jev, aos-verify, aos-sandbox, adr-0009-provider-neutral-model-seam, adr-0011-per-run-spend-ledger, adr-0014-irreversible-tool-approval-and-sandbox-policy, adr-0015-spend-carried-across-resume, adr-0018-jev-first-for-typed-judgments, resume-sandbox-flags-not-logged]
+related: [adr-0024-capability-enforcement, aos-librarian, aos-context, adr-0022-context-packs, aos-kernel, aos-api, aos-ui, adr-0021-request-follow-ups, aos-harness, aos-tools, aos-store, aos-model, aos-llm-provider, aos-jev, aos-verify, aos-sandbox, adr-0009-provider-neutral-model-seam, adr-0011-per-run-spend-ledger, adr-0014-irreversible-tool-approval-and-sandbox-policy, adr-0015-spend-carried-across-resume, adr-0018-jev-first-for-typed-judgments, resume-sandbox-flags-not-logged]
 sources: [crates/aos-cli/src/lib.rs, crates/aos-cli/src/main.rs, crates/aos-cli/src/app.rs, crates/aos-cli/src/args.rs, crates/aos-cli/src/approve.rs, crates/aos-cli/src/render.rs, crates/aos-cli/src/solve.rs, crates/aos-cli/src/stats.rs, crates/aos-cli/tests/stats.rs, crates/aos-cli/src/kbview.rs, crates/aos-cli/tests/kb.rs, crates/aos-cli/src/ui.rs, crates/aos-cli/README.md, crates/aos-cli/Cargo.toml, crates/aos-cli/tests/e2e.rs, crates/aos-cli/tests/solve.rs, crates/aos-cli/tests/fixtures, tasks/T-0050.json, tasks/T-0051.json, tasks/T-0052.json]
 status: active
 confidence: verified
-last_verified: 2026-12-09@030c17d
+last_verified: 2026-12-13@d4ecd47
 ---
 # aos-cli
 
@@ -63,9 +63,9 @@ the network.
   (trimmed, case-insensitive) allows; EOF, read error, write error or a panicked read denies
   (ADR-0014; tests `approve::tests::non_interactive_denies_without_reading`, `yes_allows`,
   `other_answers_deny`, `eof_denies`; T-0049).
-- Money renders as integer micro-USD only, `$D.DDDDDD`; `render.rs` contains no f32/f64 (I10;
+- Money renders as integer micro-USD only, `$D.DDDDDD` (six fraction digits); `render.rs` contains no f32/f64 (I10;
   tests `render::tests::usd_formats_with_integer_math`, `model_turn_line_shows_spend_and_remaining`,
-  `unpriced_turn_says_unpriced`; T-0049).
+  `unpriced_turn_says_unpriced`; T-0049). `render_event` returns `None` for kinds it does not show; `capability_denied` renders `  capability denied: <tool>: <reason cut to 200>` (test: src/render.rs::tests::capability_denied_is_shown); `truncate_chars` never splits a char and keeps at most `max` chars when `max >= 3` (unchecked).
 
 ## Request outcomes across restarts
 - `GET /api/requests/{id}`: in-memory outcome only while live in this process (`ui.rs::UiState::live_outcome`), else `aos_kernel::outcome_from_events`; 404 if the first event is not `request_received`. Test: `crates/aos-cli/tests/ui.rs::request_outcome_survives_a_restart`, `unknown_request_is_404_and_list_needs_token`.
@@ -82,8 +82,7 @@ the network.
 - `Target` (`InProcess` | `Remote { url }`, lib.rs) is unused in the crate (rg, T-0061, 2026-12-04); inferred: reserved for a remote mode over aos-api. No live run exists either: tests/e2e.rs uses wiremock (T-0051).
 
 ## Decisions (cheap to reverse)
-- Approval prompt and errors go to stderr; stdout stays free for the final outcome — T-0049, 2026-11-30.
-- Blocking stdin read runs in `spawn_blocking` behind `Arc<Mutex<Io>>` — T-0049, 2026-11-30.
+- Approval prompt and errors go to stderr; stdout stays free for the final outcome; the blocking stdin read runs in `spawn_blocking` behind `Arc<Mutex<Io>>` — T-0049, 2026-11-30.
 - `render_event` cuts tool input and error text to 200 chars (`MAX_LINE_CHARS`); only error text is also
   cut to its first line; the `RunEnded` detail is never cut (untested for multi-line detail) — T-0049,
   2026-11-30; corrected T-0061, 2026-12-04 (the first-line cut never applied to tool input).
@@ -114,6 +113,7 @@ the network.
 - `aos solve --no-context` / `context: false` in `POST /api/solve` and follow-up bodies (`#[serde(default = true)]`) leave `KernelDeps.context` None: no `context_assembled`, no kb dir (test: src/args.rs::tests::solve_parses, tests/solve.rs::no_context_logs_no_context_event, tests/ui.rs::solve_and_follow_up_bodies_default_context_on).
 - Lessons (M5 part D, 2026-12-13): `context::learning` opens the KB once and returns the `PackAssembler` plus, when `SolveRunOpts.librarian`, an `LlmLibrarian` (haiku) with the low-risk judge decider (none under `--judge none`: exact-title dedup only), attached with `with_librarian`; a construction error goes to `notes`. Off with `--no-context` (no KB) or `aos solve --no-librarian` / `librarian: false` in the solve and follow-up bodies (default true). (test: src/args.rs::tests::solve_parses, tests/solve.rs::solve_records_a_lesson_in_the_learned_kb, tests/solve.rs::no_librarian_records_no_lesson, tests/ui.rs::solve_and_follow_up_bodies_default_context_on)
 - 2026-12-09 (ADR-0021): `aos solve --follow-up <REQUEST> "<text>"` (flag, not a subcommand, so all solve options stay; conflicts with `--workdir`) runs `LocalKernel::follow_up` in the workdir from `aos_kernel::request_workdir` (`solve::follow_up_workdir`); output shows only the new round's plan and attempts. `POST /api/requests/{id}/message` shares `prepare` and `spawn_solve` with `/api/solve`. (test: tests/solve.rs::follow_up_continues_the_request_in_its_workdir, tests/ui.rs::follow_up_message_runs_a_new_round_of_an_ended_request)
+- Grants (M6 part A, ADR-0024): `aos solve --allow-mcp SERVER/TOOL` and `--allow-net HOST` (repeatable) and `allow_mcp`/`allow_net` (`#[serde(default)]`) in the `/api/solve` and follow-up bodies go through `solve::granted` (exit 2 / HTTP 400 on a malformed value, checked before any side effect) into `SolveRunOpts.granted` -> `Prepared.granted` -> `SolveOpts.granted`; `solve_with` also prints `capability_denied` events. Not logged, not enforced yet. (test: src/solve.rs::tests::grants_parse_mcp_tools_and_hosts, src/args.rs::tests::solve_parses, tests/ui.rs::solve_rejects_a_malformed_grant, tests/ui.rs::solve_and_follow_up_bodies_default_context_on)
 - `aos kb list|search|show|path` (`kbview.rs`, 2026-12-13, M5 part E; all take `--workdir DIR` default `.` and `--db PATH`): `KbView::open` canonicalizes the workdir, refuses a db inside it, and opens `<workdir>/kb` plus the learned KB (`context::learned_kb_dir`) as read-only `DirKb` roots, never creating the learned directory (a broken repo `kb/` is ignored with a stderr note, as in `context::open_kb`). `list [--json]` prints id, type, root (`repo` before `learned`, then id), status, last_verified, summary cut to 80 chars; `search <QUERY> [--limit 10] [--json]` prints score, id, root, summary; `show <ID>` prints `path:`, `root:`, a blank line and the file's full text, unknown id exits 2; `path` prints the learned directory. An empty KB prints `no entries (learned kb: DIR)`, one without learned entries ends with `no learned entries yet (...)`. The root of an entry comes from `DirKb::root_of`. `GET /api/kb`, `/api/kb/search`, `/api/kb/entry` return the same data (see [aos-ui](aos-ui.md)). (test: tests/kb.rs::list_prints_repo_then_learned_sorted_by_id, tests/kb.rs::list_json_carries_root_and_learned_dir, tests/kb.rs::empty_learned_kb_says_so_and_creates_nothing, tests/kb.rs::search_ranks_hits_with_their_root, tests/kb.rs::show_prints_path_and_full_markdown_and_refuses_unknown_ids, tests/kb.rs::path_prints_the_learned_dir_without_creating_it, tests/kb.rs::a_db_inside_the_workdir_is_refused)
 
 ## Status

@@ -144,6 +144,7 @@ async fn dispatch(cli: Cli) -> Result<i32, Failure> {
                 router: a.router,
                 context: !a.no_context,
                 librarian: !a.no_librarian,
+                granted: solve::granted(&a.allow_mcp, &a.allow_net)?,
             };
             solve::solve_with(opts, &cfg, deps, &db, &mut out).await?
         }

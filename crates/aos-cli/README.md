@@ -20,6 +20,7 @@ aos kb show <ID> [--workdir DIR] [--db PATH]
 aos kb path [--workdir DIR] [--db PATH]
 aos solve <REQUEST> --workdir <DIR> [--planner-model ID] [--judge jev|model|none] [--router policy|stats] [--no-context] [--no-librarian] [--db PATH]
         [--sandbox bwrap|none] [--ro-path PATH]... [--network] [--allow-cmd PREFIX]...
+        [--allow-mcp SERVER/TOOL]... [--allow-net HOST]...
 aos solve --follow-up <REQUEST_ID> <MESSAGE> [same options, no --workdir]
 ```
 
@@ -118,6 +119,38 @@ nodes that passed; anything else is an invalid plan. Earlier nodes that did not 
 `replaced`; the round then runs, escalates and re-plans like a first round and ends with its own
 `run_ended`. The outcome lists all rounds; `verified` means every node that is not replaced passed.
 Output lists only the new round's plan and attempts; the summary counts all rounds (ADR-0021).
+
+### Write scopes and grants
+
+The planner may give each node up to 8 `write` globs (repository-relative; `*` stays inside one
+path segment, `**` spans segments, a trailing `/**` matches only paths below the directory). Each
+attempt of that node runs with those globs as its write capabilities (ADR-0024, proposed), and the
+task text lists them:
+
+- `write_file` or `edit_file` on a path outside every glob is not run and not asked about: the
+  agent gets the error `outside this node's write scope: <path>; allowed: <globs>`, the attempt
+  session logs `capability_denied {call_id, tool, reason}`, and the solve output prints
+  `  capability denied: <tool>: <reason>`.
+- Under bubblewrap (the default, no `--network`) `bash` runs as before. After the attempt, if the
+  workdir is a git repository, the kernel compares `git status` (and the content of files that
+  were already dirty) with a snapshot taken right before the attempt; every path the attempt
+  changed outside the globs is reverted (earlier local edits are kept), the attempt fails with
+  `the attempt wrote outside this node's write scope: <paths>; allowed: <globs>; those changes were
+  reverted` and escalates, and the request session logs `capability_denied` with tool
+  `scope_check`. Gitignored paths and workdirs that are not git repositories are not checked.
+- Unconfined `bash` (`--sandbox none` or `--network`): a call whose writes the shell classifier
+  proves land inside the globs runs as before; one that writes outside, or whose writes are
+  unknown (including `--allow-cmd` prefixes), needs approval with that reason. Without a terminal
+  (or an open `aos ui` page) that is a denial. The kernel's verify commands and `cargo fmt` step
+  are not tool calls and are not affected.
+- A node with no `write` globs keeps today's behaviour: writes anywhere inside the workdir.
+  `aos run` and the single-session API never restrict writes.
+
+`--allow-mcp SERVER/TOOL` (repeatable; TOOL `*` = every tool of the server) and `--allow-net HOST`
+(repeatable) grant those capabilities to every node of the request; `POST /api/solve` and the
+follow-up body take the same lists as `allow_mcp` and `allow_net`. A malformed value is exit 2 or
+HTTP 400. They are carried into each attempt but nothing enforces them yet: the MCP client
+(ADR-0023) and network grants come later. Grants are not logged, so a follow-up must pass them again.
 
 ## Sandbox modes
 
@@ -251,9 +284,9 @@ in a shadow repo under `<db dir>/checkpoints/`; the workdir's own `.git` is neve
 | GET | `/api/sessions/{id}/rollback-points` | `[{seq, checkpoint, needs_message}]` |
 | GET | `/api/sessions/{id}/rollback-plan?at_seq=N` | 200 `{changes}` (no side effects); 400 when `N` is not a point or has no checkpoint |
 | POST | `/api/sessions/{id}/rollback` | `{at_seq, text?}` → 201 `{session, changes, started}`; 400 when not a point, no checkpoint, or `text` at a point that does not need a message; 409 when a run is live on the workdir |
-| POST | `/api/solve` | `{text, workdir, planner_model?, judge?, router?, context?, librarian?}` (`context`: default true, `false` = no context packs and no lessons; `librarian`: default true, `false` = no lessons; `judge`: `jev`, `model` or `none`, default as `aos solve`; `router`: `policy` or `stats`, default `stats`) → 201 `{request}`; runs like `aos solve` in the background; stop it with `POST /api/sessions/{request}/stop`; approvals appear under the request id |
+| POST | `/api/solve` | `{text, workdir, planner_model?, judge?, router?, context?, librarian?, allow_mcp?, allow_net?}` (`allow_mcp`: list of `server/tool`, `allow_net`: list of hosts, both default empty, see Write scopes and grants; `context`: default true, `false` = no context packs and no lessons; `librarian`: default true, `false` = no lessons; `judge`: `jev`, `model` or `none`, default as `aos solve`; `router`: `policy` or `stats`, default `stats`) → 201 `{request}`; runs like `aos solve` in the background; stop it with `POST /api/sessions/{request}/stop`; approvals appear under the request id |
 | GET | `/api/stats` | `{buckets, picks}` as in `aos stats --json`; costs in micro-USD |
-| POST | `/api/requests/{id}/message` | `{text, planner_model?, judge?, router?, context?, librarian?}` → 202 `{request}`; a follow-up round of an ended request, as `aos solve --follow-up`, in the background; `GET /api/requests/{id}` and the request session's stream show it live; 400 empty text, 404 unknown request, 409 while the request runs or when its log does not end with `run_ended` |
+| POST | `/api/requests/{id}/message` | `{text, planner_model?, judge?, router?, context?, librarian?, allow_mcp?, allow_net?}` → 202 `{request}`; a follow-up round of an ended request, as `aos solve --follow-up`, in the background; `GET /api/requests/{id}` and the request session's stream show it live; 400 empty text, 404 unknown request, 409 while the request runs or when its log does not end with `run_ended` |
 | GET | `/api/requests` | `[{id, text, status, verified, cost, started_at_unix_ms}]`, newest first, request sessions only |
 | GET | `/api/requests/{id}` | The solve outcome so far: `{request, status, nodes: [{id, title, passed, replaced, attempts: [{session, model, effort, passed, cost, reason}]}], verified, cost, detail}`; `status` is `planning`, `running`, `verified`, `failed`, `budget_exceeded` or `cancelled`; rebuilt from the event log when the request is not live, so it survives a restart; 404 for unknown ids and non-request sessions |
 

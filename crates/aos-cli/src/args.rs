@@ -310,6 +310,18 @@ pub struct SolveArgs {
         help = "Command prefix (repeatable) that unconfined bash runs without approval"
     )]
     pub allow_cmds: Vec<String>,
+    #[arg(
+        long = "allow-mcp",
+        value_name = "SERVER/TOOL",
+        help = "Grant every node one MCP tool (repeatable); TOOL `*` grants every tool of the server"
+    )]
+    pub allow_mcp: Vec<String>,
+    #[arg(
+        long = "allow-net",
+        value_name = "HOST",
+        help = "Grant every node outbound connections to this host (repeatable)"
+    )]
+    pub allow_net: Vec<String>,
 }
 
 #[derive(Debug, Args)]
@@ -401,6 +413,26 @@ mod tests {
         assert_eq!(a.router, crate::solve::RouterChoice::Stats);
         assert!(!a.no_context);
         assert!(!a.no_librarian);
+        assert!(a.allow_mcp.is_empty() && a.allow_net.is_empty());
+        let cli = Cli::try_parse_from([
+            "aos",
+            "solve",
+            "x",
+            "--workdir",
+            "/w",
+            "--allow-mcp",
+            "github/search_code",
+            "--allow-mcp",
+            "fs/*",
+            "--allow-net",
+            "crates.io",
+        ])
+        .unwrap();
+        let Command::Solve(a) = cli.command else {
+            panic!("expected solve");
+        };
+        assert_eq!(a.allow_mcp, ["github/search_code", "fs/*"]);
+        assert_eq!(a.allow_net, ["crates.io"]);
         let cli =
             Cli::try_parse_from(["aos", "solve", "x", "--workdir", "/w", "--no-context"]).unwrap();
         let Command::Solve(a) = cli.command else {

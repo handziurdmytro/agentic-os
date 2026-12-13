@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use aos_core::{Effort, EventKind, MicroUsd, RequestId, aggregate};
+use aos_core::{Capability, CapabilitySet, Effort, EventKind, MicroUsd, RequestId, aggregate};
 use aos_harness::agent::DEFAULT_GUARD_THRESHOLD;
 use aos_harness::approval::Approver;
 use aos_kernel::{
@@ -66,6 +66,34 @@ pub struct SolveRunOpts {
     pub follow_up: bool,
     pub context: bool,
     pub librarian: bool,
+    pub granted: CapabilitySet,
+}
+
+pub fn granted(allow_mcp: &[String], allow_net: &[String]) -> Result<CapabilitySet, AppError> {
+    let bad = |what: &str, v: &str| AppError::InvalidArgument(format!("{what}: {v:?}"));
+    let mut caps = Vec::new();
+    for v in allow_mcp {
+        let (server, tool) = v
+            .split_once('/')
+            .filter(|(s, t)| {
+                !s.trim().is_empty()
+                    && !t.trim().is_empty()
+                    && !t.contains('/')
+                    && !v.chars().any(char::is_whitespace)
+            })
+            .ok_or_else(|| bad("--allow-mcp needs SERVER/TOOL", v))?;
+        caps.push(Capability::Mcp {
+            server: server.to_owned(),
+            tool: tool.to_owned(),
+        });
+    }
+    for v in allow_net {
+        if v.is_empty() || v.contains('/') || v.chars().any(char::is_whitespace) {
+            return Err(bad("--allow-net needs a host name", v));
+        }
+        caps.push(Capability::Network { host: v.clone() });
+    }
+    Ok(CapabilitySet(caps))
 }
 
 pub async fn follow_up_workdir(db: &Path, request: &str) -> Result<PathBuf, AppError> {
@@ -109,6 +137,7 @@ fn judge(choice: JudgeChoice, deps: &Deps) -> Result<Option<JudgePair>, AppError
 
 pub struct Prepared {
     pub kernel: LocalKernel,
+    pub granted: CapabilitySet,
     pub workdir: String,
     pub request: RequestId,
     pub judge: String,
@@ -267,6 +296,7 @@ pub async fn prepare(
     };
     Ok(Prepared {
         kernel,
+        granted: opts.granted,
         workdir: workdir.to_string_lossy().into_owned(),
         request,
         judge,
@@ -377,8 +407,10 @@ pub async fn solve_with(
         let o = match p {
             Progress::Outcome(o) => o,
             Progress::Event(ev) => {
-                if matches!(ev.kind, EventKind::Decided { .. })
-                    && let Some(line) = render_event(ev, MicroUsd(0))
+                if matches!(
+                    ev.kind,
+                    EventKind::Decided { .. } | EventKind::CapabilityDenied { .. }
+                ) && let Some(line) = render_event(ev, MicroUsd(0))
                 {
                     let _ = writeln!(guard.0, "{line}");
                 }
@@ -420,7 +452,8 @@ pub async fn solve_with(
         }
         *printed = attempts.len();
     };
-    let solve_opts = SolveOpts::new(prepared.request.clone());
+    let mut solve_opts = SolveOpts::new(prepared.request.clone());
+    solve_opts.granted = prepared.granted.clone();
     let cancel = solve_opts.cancel.clone();
     let ctrl_c = tokio::spawn(async move {
         if tokio::signal::ctrl_c().await.is_ok() {
@@ -459,6 +492,39 @@ mod tests {
         assert_eq!(JudgeChoice::auto(with("k")), JudgeChoice::Jev);
         assert_eq!(JudgeChoice::auto(with(" ")), JudgeChoice::Model);
         assert_eq!(JudgeChoice::auto(|_| None), JudgeChoice::Model);
+    }
+
+    #[test]
+    fn grants_parse_mcp_tools_and_hosts() {
+        let caps = granted(
+            &["github/search_code".into(), "fs/*".into()],
+            &["crates.io".into()],
+        )
+        .unwrap();
+        assert_eq!(
+            caps.0,
+            vec![
+                Capability::Mcp {
+                    server: "github".into(),
+                    tool: "search_code".into()
+                },
+                Capability::Mcp {
+                    server: "fs".into(),
+                    tool: "*".into()
+                },
+                Capability::Network {
+                    host: "crates.io".into()
+                },
+            ]
+        );
+        assert!(!caps.restricts_writes());
+        assert_eq!(granted(&[], &[]).unwrap(), CapabilitySet::default());
+        for bad in ["github", "/tool", "server/", "a/b/c", "a b/c"] {
+            assert!(granted(&[bad.into()], &[]).is_err(), "{bad}");
+        }
+        for bad in ["", "http://x", "a b"] {
+            assert!(granted(&[], &[bad.into()]).is_err(), "{bad}");
+        }
     }
 
     #[test]
