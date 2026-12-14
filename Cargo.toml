@@ -40,8 +40,9 @@ tracing = "0.1.44"
 fastrand = "2.5.0"
 wiremock = "0.6.5"
 toml = "1.2"
+async-nats = { version = "0.53", default-features = false, features = ["jetstream", "ring"] }
 
-sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite"] }
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite", "postgres"] }
 clap = { version = "4.6", features = ["derive"] }
 regex = "1.13"
 ignore = "0.4.35"
