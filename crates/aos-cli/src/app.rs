@@ -10,7 +10,7 @@ use aos_harness::{AgentLoop, CancelToken, Checkpointer, RunOutcome, RunSpec};
 use aos_model::ModelProvider;
 use aos_model::spend::{SpendError, SpendLedger};
 use aos_sandbox::{Confinement, LocalSandbox, Sandbox, SandboxId, SandboxSpec};
-use aos_store::{EventLog, SqliteEventLog};
+use aos_store::{EventLog, EventStore, SqliteEventLog};
 use aos_tools::bash::Bash;
 use aos_tools::fs::{EditFile, ReadFile, WriteFile};
 use aos_tools::search::{ListFiles, Search};
@@ -58,6 +58,8 @@ pub enum AppError {
     Kb(#[from] aos_kb::Error),
     #[error(transparent)]
     Mcp(#[from] aos_mcp::Error),
+    #[error(transparent)]
+    Bus(#[from] aos_bus::Error),
     #[error("budget exhausted: session already spent {spent} of {cap}")]
     BudgetExhausted { spent: String, cap: String },
 }
@@ -175,7 +177,46 @@ fn canonical_lenient(p: &Path) -> Result<PathBuf, AppError> {
     }
 }
 
+pub fn db_url(db: &Path) -> Option<&str> {
+    db.to_str()
+        .filter(|s| s.starts_with("postgres://") || s.starts_with("postgresql://"))
+}
+
+pub fn redact_url(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_owned();
+    };
+    let end = rest.find(['/', '?']).unwrap_or(rest.len());
+    match rest[..end].rsplit_once('@') {
+        Some((_, host)) => format!("{scheme}://***@{host}{}", &rest[end..]),
+        None => url.to_owned(),
+    }
+}
+
+pub fn db_label(db: &Path) -> String {
+    match db_url(db) {
+        Some(url) => redact_url(url),
+        None => db.display().to_string(),
+    }
+}
+
+pub fn state_dir(db: &Path) -> PathBuf {
+    if db_url(db).is_some() {
+        return default_db_path(|k| std::env::var(k).ok())
+            .ok()
+            .and_then(|p| p.parent().map(Path::to_path_buf))
+            .unwrap_or_else(|| PathBuf::from("."));
+    }
+    db.parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+        .to_path_buf()
+}
+
 pub fn check_db_outside(db: &Path, workdir: &Path) -> Result<(), AppError> {
+    if db_url(db).is_some() {
+        return Ok(());
+    }
     let abs = if db.is_absolute() {
         db.to_path_buf()
     } else {
@@ -221,7 +262,10 @@ fn say(out: &mut (dyn Write + Send), line: &str) -> Result<(), AppError> {
     })
 }
 
-pub(crate) async fn open_log(db: &Path) -> Result<Arc<SqliteEventLog>, AppError> {
+pub(crate) async fn open_log(db: &Path) -> Result<Arc<dyn EventStore>, AppError> {
+    if let Some(url) = db_url(db) {
+        return Ok(aos_store::open_event_log(url).await?);
+    }
     if let Some(parent) = db.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent).map_err(|e| io_err(parent, e))?;
     }
@@ -247,7 +291,7 @@ pub(crate) async fn build_loop(
     loop_in(deps, log, workdir, cfg, sandbox, id, hooks, None)
 }
 
-fn host_cargo_home() -> Option<PathBuf> {
+pub(crate) fn host_cargo_home() -> Option<PathBuf> {
     let from_env = std::env::var_os("CARGO_HOME").filter(|v| !v.is_empty());
     let dir = match from_env {
         Some(v) => PathBuf::from(v),
@@ -370,7 +414,7 @@ pub async fn run_task_with(
             spec.session,
             spec.model.model,
             format_usd(deps.ledger.limit().cap),
-            db.display()
+            db_label(db)
         ),
     )?;
     let outcome = {
@@ -419,7 +463,7 @@ pub(crate) async fn prepare_run(
 }
 
 pub(crate) struct ResumeCheck {
-    pub log: Arc<SqliteEventLog>,
+    pub log: Arc<dyn EventStore>,
     pub session: SessionId,
     pub state: SessionState,
     pub workdir: PathBuf,
@@ -496,7 +540,7 @@ pub async fn resume_task_with(
             "session {session}, model {}, budget {}, db {}",
             state.config.model,
             format_usd(deps.ledger.limit().cap),
-            db.display()
+            db_label(db)
         ),
     )?;
     let agent = build_loop(&deps, log, &workdir, cfg, RunHooks::default()).await?;
@@ -521,7 +565,10 @@ pub async fn print_events(
     out: &mut (dyn Write + Send),
 ) -> Result<i32, AppError> {
     let session = SessionId::new(session).map_err(|e| AppError::InvalidArgument(e.to_string()))?;
-    let log = SqliteEventLog::open(db).await?;
+    let log: Arc<dyn EventStore> = match db_url(db) {
+        Some(url) => aos_store::open_event_log(url).await?,
+        None => Arc::new(SqliteEventLog::open(db).await?),
+    };
     for ev in log.read(&session, 0).await? {
         let line =
             serde_json::to_string(&ev).map_err(|e| AppError::InvalidArgument(e.to_string()))?;

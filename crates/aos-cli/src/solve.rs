@@ -7,14 +7,14 @@ use aos_core::{Capability, CapabilitySet, Effort, EventKind, MicroUsd, RequestId
 use aos_harness::agent::DEFAULT_GUARD_THRESHOLD;
 use aos_harness::approval::Approver;
 use aos_kernel::{
-    AgentFactory, AttemptEnv, KernelDeps, LocalKernel, Progress, SolveOpts, SolveOutcome,
-    SolveStatus, WorktreeDeps,
+    AgentFactory, AttemptEnv, AttemptRunner, KernelDeps, LocalKernel, Progress, SolveOpts,
+    SolveOutcome, SolveStatus, Worker, WorktreeDeps,
 };
 use aos_model::spend::SpendLedger;
 use aos_model::{Decider, ModelDecider, ModelProvider};
 use aos_planner::LlmPlanner;
 use aos_router::{PolicyRouter, Router, StatsConfig, StatsRouter};
-use aos_store::{EventIndex, EventLog};
+use aos_store::EventLog;
 use aos_verify::{CommandVerifier, DEFAULT_JUDGE_THRESHOLD, Unconfined};
 use serde::{Deserialize, Serialize};
 
@@ -132,7 +132,7 @@ fn model_judge(
 
 type JudgePair = (Arc<dyn Decider>, Arc<dyn Decider>);
 
-fn judge(choice: JudgeChoice, deps: &Deps) -> Result<Option<JudgePair>, AppError> {
+pub(crate) fn judge(choice: JudgeChoice, deps: &Deps) -> Result<Option<JudgePair>, AppError> {
     if choice == JudgeChoice::None {
         return Ok(None);
     }
@@ -146,6 +146,33 @@ fn judge(choice: JudgeChoice, deps: &Deps) -> Result<Option<JudgePair>, AppError
         _ => model_judge(&deps.provider, JUDGE_MODEL, Effort::Low)?,
     };
     Ok(Some((low, high)))
+}
+
+pub(crate) fn judged(
+    mut verifier: CommandVerifier,
+    choice: JudgeChoice,
+    deps: &Deps,
+) -> Result<(CommandVerifier, Option<Arc<dyn Decider>>), AppError> {
+    let decider = match judge(choice, deps)? {
+        Some((low, high)) => {
+            verifier = verifier.with_judge(low.clone(), DEFAULT_JUDGE_THRESHOLD, high);
+            if choice == JudgeChoice::Jev {
+                verifier = verifier.with_second_opinion(model_judge(
+                    &deps.provider,
+                    JUDGE_MODEL,
+                    Effort::Low,
+                )?);
+            }
+            Some(low)
+        }
+        None => None,
+    };
+    Ok((verifier, decider))
+}
+
+pub struct Remote {
+    pub runner: Arc<dyn AttemptRunner>,
+    pub workers: Vec<Worker>,
 }
 
 pub struct Prepared {
@@ -228,21 +255,7 @@ pub async fn prepare(
             ))
         }
     };
-    let mut verifier = CommandVerifier::new(sandbox.clone());
-    let decider = match judge(opts.judge, deps)? {
-        Some((low, high)) => {
-            verifier = verifier.with_judge(low.clone(), DEFAULT_JUDGE_THRESHOLD, high);
-            if opts.judge == JudgeChoice::Jev {
-                verifier = verifier.with_second_opinion(model_judge(
-                    &deps.provider,
-                    JUDGE_MODEL,
-                    Effort::Low,
-                )?);
-            }
-            Some(low)
-        }
-        None => None,
-    };
+    let (mut verifier, decider) = judged(CommandVerifier::new(sandbox.clone()), opts.judge, deps)?;
     if !app::bash_is_confined(cfg.choice, cfg.network) {
         verifier = verifier.unconfined(Unconfined {
             workdir: workdir.clone(),
@@ -250,10 +263,7 @@ pub async fn prepare(
             approver: Some(deps.approver.clone()),
         });
     }
-    let state_dir = db
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
+    let state_dir = &app::state_dir(db);
     let worktrees = WorktreeDeps {
         sandbox: sandbox.clone(),
         spec: app::sandbox_spec(&workdir, cfg),
@@ -330,7 +340,7 @@ fn factory(
     provider: Arc<dyn ModelProvider>,
     ledger: Arc<SpendLedger>,
     approver: Arc<dyn Approver>,
-    log: Arc<aos_store::SqliteEventLog>,
+    log: Arc<dyn aos_store::EventStore>,
     workdir: PathBuf,
     cfg: SandboxConfig,
     sandbox: Arc<aos_sandbox::LocalSandbox>,
@@ -400,7 +410,27 @@ pub async fn solve_with(
     db: &Path,
     out: &mut (dyn Write + Send),
 ) -> Result<i32, AppError> {
-    let prepared = prepare(opts.clone(), cfg, &deps, db, RunHooks::default()).await?;
+    solve_remote(opts, cfg, deps, db, out, None).await
+}
+
+pub async fn solve_remote(
+    opts: SolveRunOpts,
+    cfg: &SandboxConfig,
+    deps: Deps,
+    db: &Path,
+    out: &mut (dyn Write + Send),
+    remote: Option<Remote>,
+) -> Result<i32, AppError> {
+    let mut prepared = prepare(opts.clone(), cfg, &deps, db, RunHooks::default()).await?;
+    let mut workers = Vec::new();
+    if let Some(remote) = remote {
+        prepared.kernel = prepared.kernel.with_runner(remote.runner);
+        for w in remote.workers {
+            workers.push(tokio::spawn(async move {
+                w.run(aos_harness::CancelToken::default()).await;
+            }));
+        }
+    }
     let follow_up = opts.follow_up;
     writeln!(
         out,
@@ -409,7 +439,7 @@ pub async fn solve_with(
         prepared.request,
         prepared.judge,
         format_usd(deps.ledger.limit().cap),
-        db.display()
+        app::db_label(db)
     )
     .map_err(|e| AppError::Io {
         path: PathBuf::from("<output>"),
@@ -495,6 +525,9 @@ pub async fn solve_with(
             .await
     };
     ctrl_c.abort();
+    for w in &workers {
+        w.abort();
+    }
     let outcome = outcome?;
     writeln!(out, "{}", summary_line(&outcome)).map_err(|e| AppError::Io {
         path: PathBuf::from("<output>"),

@@ -1,9 +1,11 @@
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use aos_cli::app::{self, AppError, Deps, RunOpts, SandboxConfig};
 use aos_cli::approve::TerminalApprover;
 use aos_cli::args::{Cli, Command, McpCommand, StatsCommand};
+use aos_cli::distributed::{self, LedgerProvider, WorkerOpts};
 use aos_cli::kbview;
 use aos_cli::mcp;
 use aos_cli::solve::{self, SolveRunOpts};
@@ -46,6 +48,15 @@ fn provider_deps() -> Result<ProviderDeps, AppError> {
         .map_err(|e| AppError::InvalidArgument(e.to_string()))?;
     let provider: Arc<dyn ModelProvider> = Arc::new(provider);
     Ok(ProviderDeps { provider, ledger })
+}
+
+fn per_attempt() -> LedgerProvider {
+    Arc::new(|ledger: Arc<SpendLedger>| {
+        let provider = AnthropicProvider::from_env(ClientConfig::default(), ledger)
+            .map_err(|e| AppError::InvalidArgument(e.to_string()))?;
+        let provider: Arc<dyn ModelProvider> = Arc::new(provider);
+        Ok(provider)
+    })
 }
 
 fn deps() -> Result<Deps, Failure> {
@@ -152,7 +163,53 @@ async fn dispatch(cli: Cli) -> Result<i32, Failure> {
                 granted: solve::granted(&a.allow_mcp, &a.allow_net)?,
                 parallel: usize::from(a.parallel),
             };
-            solve::solve_with(opts, &cfg, deps, &db, &mut out).await?
+            if a.distributed {
+                let bus = a.bus.unwrap_or_default();
+                let wait = Duration::from_secs(a.attempt_wait_secs);
+                distributed::solve_distributed(
+                    opts,
+                    &bus,
+                    wait,
+                    &cfg,
+                    deps,
+                    per_attempt(),
+                    &db,
+                    &mut out,
+                )
+                .await?
+            } else {
+                solve::solve_with(opts, &cfg, deps, &db, &mut out).await?
+            }
+        }
+        Command::Worker(a) => {
+            let db = db_path(a.db)?;
+            let p = provider_deps().map_err(|e| config(e.to_string()))?;
+            let deps = Deps {
+                provider: p.provider,
+                ledger: p.ledger,
+                approver: Arc::new(aos_harness::approval::DenyAll),
+            };
+            let cfg = SandboxConfig {
+                ro_paths: a.ro_paths,
+                ..SandboxConfig::new(a.sandbox)
+            };
+            let opts = WorkerOpts {
+                bus: a.bus,
+                concurrency: usize::from(a.concurrency),
+                lease: Duration::from_secs(a.lease_secs),
+                name: a.name,
+                judge: a
+                    .judge
+                    .unwrap_or_else(|| solve::JudgeChoice::auto(|k| std::env::var(k).ok())),
+            };
+            let stop = aos_harness::CancelToken::default();
+            let on_signal = stop.clone();
+            tokio::spawn(async move {
+                if tokio::signal::ctrl_c().await.is_ok() {
+                    on_signal.cancel();
+                }
+            });
+            distributed::run_worker(opts, &cfg, &deps, per_attempt(), &db, stop, &mut out).await?
         }
         Command::Stats(a) => match a.command {
             Some(StatsCommand::Import(i)) => {

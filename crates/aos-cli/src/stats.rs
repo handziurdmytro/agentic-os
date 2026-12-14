@@ -6,7 +6,7 @@ use aos_core::{
     BucketStats, Complexity, MicroUsd, Risk, RoutingObservation, Rung, RungKey, aggregate,
 };
 use aos_router::{PolicyRouter, RouteInput, RouteSource, Router, StatsConfig, StatsRouter};
-use aos_store::{EventIndex, EventLog, SqliteEventLog};
+use aos_store::{EventIndex, EventLog, EventStore, SqliteEventLog};
 use serde::{Deserialize, Serialize};
 
 use crate::app::{AppError, open_log};
@@ -25,7 +25,7 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
-pub async fn import_from(main: &SqliteEventLog, source: &Path) -> Result<ImportReport, AppError> {
+pub async fn import_from(main: &dyn EventStore, source: &Path) -> Result<ImportReport, AppError> {
     let from = SqliteEventLog::open(source).await?;
     let mut report = ImportReport::default();
     for session in from.routing_sessions().await? {
@@ -58,7 +58,7 @@ pub async fn import(
         if same_file(source, db) {
             continue;
         }
-        let r = import_from(&main, source).await?;
+        let r = import_from(main.as_ref(), source).await?;
         total.imported += r.imported;
         total.skipped += r.skipped;
         total.events += r.events;
@@ -75,7 +75,7 @@ pub async fn import(
         "imported {} sessions ({} events) into {}",
         total.imported,
         total.events,
-        db.display()
+        crate::app::db_label(db)
     );
     Ok(total)
 }

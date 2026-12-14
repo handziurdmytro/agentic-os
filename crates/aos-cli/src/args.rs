@@ -41,6 +41,60 @@ pub enum Command {
         about = "MCP servers: `list` connects to each configured server and prints its tools"
     )]
     Mcp(McpArgs),
+    #[command(
+        about = "Run node attempts published by `aos solve --distributed`: pull from the bus, run each in a worktree, write to the shared event log"
+    )]
+    Worker(WorkerArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct WorkerArgs {
+    #[arg(
+        long,
+        help = "Event database shared with the coordinator: a SQLite path or a postgres:// URL"
+    )]
+    pub db: Option<PathBuf>,
+    #[arg(
+        long,
+        value_name = "URL",
+        help = "Work queue: a nats:// URL (needs a build with --features nats); `memory` is refused"
+    )]
+    pub bus: String,
+    #[arg(
+        long,
+        value_name = "N",
+        default_value_t = 1,
+        value_parser = clap::value_parser!(u8).range(1..=8),
+        help = "Attempts run at once by this worker (1..=8)"
+    )]
+    pub concurrency: u8,
+    #[arg(
+        long = "lease-secs",
+        value_name = "SECS",
+        default_value_t = 60,
+        help = "Job lease; the worker extends it every third of the lease while an attempt runs, and a dead worker's job is redelivered after it"
+    )]
+    pub lease_secs: u64,
+    #[arg(long, help = "Name recorded in attempt reports (default worker-<pid>)")]
+    pub name: Option<String>,
+    #[arg(
+        long,
+        value_enum,
+        help = "Judge of acceptance criteria after the verify commands pass (default jev when JEV_API_KEY is set, else model)"
+    )]
+    pub judge: Option<crate::solve::JudgeChoice>,
+    #[arg(
+        long,
+        value_enum,
+        default_value = "bwrap",
+        help = "Where bash and the verify commands run; a worker needs bwrap"
+    )]
+    pub sandbox: SandboxChoice,
+    #[arg(
+        long = "ro-path",
+        help = "Extra read-only path inside the sandbox (repeatable), e.g. a toolchain directory"
+    )]
+    pub ro_paths: Vec<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -376,6 +430,26 @@ pub struct SolveArgs {
         help = "Run up to N ready nodes with disjoint write scopes at once, each attempt in its own git worktree (1..=8; default 1 runs in place, one node at a time)"
     )]
     pub parallel: u8,
+    #[arg(
+        long,
+        requires = "bus",
+        help = "Publish every attempt to the bus for `aos worker` processes; needs a git workdir at its repo top level and --sandbox bwrap"
+    )]
+    pub distributed: bool,
+    #[arg(
+        long,
+        value_name = "URL",
+        requires = "distributed",
+        help = "Work queue for --distributed: a nats:// URL (needs --features nats) or `memory` for in-process workers (one per --parallel)"
+    )]
+    pub bus: Option<String>,
+    #[arg(
+        long = "attempt-wait-secs",
+        value_name = "SECS",
+        default_value_t = 3600,
+        help = "With --distributed, how long to wait for an attempt's result before failing it; its reserved budget stays charged"
+    )]
+    pub attempt_wait_secs: u64,
 }
 
 #[derive(Debug, Args)]

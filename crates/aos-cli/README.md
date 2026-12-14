@@ -22,6 +22,9 @@ aos kb path [--workdir DIR] [--db PATH]
 aos solve <REQUEST> --workdir <DIR> [--planner-model ID] [--judge jev|model|none] [--router policy|stats] [--no-context] [--no-librarian] [--db PATH]
         [--sandbox bwrap|none] [--ro-path PATH]... [--network] [--allow-cmd PREFIX]...
         [--allow-mcp SERVER/TOOL]... [--allow-net HOST]... [--mcp-config PATH] [--parallel N]
+        [--distributed --bus nats://HOST:4222|memory [--attempt-wait-secs 3600]]
+aos worker --bus nats://HOST:4222 [--db PATH|postgres://...] [--concurrency N] [--lease-secs 60]
+        [--name NAME] [--judge jev|model|none] [--sandbox bwrap] [--ro-path PATH]...
 aos mcp list [--mcp-config PATH]
 aos solve --follow-up <REQUEST_ID> <MESSAGE> [same options, no --workdir]
 ```
@@ -177,6 +180,36 @@ range = exit 2 or HTTP 400) runs up to N ready nodes at once (ADR-0026, proposed
   scratch with its own target directory. N parallel cargo builds need about N times the disk and
   memory of one; keep the default on small machines.
 
+### Distributed solve and workers
+
+`aos solve --distributed --bus <URL>` plans and routes as usual but does not run attempts itself:
+each attempt is published as a job on the bus and run by an `aos worker` (ADR-0029, proposed).
+
+- Coordinator and workers must see the same repository path (same host or a shared filesystem)
+  and the same event database (`--db postgres://...` for several hosts; a SQLite path works on one
+  host). The workdir must be the top level of a git repository.
+- Every attempt runs in a fresh worktree made from a snapshot of the workdir (as in parallel
+  mode); the worker verifies it, sends back the patch, and the coordinator applies it to the
+  workdir. `--parallel N` still decides how many nodes are in flight at once.
+- Workers use their own `ANTHROPIC_API_KEY` and spend cap (`AOS_MAX_SPEND_USD`). Each job also
+  carries the attempt's own cap; a worker stops the attempt when it is reached.
+- The coordinator reserves each attempt's cap on the request budget while the job is out and
+  settles it to the reported cost. If no result arrives within `--attempt-wait-secs` (default
+  3600), the attempt fails and the reservation stays charged.
+- A worker extends its job lease every third of `--lease-secs` (default 60). If a worker dies, the
+  job is redelivered after the lease to another worker, which resumes the dead worker's agent
+  session in its leftover worktree (same host), or starts the attempt again in a new session
+  `<session>-w<n>` and marks the old one `worker lost`.
+- A finished job delivered twice is not run again: the worker finds the stored report in the log
+  and sends it back.
+- Needs `--sandbox bwrap` without `--network` on both sides (workers run unattended; every
+  approval is denied). `--allow-mcp` is refused until the credential gateway exists.
+- The NATS bus needs a build with `cargo build -p aos-cli --features nats` (off by default to keep
+  the binary lean). `--bus memory` runs one in-process worker per `--parallel` and is refused by
+  `aos worker`.
+- Worker worktrees live in `<state dir>/jobs/<request>/<node>-<attempt>`; the state dir is the
+  `--db` directory, or the default state directory for a Postgres `--db`.
+
 ## MCP servers
 
 `aos run`, `resume`, `ui` and `solve` add the tools of the MCP servers in `--mcp-config PATH`
@@ -296,6 +329,11 @@ example `~/.cargo`, `~/.rustup`, an nvm directory) are missing. Expose them read
 Default: `$XDG_STATE_HOME/aos/events.db`, else `$HOME/.local/state/aos/events.db`. A `--db` path
 inside the workdir is refused so the agent's `bash` cannot tamper with the log. `run`, `resume`,
 `events`, `solve` and `ui` all use it, so real use accumulates routing telemetry in one place.
+
+`--db` also takes a `postgres://` or `postgresql://` URL (ADR-0028) for `run`, `resume`, `events`,
+`solve`, `ui`, `stats` and `worker`; the schema is created on first use. The password is never
+printed: output shows `postgres://***@host/db`. With a Postgres `--db`, worktrees, checkpoints and
+the learned knowledge base stay in the default state directory.
 
 ## Routing statistics
 

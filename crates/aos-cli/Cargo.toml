@@ -17,6 +17,7 @@ aos-model = { workspace = true }
 aos-llm = { workspace = true }
 aos-harness = { workspace = true }
 aos-store = { workspace = true }
+aos-bus = { workspace = true }
 aos-tools = { workspace = true }
 aos-sandbox = { workspace = true }
 aos-jev = { workspace = true }
@@ -33,6 +34,9 @@ fastrand = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "sync", "signal"] }
 axum = { workspace = true }
 futures-util = { workspace = true }
+
+[features]
+nats = ["aos-bus/nats"]
 
 [dev-dependencies]
 wiremock = { workspace = true }

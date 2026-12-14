@@ -67,16 +67,14 @@ pub struct KbView {
     pub notes: Vec<String>,
 }
 
-fn state_dir(db: &Path) -> &Path {
-    db.parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."))
+fn state_dir(db: &Path) -> PathBuf {
+    app::state_dir(db)
 }
 
 pub fn learned_dir_for(workdir: &Path, db: &Path) -> Result<PathBuf, AppError> {
     let canonical = app::canonical_workdir(workdir)?;
     app::check_db_outside(db, &canonical)?;
-    Ok(learned_kb_dir(state_dir(db), &canonical))
+    Ok(learned_kb_dir(&state_dir(db), &canonical))
 }
 
 impl KbView {

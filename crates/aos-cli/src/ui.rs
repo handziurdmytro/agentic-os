@@ -14,7 +14,7 @@ use aos_harness::{CancelToken, Checkpointer, RunOutcome};
 use aos_model::ModelProvider;
 use aos_model::spend::SpendLedger;
 use aos_sandbox::{FileChange, GitCheckpoints};
-use aos_store::{EventIndex, EventLog, SqliteEventLog};
+use aos_store::EventStore;
 use serde::{Deserialize, Serialize};
 
 use crate::app::{self, AppError, Deps, RunHooks, RunOpts, SandboxConfig};
@@ -248,7 +248,7 @@ pub struct UiState {
     sandbox: SandboxConfig,
     factory: ProviderFactory,
     models: Vec<String>,
-    log: Arc<SqliteEventLog>,
+    log: Arc<dyn EventStore>,
     live: LiveMap,
     approvals: Approvals,
     checkpoints: Mutex<HashMap<PathBuf, Arc<GitCheckpoints>>>,
@@ -430,7 +430,7 @@ impl UiState {
             }
             .to_owned(),
             network: self.sandbox.network,
-            db: self.db.display().to_string(),
+            db: app::db_label(&self.db),
         }
     }
 
@@ -520,8 +520,8 @@ impl UiState {
         if let Some(c) = map.get(workdir) {
             return Ok(c.clone());
         }
-        let state_dir = self.db.parent().unwrap_or(Path::new("/"));
-        let cp = GitCheckpoints::open(state_dir, workdir)
+        let state_dir = app::state_dir(&self.db);
+        let cp = GitCheckpoints::open(&state_dir, workdir)
             .map_err(|e| UiError::BadRequest(format!("checkpoints unavailable: {e}")))?;
         let cp = Arc::new(cp);
         map.insert(workdir.to_path_buf(), cp.clone());
