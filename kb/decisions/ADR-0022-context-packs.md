@@ -56,6 +56,14 @@ must stay bounded: input tokens are paid on every turn of the attempt.
    dropped or, when the model names it in `update_of`, gets a dated "Seen again" line. Off with
    `--no-context`, `--no-librarian` or `librarian: false`.
 
+## Amendment 2026-12-14 (M8 part A): project instructions
+Packs open with the workdir's own rules so AOS obeys the repo it works on (including itself): the root
+`CLAUDE.md` (else `AGENTS.md`) plus `.claude/rules/*.md` whose `paths:` globs overlap the node's
+scope, ahead of kb_refs and search hits (item 4 order becomes instructions, kb_refs, hits, files).
+They are capped at half the budget (root file exempt from the cap, rules dropped by path order with a
+note item), read only inside the workdir, 32 KiB per file. The `context_assembled` items list them as
+`instructions:<path>`. Details: aos-context module card.
+
 ## Consequences
 - Cheap rungs start with the files they need; the eval can compare cost per verified task with and
   without (`--no-context`).

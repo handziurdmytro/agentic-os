@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+pub mod instructions;
+
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -30,6 +32,10 @@ pub const SLICE_RADIUS: usize = 20;
 pub const MAX_WHOLE_FILE_BYTES: u64 = 256 * 1024;
 
 pub const MAX_READ_BYTES: u64 = 4 * 1024 * 1024;
+
+pub const INSTRUCTIONS_SOURCE_PREFIX: &str = "instructions:";
+
+pub const DROPPED_RULES_SOURCE: &str = "instructions:dropped";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContextItem {
@@ -157,10 +163,11 @@ impl PackAssembler {
     }
 
     pub async fn build(&self, query: ContextQuery<'_>, budget: u64) -> Result<ContextPack> {
+        let mut pack = ContextPack::default();
+        self.add_instructions(&mut pack, &query, budget).await?;
         let mut candidates = self.kb_candidates(query.node).await?;
         candidates.extend(file_candidates(query.workdir, &query.node.scope.read));
         let idents = goal_identifiers(query.node);
-        let mut pack = ContextPack::default();
         for candidate in candidates {
             if pack.tokens >= budget {
                 break;
@@ -195,6 +202,56 @@ impl PackAssembler {
             }
         }
         Ok(pack)
+    }
+
+    async fn add_instructions(
+        &self,
+        pack: &mut ContextPack,
+        query: &ContextQuery<'_>,
+        budget: u64,
+    ) -> Result<()> {
+        let scope = &query.node.scope;
+        let found = instructions::load(query.workdir, &scope.write, &scope.read);
+        let cap = budget / 2;
+        let mut dropped = Vec::new();
+        for item in found {
+            let source = format!("{INSTRUCTIONS_SOURCE_PREFIX}{}", item.path);
+            if !item.root && !dropped.is_empty() {
+                dropped.push(item.path);
+                continue;
+            }
+            let limit = if item.root { budget } else { cap };
+            let tokens = self
+                .count(query.model, &render_item(&source, &item.text))
+                .await?;
+            if pack.tokens.saturating_add(tokens) > limit {
+                if !item.root {
+                    dropped.push(item.path);
+                }
+                continue;
+            }
+            pack.tokens += tokens;
+            pack.items.push(ContextItem {
+                source,
+                text: item.text,
+                tokens,
+            });
+        }
+        if !dropped.is_empty() {
+            let text = format!(
+                "Rules omitted to fit the instruction budget: {}",
+                dropped.join(", ")
+            );
+            self.offer(
+                pack,
+                query.model,
+                budget,
+                DROPPED_RULES_SOURCE.to_owned(),
+                text,
+            )
+            .await?;
+        }
+        Ok(())
     }
 
     async fn offer(
