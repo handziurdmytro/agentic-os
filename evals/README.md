@@ -143,3 +143,75 @@ class the architecture routes to Opus/high.
   proven to fail on the base commit and pass on a reference solution kept outside the fixture.
 - `evals/run.sh` / runner: clone fixture, run an arm, apply the hidden check, write the JSONL row.
 - `evals/summarise`: per-arm table and the acceptance test of step 4.
+
+## Self-hosting eval (M8)
+
+What it measures: whether AOS (`aos card run`, ADR-0031) can redo real, already-merged task cards of
+this repository, and what that costs per verified card against the same prompt on Opus. The tasks
+are history, so their solutions are known to exist and the hidden check is the card's own `verify`.
+
+Selection rule (`evals/self/select.sh`, writes `evals/self/tasks.json`, deterministic, no
+timestamps): every commit whose subject starts with `T-NNNN:`, whose card in that commit's tree has
+status `done`, a non-empty `verify` list and `complexity <= --max-complexity` (default 3); the first
+such commit per id. Each entry holds the commit C, its parent P, the card as of P with status reset
+to `todo` and `attempts` emptied, the verify commands, and the files C changed (`git diff
+--name-only P C` without `tasks/**` and `kb/**`). `default_set` is the 8 cards run by default:
+
+| card | complexity | crate | kind |
+|---|---|---|---|
+| T-0024 | 1 | aos-llm | types |
+| T-0035 | 2 | aos-llm | budget |
+| T-0037 | 2 | aos-core | types |
+| T-0038 | 2 | aos-store | store |
+| T-0044 | 2 | aos-tools | tools |
+| T-0049 | 2 | aos-cli | cli |
+| T-0042 | 3 | aos-harness | harness |
+| T-0043 | 3 | aos-tools | tools |
+
+`reference_checked` is a static, cheap check, not a cargo run: the tests named in the card's
+`grep -cE '^...: test$'` verify lines all exist in the changed files at C and at least one is
+missing at P, so the count check of the verify list fails before the work and holds after it.
+It is false when the card names no tests. The reference arm below is the dynamic proof.
+
+Arms (all in `evals/run.sh`, each run in a `git worktree add --detach` under `evals/.tmp/`, never
+on your branch; `target` is a symlink to one shared `evals/.tmp/self-target`, `CARGO_BUILD_JOBS`
+defaults to 2 because full-job builds ran this machine out of memory; `git worktree prune` cleans
+leftovers):
+
+- `aos-self`: worktree at P, the pre-work card written to `tasks/<id>.json`, then
+  `aos-cli card run <id> --workdir <dir> --db <dir>.db --budget-usd <cap> --sandbox-env CARGO_BUILD_JOBS=2`.
+  Needs `cargo build -p aos-cli` first. Rows carry `attempts` (the model ladder), `decisions`,
+  `plan_cost`, like the `aos` arm.
+- `baseline-opus-self`: same worktree, the card text (goal, why, acceptance, write scope, verify
+  commands) as the prompt, the same `claude --bare` invocation and tool restrictions as
+  `baseline-opus`.
+- `reference-self` (free): worktree at C, no model. Proves the check is valid. It builds and tests
+  at historical commits, so it needs an explicit `--tasks` and takes about 1.5 minutes for a small
+  aos-llm card on a warm cargo cache (more for aos-cli and aos-harness); `--check-parent` also
+  runs the check at P and records `parent_fails` (expected true).
+
+Hidden check, identical for all three arms: every `verify` command of the card exits 0 in the
+worktree; changed files stay inside the card's `scope.write` (`tasks/**`, `kb/**` excluded);
+`scripts/comment-lint.sh` reports no more hits on the changed `.rs` files than it did at P (old
+commits predate the no-comments rule, so absolute zero is not required); finished within 30
+minutes. Rows go to `results/<date>-<arm>.jsonl`; `summary.sh` reports cost per verified task for
+`aos-self` and `baseline-opus-self` and the same-task comparison.
+
+```
+cargo build -p aos-cli
+evals/self/select.sh
+evals/run.sh --arm reference-self --tasks T-0024,T-0037 --check-parent
+evals/run.sh --arm aos-self --run-cap-usd 0.70 --budget-usd 4.00
+evals/run.sh --arm aos-self --run-cap-usd 0.70 --budget-usd 4.00 --live
+evals/run.sh --arm baseline-opus-self --tasks T-0024,T-0035,T-0037,T-0049 --run-cap-usd 0.30 --budget-usd 1.20 --live
+evals/summary.sh evals/results/<date>-aos-self.jsonl evals/results/<date>-baseline-opus-self.jsonl
+```
+
+Budget: existing `aos` rows cost about $0.05 to $0.60 per run; the card runs have no planner call
+but use larger context packs, so plan the same range. Suggested caps: `--run-cap-usd 0.70
+--budget-usd 4.00` for the 8 cards on `aos-self` (a run starts only if spent plus the cap fits),
+and a smaller baseline set of 4 cards at `--run-cap-usd 0.30 --budget-usd 1.20`, so about $5.20 in
+the worst case. Compare on the common tasks only (`summary.sh` prints them).
+
+Warning: the first two commands without `--live` spend nothing; any `--live` run calls the paid API
+and must be started by the owner. `reference-self` never calls a model.

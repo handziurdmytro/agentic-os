@@ -25,7 +25,7 @@ jq -r '
   (group_by(.arm)[] | armstat),
   (group_by(.task)[] | . as $t | ($t | group_by(.arm)[]
      | ["TASK", $t[0].task, .[0].arm, (map(select(.verified)) | length), length, ((map(.cost_usd) | add) / length)] | @tsv)),
-  ([.[] | select(.arm == "aos") | (.attempts // [])[]] | group_by([.model, (.effort // "none")])[]
+  ([.[] | select(.arm | startswith("aos")) | (.attempts // [])[]] | group_by([.model, (.effort // "none")])[]
      | ["ATT", .[0].model, (.[0].effort // "none"), length, ((map(select(.passed)) | length) / length * 100), ((map(.cost) | add) / length / 1000000)] | @tsv),
   (group_by(.arm) as $g | if ($g | length) >= 2 then
       ($g | map(map(.task) | unique) | reduce .[1:][] as $s (.[0]; map(select(. as $x | $s | index($x))))) as $common
