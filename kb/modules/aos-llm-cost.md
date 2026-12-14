@@ -5,7 +5,7 @@ title: aos-llm cost table, worst case and advisor pricing
 summary: cost.rs owns every price: per-call cost, worst-case reservation bound, input ceiling, and the advisor iteration pricing that makes ChatResponse cost and ledger settlement true for advisor calls.
 tags: [module, llm, cost, budget, advisor]
 related: [aos-llm, aos-llm-provider, aos-llm-messages, aos-model, aos-kernel, adr-0011-per-run-spend-ledger, adr-0019-per-attempt-budget, api-advisor-iterations-shape-unverified]
-sources: [crates/aos-llm/src/cost.rs, crates/aos-llm/src/cost.rs::total_cost, crates/aos-llm/src/cost.rs::settle_amount, crates/aos-llm/src/cost.rs::worst_case, crates/aos-llm/src/types/response.rs::Usage, crates/aos-llm/tests/fixtures/messages/response_advisor.json, crates/aos-llm/src/provider.rs::AnthropicProvider]
+sources: [crates/aos-llm/src/cost.rs::fitting_max_tokens, crates/aos-llm/src/cost.rs, crates/aos-llm/src/cost.rs::total_cost, crates/aos-llm/src/cost.rs::settle_amount, crates/aos-llm/src/cost.rs::worst_case, crates/aos-llm/src/types/response.rs::Usage, crates/aos-llm/tests/fixtures/messages/response_advisor.json, crates/aos-llm/src/provider.rs::AnthropicProvider]
 status: active
 confidence: inferred
 last_verified: 2026-12-09@8a5e8f0
@@ -35,4 +35,5 @@ Prices live only here (`PRICE_TABLE`, version `PRICE_TABLE_VERSION`); no other c
 ## Decisions
 - 2026-12-09 (M4 part D): advisor iterations priced per iteration model and settled on usage; the raw-JSON `iterations` field keeps unknown shapes from failing a response.
 - 2026-12-09 (M4 part D): the doc comments of `cost.rs`, `messages.rs`, `provider.rs` and `types/response.rs` were removed under the no-comments rule; their contracts are in this card, [aos-llm](aos-llm.md) and [aos-llm-messages](aos-llm-messages.md).
-- Reservation sequence for sends (validate, output-only precheck, count, reserve, settle on usage or `message_stop`, full charge on any error or early drop) is unchanged. (test: crates/aos-llm/tests/messages.rs::create_settles_to_actual_cost, crates/aos-llm/tests/messages.rs::stream_settles_on_message_stop, crates/aos-llm/tests/messages.rs::error_keeps_reservation)
+- `fitting_max_tokens(req, ceiling, mode, budget)`: `Some(max_tokens)` when the full worst case fits; else the largest value in [`MIN_CLAMPED_MAX_TOKENS` 2048, max_tokens) whose `worst_case` fits (binary search, `worst_case` is monotone in output); `None` below the floor or when `max_tokens` <= 2048. (test: crates/aos-llm/src/cost.rs::tests::fitting_max_tokens_is_the_largest_that_fits_above_the_floor, 2026-12-14)
+- Reservation sequence for sends (validate, output-only precheck at the floor, count, clamp `max_tokens` to the headroom, reserve, settle on usage or `message_stop`, full charge on any error or early drop); see [aos-llm-messages](aos-llm-messages.md). (test: crates/aos-llm/tests/messages.rs::create_settles_to_actual_cost, crates/aos-llm/tests/messages.rs::stream_settles_on_message_stop, crates/aos-llm/tests/messages.rs::error_keeps_reservation)

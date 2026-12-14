@@ -235,6 +235,16 @@ impl SpendLedger {
         MicroUsd(self.limit.cap.0.saturating_sub(self.lock().charged))
     }
 
+    pub fn headroom(&self) -> MicroUsd {
+        let st = self.lock();
+        let request = self.limit.cap.0.saturating_sub(st.charged);
+        let attempt = st
+            .attempt
+            .as_ref()
+            .map_or(u64::MAX, |a| a.cap.saturating_sub(a.charged));
+        MicroUsd(request.min(attempt))
+    }
+
     pub fn limit(&self) -> SpendLimit {
         self.limit
     }
@@ -469,6 +479,21 @@ mod tests {
         assert!(scope.cap_refused());
         assert_eq!(l.charged(), MicroUsd(30));
         assert!(l.reserve(MicroUsd(70)).is_ok());
+    }
+
+    #[test]
+    fn headroom_is_the_tighter_of_request_and_attempt() {
+        let l = ledger(1000, 100);
+        let _r = l.reserve(MicroUsd(300)).unwrap();
+        assert_eq!(l.headroom(), MicroUsd(700));
+        let scope = l.begin_attempt(MicroUsd(200));
+        let _s = l.reserve(MicroUsd(50)).unwrap();
+        assert_eq!(l.headroom(), MicroUsd(150));
+        assert!(l.reserve(MicroUsd(151)).is_err());
+        drop(scope);
+        assert_eq!(l.headroom(), MicroUsd(650));
+        let _t = l.begin_attempt(MicroUsd(5000));
+        assert_eq!(l.headroom(), MicroUsd(650));
     }
 
     #[test]

@@ -5,7 +5,7 @@ title: aos-llm Messages client
 summary: MessagesClient in aos-llm: create, stream, stream_to_message, count_tokens and three validating raw methods. Each call validates before I/O, forces stream on or off, sends the request's betas.
 tags: [module, llm, messages, api]
 related: [aos-llm, aos-llm-request, aos-llm-stream, aos-llm-transport, api-forced-tool-choice-rejected, api-advisor-pairing, adr-0003-own-anthropic-client, gated-live-recording, invariants]
-sources: [crates/aos-llm/src/messages.rs::MessagesClient, crates/aos-llm/src/messages.rs::MessagesClient::reserve, crates/aos-llm/src/messages.rs::count_input_tokens, crates/aos-llm/tests/messages.rs, crates/aos-llm/src/messages.rs::Settle, crates/aos-llm/src/stream.rs::merge_usage, crates/aos-llm/src/messages.rs::MessagesClient::stream, tasks/T-0034.json, tasks/reports/T-0034.md, tasks/T-0032.json, tasks/reports/T-0032.md, crates/aos-llm/src/messages.rs::MessagesClient::count_tokens, crates/aos-llm/src/messages.rs::MessagesClient::create_raw, crates/aos-llm/src/messages.rs::MessagesClient::stream_raw, crates/aos-llm/src/messages.rs::MessagesClient::count_tokens_raw, crates/aos-llm/src/messages.rs::with_stream, crates/aos-llm/src/messages.rs::MessagesClient::redact_key, tasks/T-0028.json, crates/aos-llm/tests/messages.rs, crates/aos-llm/tests/fixtures/count_tokens/response.json, tasks/T-0012.json, tasks/reports/T-0012.md, tasks/T-0019.json, tasks/reports/T-0019.md]
+sources: [crates/aos-llm/src/messages.rs::MessagesClient, crates/aos-llm/src/messages.rs::MessagesClient::reserve, crates/aos-llm/src/messages.rs::count_input_tokens, crates/aos-llm/tests/messages.rs, crates/aos-llm/src/messages.rs::Settle, crates/aos-llm/src/stream.rs::merge_usage, crates/aos-llm/src/messages.rs::MessagesClient::stream, tasks/T-0034.json, tasks/reports/T-0034.md, tasks/T-0032.json, tasks/reports/T-0032.md, crates/aos-llm/src/messages.rs::MessagesClient::count_tokens, crates/aos-llm/src/messages.rs::MessagesClient::create_raw, crates/aos-llm/src/messages.rs::MessagesClient::stream_raw, crates/aos-llm/src/messages.rs::MessagesClient::count_tokens_raw, crates/aos-llm/src/messages.rs::outgoing, crates/aos-llm/src/cost.rs::fitting_max_tokens, crates/aos-llm/src/messages.rs::MessagesClient::redact_key, tasks/T-0028.json, crates/aos-llm/tests/messages.rs, crates/aos-llm/tests/fixtures/count_tokens/response.json, tasks/T-0012.json, tasks/reports/T-0012.md, tasks/T-0019.json, tasks/reports/T-0019.md]
 status: active
 confidence: verified
 last_verified: 2026-12-04@4ab355f
@@ -20,11 +20,18 @@ the validate-bypass was closed by T-0019 (sonnet/medium, PASS, 2026-11-30).
 - Constructor takes the run's ledger: `MessagesClient::new(http, Arc<SpendLedger>)` is the only
   constructor (T-0032). The ledger is shared by every adapter of one run (ADR-0011).
 - Spend guard on every billed method (`create`, `stream`, `stream_to_message`, `create_raw`,
-  `stream_raw`), via the private `reserve` in this order: `validate`; output-only pre-check
-  (`cost::worst_case(req, 0, Standard)` against `ledger.remaining()`, `BudgetExceeded` with no I/O);
-  `count_input_tokens` (POST count_tokens, free, not rate-counted); `cost::worst_case` with
-  `input_ceiling(count)`, where `UnknownPrice` or `InvalidRequest` refuses the send; `ledger.reserve`;
-  then the POST. HttpClient retries reuse that one reservation. Tests: `over_cap_request_sends_nothing`
+  `stream_raw`), via the private `reserve` in this order: `validate`; output-only pre-check at
+  `min(max_tokens, MIN_CLAMPED_MAX_TOKENS 2048)` against `ledger.remaining()` (`BudgetExceeded` with no I/O);
+  `count_input_tokens` (POST count_tokens, free, not rate-counted); `cost::fitting_max_tokens` against
+  `ledger.headroom()` (the request remainder or the open attempt scope's, whichever is smaller) picks
+  the largest `max_tokens` >= 2048 whose worst case fits, else keeps the request's value so `reserve`
+  refuses as before; `UnknownPrice` or `InvalidRequest` refuses the send; `ledger.reserve` of the
+  worst case at that `max_tokens`; then the POST with only `max_tokens` lowered (debug log on a clamp).
+  A clamped reply that stops on `max_tokens` is an ordinary `max_tokens` stop for the harness.
+  (tests: crates/aos-llm/tests/messages.rs::call_over_the_budget_is_sent_with_lowered_max_tokens,
+  attempt_scope_lowers_max_tokens_and_settles_on_usage, call_whose_floor_does_not_fit_is_refused_before_the_message,
+  attempt_scope_refusal_below_the_floor_marks_the_scope, floor_output_over_the_remaining_budget_sends_nothing, 2026-12-14)
+  Then the POST. HttpClient retries reuse that one reservation. Tests: `over_cap_request_sends_nothing`
   (0 requests), `over_cap_after_count_sends_no_message` (one count_tokens, no POST /v1/messages),
   `retries_reuse_one_reservation`.
 - Settlement: `create` settles to `cost::cost(req.model, usage, Standard)` unless the request has an

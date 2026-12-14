@@ -40,8 +40,8 @@ impl MessagesClient {
     }
 
     pub async fn create(&self, req: &MessagesRequest) -> Result<MessageResponse> {
-        let reservation = self.reserve(req).await?;
-        let body = with_stream(req, false);
+        let (reservation, max_tokens) = self.reserve(req).await?;
+        let body = outgoing(req, false, max_tokens);
         let resp: MessageResponse = self
             .http
             .post_json(MESSAGES_PATH, &body, &req.required_betas())
@@ -56,8 +56,8 @@ impl MessagesClient {
         &self,
         req: &MessagesRequest,
     ) -> Result<impl Stream<Item = Result<StreamEvent>> + use<>> {
-        let reservation = self.reserve(req).await?;
-        let body = with_stream(req, true);
+        let (reservation, max_tokens) = self.reserve(req).await?;
+        let body = outgoing(req, true, max_tokens);
         let bytes = self
             .http
             .post_stream(MESSAGES_PATH, &body, &req.required_betas())
@@ -96,8 +96,8 @@ impl MessagesClient {
     }
 
     pub async fn create_raw(&self, req: &MessagesRequest) -> Result<Value> {
-        let _reservation = self.reserve(req).await?;
-        let body = with_stream(req, false);
+        let (_reservation, max_tokens) = self.reserve(req).await?;
+        let body = outgoing(req, false, max_tokens);
         self.http
             .post_json(MESSAGES_PATH, &body, &req.required_betas())
             .await
@@ -107,8 +107,8 @@ impl MessagesClient {
         &self,
         req: &MessagesRequest,
     ) -> Result<impl Stream<Item = Result<Bytes>> + use<>> {
-        let _reservation = self.reserve(req).await?;
-        let body = with_stream(req, true);
+        let (_reservation, max_tokens) = self.reserve(req).await?;
+        let body = outgoing(req, true, max_tokens);
         self.http
             .post_stream(MESSAGES_PATH, &body, &req.required_betas())
             .await
@@ -118,9 +118,10 @@ impl MessagesClient {
         count_tokens_json(&self.http, req).await
     }
 
-    async fn reserve(&self, req: &MessagesRequest) -> Result<Reservation> {
+    async fn reserve(&self, req: &MessagesRequest) -> Result<(Reservation, u32)> {
         req.validate()?;
-        let output_only = cost::worst_case(req, 0, PricingMode::Standard)?;
+        let least = req.max_tokens.min(cost::MIN_CLAMPED_MAX_TOKENS);
+        let output_only = cost::worst_case_at(req, 0, PricingMode::Standard, least)?;
         if output_only > self.ledger.remaining() {
             return Err(SpendError::BudgetExceeded {
                 cap: self.ledger.limit().cap,
@@ -130,8 +131,20 @@ impl MessagesClient {
             .into());
         }
         let counted = count_input_tokens(&self.http, req).await?;
-        let worst = cost::worst_case(req, cost::input_ceiling(counted), PricingMode::Standard)?;
-        Ok(self.ledger.reserve(worst)?)
+        let ceiling = cost::input_ceiling(counted);
+        let max_tokens =
+            cost::fitting_max_tokens(req, ceiling, PricingMode::Standard, self.ledger.headroom())?
+                .unwrap_or(req.max_tokens);
+        if max_tokens < req.max_tokens {
+            tracing::debug!(
+                model = req.model.as_str(),
+                requested = req.max_tokens,
+                clamped = max_tokens,
+                "max_tokens lowered so the worst case fits the remaining budget"
+            );
+        }
+        let worst = cost::worst_case_at(req, ceiling, PricingMode::Standard, max_tokens)?;
+        Ok((self.ledger.reserve(worst)?, max_tokens))
     }
 }
 
@@ -212,8 +225,9 @@ fn count_tokens_body(req: &MessagesRequest) -> Result<Value> {
     Ok(body)
 }
 
-fn with_stream(req: &MessagesRequest, on: bool) -> MessagesRequest {
+fn outgoing(req: &MessagesRequest, on: bool, max_tokens: u32) -> MessagesRequest {
     let mut r = req.clone();
     r.stream = on.then_some(true);
+    r.max_tokens = max_tokens;
     r
 }

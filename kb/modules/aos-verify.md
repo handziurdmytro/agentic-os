@@ -43,6 +43,10 @@ Seam: `Verifier` (verify) returning `Verdict {passed, checks, judge, reason, dec
   goal, each command with its tail, and `git status --short; git diff` (first 12 000 bytes). Pass
   only if every P(yes) >= threshold; a judge error fails with `judge unavailable`. `Risk::High`
   nodes use `high_risk`. `judge` names the decider; `decisions` carry cost for the kernel.
+  A judge answer refused with `Spend(BudgetExceeded)` (the ledger cannot afford the call; the
+  refusal happens before I/O) fails the verdict with reason `JUDGE_SKIPPED_BUDGET`
+  "verify commands passed; judge skipped: budget". No judge configured (`--judge none`) passes on
+  the commands alone. (test: src/lib.rs::tests::judge_refused_by_the_budget_is_skipped_and_not_verified, 2026-12-14)
   (test: src/lib.rs::tests::judge_asks_one_question_per_acceptance_item, judge_below_threshold_fails_and_high_risk_uses_other_decider)
 - Second opinion (`with_second_opinion(decider)`): an `accept-<n>` answer with P(yes) in `UNCERTAIN_BAND` [0.35, 0.65] is asked again of the second decider, whose P(yes) decides; both decisions are kept (costs counted), the reason shows both. A second-opinion error keeps the first answer. Never for `Risk::High` (already a model judge). aos-cli sets Haiku (low effort) as second opinion when the judge is Jev. (test: src/lib.rs::tests::uncertain_answer_is_settled_by_the_second_opinion, src/lib.rs::tests::confident_or_high_risk_answers_skip_the_second_opinion)
 - A failed verdict always has a non-empty reason.

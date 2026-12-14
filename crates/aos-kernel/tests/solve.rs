@@ -1156,7 +1156,15 @@ fn tight_for_low_effort(c: &ModelChoice) -> MicroUsd {
 #[tokio::test]
 async fn attempt_over_its_own_cap_fails_and_the_next_rung_runs() {
     let f = fake();
-    f.push(text(&plan(vec![node("a", &[], 1, "true")]), 0));
+    f.push(text(
+        &plan(vec![node(
+            "a",
+            &[],
+            1,
+            "test -f once || { touch once; exit 1; }",
+        )]),
+        0,
+    ));
     f.push(text("second rung", 100));
     let l = ledger(5_000_000);
     let metered = Arc::new(Metered {
@@ -1181,9 +1189,12 @@ async fn attempt_over_its_own_cap_fails_and_the_next_rung_runs() {
     let attempts = &out.nodes[0].attempts;
     assert_eq!(attempts.len(), 2);
     assert!(!attempts[0].passed && attempts[1].passed);
-    assert_eq!(
-        attempts[0].reason,
-        "attempt budget exceeded ($0.0000 of $0.0005)"
+    assert!(
+        attempts[0].reason.starts_with(
+            "attempt budget exceeded ($0.0000 of $0.0005); verify command `test -f once"
+        ),
+        "{}",
+        attempts[0].reason
     );
     assert_eq!(attempts[1].model, "claude-haiku-5-5");
     assert_eq!(attempts[1].effort, Some(Effort::High));
@@ -1202,6 +1213,130 @@ async fn attempt_over_its_own_cap_fails_and_the_next_rung_runs() {
         .collect();
     assert_eq!(facts, [(false, false, 500), (true, false, 50_000)]);
     assert_eq!(l.charged(), MicroUsd(100));
+}
+
+fn own_cap_opts(request: &str) -> SolveOpts {
+    let mut opts = SolveOpts::new(RequestId::new(request).unwrap());
+    opts.expected_cost = tight_for_low_effort;
+    opts.attempt_multiplier = 1;
+    opts.attempt_input_tokens = 0;
+    opts.context_budgets = no_context_budget();
+    opts.max_output_tokens = 1;
+    opts
+}
+
+fn attempt_facts(events: &[EventKind]) -> Vec<(bool, bool, u64)> {
+    events
+        .iter()
+        .filter_map(|k| match k {
+            EventKind::AttemptRecorded {
+                passed,
+                interrupted,
+                budget,
+                ..
+            } => Some((*passed, *interrupted, budget.0)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn budget_stopped_attempt_whose_verify_passes_is_verified() {
+    let f = fake();
+    f.push(text(&plan(vec![node("a", &[], 1, "true")]), 0));
+    let l = ledger(5_000_000);
+    let metered = Arc::new(Metered {
+        inner: f.clone(),
+        ledger: l.clone(),
+        worst: MicroUsd(1000),
+    });
+    let h = harness(metered, l.clone()).await;
+    let out = h
+        .kernel
+        .solve(
+            "build the thing",
+            &h.workdir,
+            own_cap_opts("req-own-ok"),
+            &|_| {},
+        )
+        .await
+        .unwrap();
+    assert!(out.verified, "{out:?}");
+    assert_eq!(out.status, SolveStatus::Verified);
+    let attempts = &out.nodes[0].attempts;
+    assert_eq!(attempts.len(), 1);
+    assert!(attempts[0].passed);
+    assert_eq!(
+        attempts[0].reason,
+        "attempt budget exceeded ($0.0000 of $0.0005); verify passed"
+    );
+    let events = recorded(&h, "req-own-ok").await;
+    assert_eq!(attempt_facts(&events), [(true, false, 500)]);
+    assert_eq!(l.charged(), MicroUsd(0));
+}
+
+#[tokio::test]
+async fn request_cap_stop_whose_verify_passes_is_verified() {
+    let f = fake();
+    f.push(text(&plan(vec![node("a", &[], 1, "true")]), 500));
+    let l = ledger(1400);
+    let metered = Arc::new(Metered {
+        inner: f.clone(),
+        ledger: l.clone(),
+        worst: MicroUsd(1000),
+    });
+    let h = harness(metered, l).await;
+    let (out, _) = solve_cheap(&h, "req-req-ok").await;
+    assert!(out.verified, "{out:?}");
+    let attempts = &out.nodes[0].attempts;
+    assert_eq!(attempts.len(), 1);
+    assert_eq!(
+        attempts[0].reason,
+        "the request spend cap was reached during an attempt; verify passed"
+    );
+    let events = recorded(&h, "req-req-ok").await;
+    let facts = attempt_facts(&events);
+    assert_eq!(facts.len(), 1);
+    assert!(facts[0].0 && !facts[0].1);
+}
+
+#[tokio::test]
+async fn judge_skipped_for_budget_after_a_budget_stop_is_not_verified() {
+    let f = fake();
+    f.push(text(&plan(vec![node("a", &[], 1, "true")]), 0));
+    f.push(text("second rung", 100));
+    f.push(text("third rung", 100));
+    let l = ledger(5_000_000);
+    let metered = Arc::new(Metered {
+        inner: f.clone(),
+        ledger: l.clone(),
+        worst: MicroUsd(1000),
+    });
+    let poor: Arc<dyn aos_model::Decider> = Arc::new(FakeDecider::new("poor", |_| {
+        Err(aos_model::Error::Spend(
+            aos_model::SpendError::BudgetExceeded {
+                cap: MicroUsd(1),
+                spent: MicroUsd(1),
+                requested: MicroUsd(1),
+            },
+        ))
+    }));
+    let h = harness_with(metered, l, Some(poor)).await;
+    let mut opts = own_cap_opts("req-own-judge");
+    opts.replan = false;
+    let out = h
+        .kernel
+        .solve("build the thing", &h.workdir, opts, &|_| {})
+        .await
+        .unwrap();
+    assert!(!out.verified, "{out:?}");
+    let attempts = &out.nodes[0].attempts;
+    assert!(attempts.len() > 1, "{attempts:?}");
+    assert!(!attempts[0].passed);
+    assert_eq!(
+        attempts[0].reason,
+        "attempt budget exceeded ($0.0000 of $0.0005); verify commands passed; judge skipped: budget"
+    );
 }
 
 #[tokio::test]

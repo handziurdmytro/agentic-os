@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use aos_core::{BoxFuture, TaskNode};
 use aos_harness::approval::{ApprovalRequest, Approver};
-use aos_model::{Decider, Decision, DecisionValue, Question};
+use aos_model::{Decider, Decision, DecisionValue, Question, SpendError};
 use aos_sandbox::{ExecRequest, Sandbox, SandboxId};
 use aos_tools::{Risk, shell_policy};
 use serde::{Deserialize, Serialize};
@@ -24,6 +24,7 @@ pub const DEFAULT_TIMEOUT_SECS: u64 = 300;
 pub const DEFAULT_JUDGE_THRESHOLD: f64 = 0.5;
 pub const UNCERTAIN_BAND: (f64, f64) = (0.35, 0.65);
 pub const FORMAT_COMMAND: &str = "cargo fmt";
+pub const JUDGE_SKIPPED_BUDGET: &str = "verify commands passed; judge skipped: budget";
 const TAIL_BYTES: usize = 2048;
 
 fn p_yes(d: &Decision) -> f64 {
@@ -198,6 +199,7 @@ impl CommandVerifier {
             .filter(|_| node.risk != aos_core::Risk::High);
         let mut decisions = Vec::with_capacity(answers.len());
         let mut failed = Vec::new();
+        let mut unaffordable = false;
         for ((q, item), answer) in questions.iter().zip(&node.acceptance).zip(answers) {
             match answer {
                 Ok(d) => {
@@ -221,16 +223,21 @@ impl CommandVerifier {
                         failed.push(format!("{} ({item}): {note}", q.name));
                     }
                 }
+                Err(aos_model::Error::Spend(SpendError::BudgetExceeded { .. })) => {
+                    unaffordable = true;
+                }
                 Err(e) => failed.push(format!("{} ({item}): judge unavailable: {e}", q.name)),
             }
         }
-        let passed = failed.is_empty();
+        let passed = failed.is_empty() && !unaffordable;
         Ok(Verdict {
             passed,
             checks,
             judge: Some(decider.name().to_owned()),
             reason: if passed {
                 String::new()
+            } else if unaffordable {
+                JUDGE_SKIPPED_BUDGET.to_owned()
             } else {
                 format!("the judge rejected: {}", failed.join("; "))
             },
@@ -630,6 +637,24 @@ mod tests {
         let verdict = v.verify(&node(&["false"]), &id).await.unwrap();
         assert!(!verdict.passed);
         assert_eq!(broken.questions().len(), before);
+    }
+
+    #[tokio::test]
+    async fn judge_refused_by_the_budget_is_skipped_and_not_verified() {
+        let (_dir, v, id) = setup().await;
+        let poor = Arc::new(aos_model::decide::FakeDecider::new("poor", |_| {
+            Err(aos_model::Error::Spend(SpendError::BudgetExceeded {
+                cap: aos_core::MicroUsd(10),
+                spent: aos_core::MicroUsd(10),
+                requested: aos_core::MicroUsd(5),
+            }))
+        }));
+        let v = v.with_judge(poor.clone(), DEFAULT_JUDGE_THRESHOLD, poor);
+        let verdict = v.verify(&node(&["true"]), &id).await.unwrap();
+        assert!(!verdict.passed);
+        assert_eq!(verdict.reason, JUDGE_SKIPPED_BUDGET);
+        assert_eq!(verdict.checks.len(), 1);
+        assert!(verdict.checks[0].passed);
     }
 
     #[tokio::test]

@@ -92,6 +92,8 @@ pub const COMPLEXITY_LEVELS: [&str; 5] = [
 
 const MAX_TAIL_EVIDENCE_BYTES: usize = 8_000;
 
+const REQUEST_CAP_STOP: &str = "the request spend cap was reached during an attempt";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SolveStatus {
@@ -332,6 +334,14 @@ pub fn attempt_cap(
             .saturating_mul(opts.attempt_multiplier),
     );
     worst.max(typical).min(remaining)
+}
+
+fn after_budget_stop(stop: &str, verdict: &str) -> String {
+    if verdict.is_empty() {
+        format!("{stop}; verify passed")
+    } else {
+        format!("{stop}; {verdict}")
+    }
 }
 
 fn usd(cost: MicroUsd) -> String {
@@ -1567,22 +1577,26 @@ impl Run<'_> {
             cost: MicroUsd(0),
             reason: String::new(),
         };
+        let mut budget_stop = None;
+        let mut request_stop = false;
         let early = match run {
             Ok(out) => {
                 result.cost = out.spend.cost;
                 match out.reason {
                     RunEndReason::Cancelled => Some(Stop::Cancelled),
                     RunEndReason::BudgetExceeded if own_cap_hit => {
-                        result.reason = format!(
+                        budget_stop = Some(format!(
                             "attempt budget exceeded ({} of {})",
                             usd(attempt_spent),
                             usd(cap)
-                        );
+                        ));
                         None
                     }
-                    RunEndReason::BudgetExceeded => Some(Stop::Budget(
-                        "the request spend cap was reached during an attempt".to_owned(),
-                    )),
+                    RunEndReason::BudgetExceeded => {
+                        request_stop = true;
+                        budget_stop = Some(REQUEST_CAP_STOP.to_owned());
+                        None
+                    }
                     _ => None,
                 }
             }
@@ -1663,6 +1677,11 @@ impl Run<'_> {
         } else {
             false
         };
+        if request_stop && !verdict {
+            result.reason = after_budget_stop(REQUEST_CAP_STOP, &result.reason);
+            self.record(&node.id, result, &tag, true).await?;
+            return Err(Stop::Budget(REQUEST_CAP_STOP.to_owned()));
+        }
         if verdict && let (Some(lanes), Some(place)) = (&self.lanes, slot.place) {
             match lanes.merge(place).await {
                 Ok(files) => {
@@ -1675,6 +1694,9 @@ impl Run<'_> {
                     result.reason = why;
                 }
             }
+        }
+        if let Some(stop) = &budget_stop {
+            result.reason = after_budget_stop(stop, &result.reason);
         }
         self.emit(
             Some(node.id.clone()),

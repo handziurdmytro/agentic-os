@@ -19,7 +19,9 @@ use futures_util::FutureExt;
 use serde::{Deserialize, Serialize};
 
 use crate::scope_guard::WorkdirSnapshot;
-use crate::{AgentFactory, AttemptEnv, Error, Result, WorktreeDeps, now_ms, parallel, usd};
+use crate::{
+    AgentFactory, AttemptEnv, Error, Result, WorktreeDeps, after_budget_stop, now_ms, parallel, usd,
+};
 
 pub const ATTEMPTS_SUBJECT: &str = "aos.attempts";
 
@@ -499,16 +501,17 @@ impl LocalRunner {
                 agent.start(spec, &quiet).await
             }
         };
+        let mut budget_stop = None;
         match run {
             Ok(out) => {
                 report.cost = out.spend.cost;
                 match out.reason {
                     RunEndReason::BudgetExceeded => {
-                        report.reason = format!(
+                        budget_stop = Some(format!(
                             "attempt budget exceeded ({} of {})",
                             usd(ledger.charged()),
                             usd(ledger.limit().cap)
-                        );
+                        ));
                     }
                     RunEndReason::Cancelled => report.reason = "cancelled".to_owned(),
                     _ => {}
@@ -527,6 +530,9 @@ impl LocalRunner {
             };
         }
         if !report.reason.is_empty() {
+            if let Some(stop) = &budget_stop {
+                report.reason = after_budget_stop(stop, &report.reason);
+            }
             return Ok(report);
         }
         if job.rust_gate {
@@ -558,6 +564,9 @@ impl LocalRunner {
                     report.reason = format!("cannot compute the patch: {e}");
                 }
             }
+        }
+        if let Some(stop) = &budget_stop {
+            report.reason = after_budget_stop(stop, &report.reason);
         }
         Ok(report)
     }

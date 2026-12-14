@@ -605,3 +605,126 @@ async fn stream_to_message_settles() {
     c.stream_to_message(&request()).await.unwrap();
     assert_eq!(ledger.charged(), text_usage_cost());
 }
+
+fn long_request() -> MessagesRequest {
+    MessagesRequest::builder(Model::Sonnet55, 16_000)
+        .message(user("hi"))
+        .build()
+        .unwrap()
+}
+
+fn worst_at(req: &MessagesRequest, max_tokens: u32) -> MicroUsd {
+    let mut r = req.clone();
+    r.max_tokens = max_tokens;
+    full_worst(&r)
+}
+
+fn without_max_tokens(mut body: Value) -> Value {
+    if let Value::Object(map) = &mut body {
+        map.remove("max_tokens");
+        map.remove("stream");
+    }
+    body
+}
+
+#[tokio::test]
+async fn call_over_the_budget_is_sent_with_lowered_max_tokens() {
+    let server = MockServer::start().await;
+    mount_count_tokens(&server).await;
+    mount_messages(&server, text_response()).await;
+    let req = long_request();
+    let ledger = ledger(worst_at(&req, 8_000).0, 1_000);
+    let resp = client_with(&server, Arc::clone(&ledger), 0, "sk-test")
+        .create(&req)
+        .await
+        .unwrap();
+    let sent = requests_to(&server, MESSAGES).await;
+    assert_eq!(sent.len(), 1);
+    let body = sent_body(&sent[0]);
+    assert_eq!(body["max_tokens"], 8_000);
+    assert_eq!(
+        without_max_tokens(body),
+        without_max_tokens(serde_json::to_value(&req).unwrap())
+    );
+    let actual = cost::cost(&Model::Sonnet55, &resp.usage, PricingMode::Standard).unwrap();
+    assert_eq!(ledger.charged(), actual);
+}
+
+#[tokio::test]
+async fn attempt_scope_lowers_max_tokens_and_settles_on_usage() {
+    let server = MockServer::start().await;
+    mount_count_tokens(&server).await;
+    mount_messages(&server, text_response()).await;
+    let req = long_request();
+    let ledger = generous();
+    let scope = ledger.begin_attempt(worst_at(&req, 4_000));
+    let resp = client_with(&server, Arc::clone(&ledger), 0, "sk-test")
+        .create(&req)
+        .await
+        .unwrap();
+    let sent = requests_to(&server, MESSAGES).await;
+    assert_eq!(sent_body(&sent[0])["max_tokens"], 4_000);
+    let actual = cost::cost(&Model::Sonnet55, &resp.usage, PricingMode::Standard).unwrap();
+    assert_eq!(scope.charged(), actual);
+    assert!(!scope.cap_refused());
+}
+
+#[tokio::test]
+async fn call_whose_floor_does_not_fit_is_refused_before_the_message() {
+    let server = MockServer::start().await;
+    mount_count_tokens(&server).await;
+    mount_messages(&server, text_response()).await;
+    let req = long_request();
+    let floor = cost::MIN_CLAMPED_MAX_TOKENS;
+    let ledger = ledger(worst_at(&req, floor).0 - 1, 1_000);
+    let err = client_with(&server, Arc::clone(&ledger), 0, "sk-test")
+        .create(&req)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, Error::Spend(SpendError::BudgetExceeded { .. })),
+        "{err:?}"
+    );
+    let all = server.received_requests().await.unwrap();
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].url.path(), COUNT_TOKENS);
+    assert_eq!(ledger.charged(), MicroUsd(0));
+}
+
+#[tokio::test]
+async fn attempt_scope_refusal_below_the_floor_marks_the_scope() {
+    let server = MockServer::start().await;
+    mount_count_tokens(&server).await;
+    mount_messages(&server, text_response()).await;
+    let req = long_request();
+    let ledger = generous();
+    let scope = ledger.begin_attempt(worst_at(&req, cost::MIN_CLAMPED_MAX_TOKENS - 1));
+    let err = client_with(&server, Arc::clone(&ledger), 0, "sk-test")
+        .create(&req)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, Error::Spend(SpendError::BudgetExceeded { .. })),
+        "{err:?}"
+    );
+    assert!(scope.cap_refused());
+    assert!(requests_to(&server, MESSAGES).await.is_empty());
+}
+
+#[tokio::test]
+async fn floor_output_over_the_remaining_budget_sends_nothing() {
+    let server = MockServer::start().await;
+    let req = long_request();
+    let mut floor = req.clone();
+    floor.max_tokens = cost::MIN_CLAMPED_MAX_TOKENS;
+    let ledger = ledger(output_only(&floor).0 - 1, 1_000);
+    let err = client_with(&server, Arc::clone(&ledger), 0, "sk-test")
+        .create(&req)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, Error::Spend(SpendError::BudgetExceeded { .. })),
+        "{err:?}"
+    );
+    assert!(server.received_requests().await.unwrap().is_empty());
+}

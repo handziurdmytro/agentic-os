@@ -150,10 +150,47 @@ pub fn input_ceiling(counted: u64) -> u64 {
     counted.saturating_add(counted / 10).saturating_add(1_024)
 }
 
+pub const MIN_CLAMPED_MAX_TOKENS: u32 = 2_048;
+
 pub fn worst_case(
     req: &MessagesRequest,
     input_ceiling: u64,
     mode: PricingMode,
+) -> Result<MicroUsd> {
+    worst_case_at(req, input_ceiling, mode, req.max_tokens)
+}
+
+pub fn fitting_max_tokens(
+    req: &MessagesRequest,
+    input_ceiling: u64,
+    mode: PricingMode,
+    budget: MicroUsd,
+) -> Result<Option<u32>> {
+    let fits = |m: u32| worst_case_at(req, input_ceiling, mode, m).map(|w| w <= budget);
+    if fits(req.max_tokens)? {
+        return Ok(Some(req.max_tokens));
+    }
+    let floor = MIN_CLAMPED_MAX_TOKENS;
+    if req.max_tokens <= floor || !fits(floor)? {
+        return Ok(None);
+    }
+    let (mut lo, mut hi) = (floor, req.max_tokens);
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2;
+        if fits(mid)? {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    Ok(Some(lo))
+}
+
+pub(crate) fn worst_case_at(
+    req: &MessagesRequest,
+    input_ceiling: u64,
+    mode: PricingMode,
+    max_tokens: u32,
 ) -> Result<MicroUsd> {
     let advisors = req
         .tools
@@ -165,7 +202,7 @@ pub fn worst_case(
             "more than one advisor tool cannot be budgeted".to_owned(),
         ));
     }
-    let output = u64::from(req.max_tokens);
+    let output = u64::from(max_tokens);
     let mut executor_input = input_ceiling;
     let mut advisor_cost = 0u64;
     for tool in &req.tools {
@@ -431,6 +468,36 @@ mod tests {
             caching: None,
         }));
         r
+    }
+
+    fn at(r: &MessagesRequest, n: u64, m: u32) -> MicroUsd {
+        let mut c = r.clone();
+        c.max_tokens = m;
+        worst_case(&c, n, PricingMode::Standard).unwrap()
+    }
+
+    #[test]
+    fn fitting_max_tokens_is_the_largest_that_fits_above_the_floor() {
+        let fit = |r: &MessagesRequest, budget: MicroUsd| {
+            fitting_max_tokens(r, 10_000, PricingMode::Standard, budget).unwrap()
+        };
+        let r = req(Model::Sonnet55, 16_000);
+        assert_eq!(fit(&r, at(&r, 10_000, 16_000)), Some(16_000));
+        assert_eq!(fit(&r, MicroUsd(u64::MAX)), Some(16_000));
+        assert_eq!(fit(&r, at(&r, 10_000, 8_000)), Some(8_000));
+        assert_eq!(fit(&r, MicroUsd(at(&r, 10_000, 8_000).0 + 9)), Some(8_000));
+        assert_eq!(fit(&r, at(&r, 10_000, MIN_CLAMPED_MAX_TOKENS)), Some(2_048));
+        assert_eq!(
+            fit(&r, MicroUsd(at(&r, 10_000, MIN_CLAMPED_MAX_TOKENS).0 - 1)),
+            None
+        );
+        let small = req(Model::Sonnet55, 1_000);
+        assert_eq!(fit(&small, MicroUsd(at(&small, 10_000, 1_000).0 - 1)), None);
+        let advised = with_advisor(req(Model::Sonnet55, 16_000), Some(3), Some(2_048));
+        let budget = at(&advised, 10_000, 5_000);
+        let got = fit(&advised, budget).unwrap();
+        assert!(at(&advised, 10_000, got) <= budget);
+        assert!(at(&advised, 10_000, got + 1) > budget);
     }
 
     #[test]
