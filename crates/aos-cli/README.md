@@ -21,7 +21,7 @@ aos kb show <ID> [--workdir DIR] [--db PATH]
 aos kb path [--workdir DIR] [--db PATH]
 aos solve <REQUEST> --workdir <DIR> [--planner-model ID] [--judge jev|model|none] [--router policy|stats] [--no-context] [--no-librarian] [--db PATH]
         [--sandbox bwrap|none] [--ro-path PATH]... [--network] [--allow-cmd PREFIX]...
-        [--allow-mcp SERVER/TOOL]... [--allow-net HOST]... [--mcp-config PATH]
+        [--allow-mcp SERVER/TOOL]... [--allow-net HOST]... [--mcp-config PATH] [--parallel N]
 aos mcp list [--mcp-config PATH]
 aos solve --follow-up <REQUEST_ID> <MESSAGE> [same options, no --workdir]
 ```
@@ -153,6 +153,29 @@ task text lists them:
 follow-up body take the same lists as `allow_mcp` and `allow_net`. A malformed value is exit 2 or
 HTTP 400. MCP grants are enforced (next section); `--allow-net` is carried into each attempt but
 not enforced yet. Grants are not logged, so a follow-up must pass them again.
+
+### Parallel nodes
+
+`--parallel N` (1 to 8, default 1; `parallel` in the `POST /api/solve` and follow-up bodies, out of
+range = exit 2 or HTTP 400) runs up to N ready nodes at once (ADR-0026, proposed). With the default
+1 nothing changes: nodes run one at a time in the workdir.
+
+- N > 1 needs the workdir to be the top level of a git repository; otherwise the request runs
+  sequentially.
+- Two nodes run at the same time only if their `write` globs cannot overlap. A node without
+  `write` globs runs alone. Ties go to the planner's order.
+- Each attempt runs in its own detached git worktree under `<db dir>/worktrees/<request>/`, made
+  from a snapshot of the workdir as it is at that moment (uncommitted and untracked files
+  included, gitignored files not). Your branch, HEAD, index and refs are never changed.
+- When an attempt passes verification, its changes are applied to the workdir with `git apply`
+  (no commit, nothing staged), one node at a time. If the patch does not apply (for example you
+  edited the same file meanwhile), the attempt fails with `merge conflict: <files>` and the node
+  retries from a fresh snapshot. The request log shows each applied patch as `node_merged`.
+- Worktrees are removed after every attempt, on failure and on cancel too; leftovers of a crashed
+  run are removed by the next parallel solve.
+- Cost: gitignored build output such as `target/` is not copied, so every worktree builds from
+  scratch with its own target directory. N parallel cargo builds need about N times the disk and
+  memory of one; keep the default on small machines.
 
 ## MCP servers
 

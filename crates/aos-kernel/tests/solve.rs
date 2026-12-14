@@ -199,18 +199,19 @@ async fn build_full(
             confinement: Confinement::None,
             network: false,
             max_memory_bytes: None,
+            worktree: None,
         })
         .await
         .unwrap();
     let log = Arc::new(MemoryEventLog::default());
     let agent_log: Arc<dyn EventLog> = log.clone();
     let agent_provider = provider.clone();
-    let ctx = ToolContext {
-        sandbox: id.clone(),
-        root: dir.path().to_path_buf(),
-        caps: None,
-    };
-    let agents: aos_kernel::AgentFactory = Arc::new(move |_: &aos_core::CapabilitySet| {
+    let agents: aos_kernel::AgentFactory = Arc::new(move |env: &aos_kernel::AttemptEnv<'_>| {
+        let ctx = ToolContext {
+            sandbox: env.sandbox.clone(),
+            root: env.root.to_path_buf(),
+            caps: None,
+        };
         let tools: Vec<Arc<dyn Tool>> = if fs_tools {
             let tracker = Arc::new(ReadTracker::new());
             vec![

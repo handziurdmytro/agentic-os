@@ -150,6 +150,7 @@ async fn dispatch(cli: Cli) -> Result<i32, Failure> {
                 context: !a.no_context,
                 librarian: !a.no_librarian,
                 granted: solve::granted(&a.allow_mcp, &a.allow_net)?,
+                parallel: usize::from(a.parallel),
             };
             solve::solve_with(opts, &cfg, deps, &db, &mut out).await?
         }

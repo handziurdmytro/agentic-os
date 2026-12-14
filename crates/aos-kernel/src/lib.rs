@@ -1,9 +1,13 @@
 #![forbid(unsafe_code)]
 
+mod parallel;
 mod scope_guard;
 
+pub use parallel::{MAX_PARALLEL, scopes_may_overlap};
+
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use aos_context::{ContextAssembler, ContextPack, ContextQuery};
@@ -20,9 +24,11 @@ use aos_model::{
 };
 use aos_planner::{PlanRequest, Planner, ReplanRequest};
 use aos_router::{RouteInput, RouteReason, RouteSource, Router, model_id};
-use aos_sandbox::SandboxId;
+use aos_sandbox::{Sandbox, SandboxId, SandboxSpec};
 use aos_store::EventLog;
 use aos_verify::{CheckResult, Verdict, Verifier};
+use futures_util::StreamExt;
+use futures_util::stream::FuturesUnordered;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, thiserror::Error)]
@@ -164,8 +170,21 @@ pub enum Progress<'a> {
 
 pub type Observer<'a> = &'a (dyn Fn(Progress<'_>) + Send + Sync);
 
+pub struct AttemptEnv<'a> {
+    pub caps: &'a CapabilitySet,
+    pub sandbox: &'a SandboxId,
+    pub root: &'a Path,
+}
+
 pub type AgentFactory =
-    Arc<dyn Fn(&CapabilitySet) -> std::result::Result<AgentLoop, String> + Send + Sync>;
+    Arc<dyn Fn(&AttemptEnv<'_>) -> std::result::Result<AgentLoop, String> + Send + Sync>;
+
+#[derive(Clone)]
+pub struct WorktreeDeps {
+    pub sandbox: Arc<dyn Sandbox>,
+    pub spec: SandboxSpec,
+    pub dir: PathBuf,
+}
 
 pub struct KernelDeps {
     pub planner: Arc<dyn Planner>,
@@ -230,6 +249,7 @@ pub struct SolveOpts {
     pub attempt_input_tokens: u64,
     pub context_budgets: ContextBudgets,
     pub granted: CapabilitySet,
+    pub parallel: usize,
 }
 
 pub const ATTEMPT_MULTIPLIER: u64 = 3;
@@ -331,6 +351,7 @@ impl SolveOpts {
             attempt_input_tokens: ATTEMPT_INPUT_TOKENS,
             context_budgets: ContextBudgets::default(),
             granted: CapabilitySet::default(),
+            parallel: 1,
         }
     }
 }
@@ -339,6 +360,7 @@ pub struct LocalKernel {
     deps: KernelDeps,
     decider: Option<Arc<dyn Decider>>,
     librarian: Option<Arc<dyn Librarian>>,
+    worktrees: Option<WorktreeDeps>,
 }
 
 enum Stop {
@@ -371,13 +393,29 @@ struct Run<'a> {
     observer: Observer<'a>,
     decider: Option<Arc<dyn Decider>>,
     session: SessionId,
-    seq: u64,
-    outcome: SolveOutcome,
+    seq: tokio::sync::Mutex<u64>,
+    outcome: Mutex<SolveOutcome>,
     earlier: BTreeSet<NodeId>,
     earlier_passed: BTreeSet<NodeId>,
     librarian: Option<Arc<dyn Librarian>>,
     round_start: usize,
     round_kinds: BTreeMap<NodeId, String>,
+    worktrees: Option<&'a WorktreeDeps>,
+    cancel: CancelToken,
+    lanes: Option<parallel::Lanes>,
+}
+
+struct Slot<'a> {
+    sandbox: &'a SandboxId,
+    root: &'a Path,
+    place: Option<&'a parallel::Place>,
+}
+
+struct Plan {
+    cap: MicroUsd,
+    remaining: MicroUsd,
+    tag: AttemptTag,
+    rust_gate: bool,
 }
 
 struct AttemptTag {
@@ -728,41 +766,51 @@ fn task_text(
 }
 
 impl Run<'_> {
-    async fn emit(&mut self, node: Option<NodeId>, kind: EventKind) -> Result<()> {
+    fn out(&self) -> MutexGuard<'_, SolveOutcome> {
+        self.outcome.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn add_cost(&self, cost: MicroUsd) {
+        let mut o = self.out();
+        o.cost = o.cost.saturating_add(cost);
+    }
+
+    async fn emit(&self, node: Option<NodeId>, kind: EventKind) -> Result<()> {
+        let mut seq = self.seq.lock().await;
         let event = Event {
             session: self.session.clone(),
-            seq: self.seq,
+            seq: *seq,
             at_unix_ms: now_ms(),
             node,
             kind,
         };
         self.deps.log.append(vec![event.clone()]).await?;
-        self.seq += 1;
+        *seq += 1;
         (self.observer)(Progress::Event(&event));
         Ok(())
     }
 
     async fn ask(
-        &mut self,
+        &self,
         q: &Question,
     ) -> std::result::Result<Option<aos_model::Result<Decision>>, Stop> {
         let Some(decider) = self.decider.clone() else {
             return Ok(None);
         };
-        let cancel = self.opts.cancel.clone();
+        let cancel = self.cancel.clone();
         let decided = tokio::select! {
             biased;
             () = cancel.cancelled() => return Err(Stop::Cancelled),
             d = decider.decide(q) => d,
         };
         if let Ok(d) = &decided {
-            self.outcome.cost = self.outcome.cost.saturating_add(d.cost);
+            self.add_cost(d.cost);
         }
         Ok(Some(decided))
     }
 
     async fn log_decision(
-        &mut self,
+        &self,
         node: &NodeId,
         q: &Question,
         decided: &aos_model::Result<Decision>,
@@ -803,10 +851,7 @@ impl Run<'_> {
         .await
     }
 
-    async fn checked_complexity(
-        &mut self,
-        node: &TaskNode,
-    ) -> std::result::Result<Complexity, Stop> {
+    async fn checked_complexity(&self, node: &TaskNode) -> std::result::Result<Complexity, Stop> {
         let planner = node.complexity;
         if planner.get() >= 4 {
             return Ok(planner);
@@ -833,7 +878,7 @@ impl Run<'_> {
     }
 
     async fn wants_replan(
-        &mut self,
+        &self,
         node: &TaskNode,
         tried: &Tried,
     ) -> std::result::Result<bool, Stop> {
@@ -860,10 +905,12 @@ impl Run<'_> {
             ),
             Err(Stop::Failed(d)) => (SolveStatus::Failed, RunEndReason::Error, Some(d)),
         };
-        self.outcome.status = status;
-        self.outcome.verified =
-            status == SolveStatus::Verified && self.outcome.counted().all(|n| n.passed);
-        self.outcome.detail = detail.clone();
+        {
+            let mut o = self.out();
+            o.status = status;
+            o.verified = status == SolveStatus::Verified && o.counted().all(|n| n.passed);
+            o.detail = detail.clone();
+        }
         if matches!(reason, RunEndReason::Completed | RunEndReason::Error) {
             self.lessons(reason == RunEndReason::Error).await;
         }
@@ -872,23 +919,24 @@ impl Run<'_> {
             .await;
         self.publish();
         ended?;
-        Ok(self.outcome)
+        Ok(self.outcome.into_inner().unwrap_or_else(|e| e.into_inner()))
     }
 
     fn publish(&self) {
-        (self.observer)(Progress::Outcome(&self.outcome));
+        let o = self.out();
+        (self.observer)(Progress::Outcome(&o));
     }
 
     fn add_round_nodes(&mut self, graph: &TaskGraph) {
-        self.outcome.add_nodes(graph);
+        self.out().add_nodes(graph);
         for n in &graph.nodes {
             self.round_kinds.insert(n.id.clone(), n.kind.clone());
         }
     }
 
     fn lesson_input(&self) -> LessonInput {
-        let nodes = self
-            .outcome
+        let o = self.out();
+        let nodes = o
             .nodes
             .iter()
             .skip(self.round_start)
@@ -940,7 +988,7 @@ impl Run<'_> {
                 ..LessonReport::default()
             }),
         };
-        self.outcome.cost = self.outcome.cost.saturating_add(report.cost);
+        self.add_cost(report.cost);
         let _ = self
             .emit(
                 None,
@@ -956,7 +1004,7 @@ impl Run<'_> {
     }
 
     fn check_stop(&self) -> std::result::Result<(), Stop> {
-        if self.opts.cancel.is_cancelled() {
+        if self.cancel.is_cancelled() {
             return Err(Stop::Cancelled);
         }
         if self.deps.ledger.remaining().0 == 0 {
@@ -979,15 +1027,39 @@ impl Run<'_> {
         }
     }
 
+    async fn drive_all(&mut self) -> std::result::Result<(), Stop> {
+        if let Some(w) = self.worktrees {
+            self.lanes =
+                parallel::Lanes::open(w, self.workdir, &self.opts.request, self.opts.parallel)
+                    .await;
+        }
+        if self.lanes.is_some() {
+            self.cancel = CancelToken::default();
+        }
+        let user = self.opts.cancel.clone();
+        let inner = self.cancel.clone();
+        let forward = async move {
+            user.cancelled().await;
+            inner.cancel();
+            std::future::pending::<()>().await;
+        };
+        let result = tokio::select! {
+            r = self.drive() => r,
+            () = forward => Err(Stop::Cancelled),
+        };
+        self.lanes = None;
+        result
+    }
+
     async fn drive(&mut self) -> std::result::Result<(), Stop> {
         self.check_stop()?;
-        let cancel = self.opts.cancel.clone();
+        let cancel = self.cancel.clone();
         let planned = tokio::select! {
             biased;
             () = cancel.cancelled() => return Err(Stop::Cancelled),
             p = self.deps.planner.plan(self.plan_request()) => p.map_err(Error::from)?,
         };
-        self.outcome.cost = self.outcome.cost.saturating_add(planned.cost);
+        self.add_cost(planned.cost);
         let mut graph = planned.graph;
         let valid = check_plan(&graph, &self.earlier, &self.earlier_passed);
         self.emit(
@@ -997,63 +1069,142 @@ impl Run<'_> {
         .await?;
         valid.map_err(|issues| Stop::Failed(format!("invalid plan: {}", issues.join("; "))))?;
         self.add_round_nodes(&graph);
-        self.outcome.status = SolveStatus::Running;
+        self.out().status = SolveStatus::Running;
         self.publish();
         let mut done: BTreeSet<NodeId> = self.earlier_passed.clone();
         let mut replanned = false;
-        while let Some(node) = graph.ready(&done).first().map(|n| (*n).clone()) {
+        loop {
+            let failed = match self.lanes.as_ref().map(|l| l.width) {
+                Some(width) => {
+                    self.run_parallel(&graph, &mut done, replanned, width)
+                        .await?
+                }
+                None => self.run_sequential(&graph, &mut done, replanned).await?,
+            };
+            let Some((failed, reason)) = failed else {
+                return Ok(());
+            };
+            if replanned {
+                return Err(Stop::Failed(format!(
+                    "node {failed} failed after re-planning: {reason}"
+                )));
+            }
+            replanned = true;
+            self.check_stop()?;
+            let request = ReplanRequest {
+                plan: self.plan_request(),
+                graph: graph.clone(),
+                passed: done.iter().cloned().collect(),
+                failed,
+                reason,
+            };
+            let plan = tokio::select! {
+                biased;
+                () = cancel.cancelled() => return Err(Stop::Cancelled),
+                p = self.deps.planner.replan(request) => p.map_err(Error::from)?,
+            };
+            self.add_cost(plan.cost);
+            let taken: BTreeSet<NodeId> = done.union(&self.earlier).cloned().collect();
+            let valid = check_plan(&plan.graph, &taken, &done);
+            self.emit(
+                None,
+                planned_event(&plan.graph, plan.cost, true, valid.is_ok()),
+            )
+            .await?;
+            valid.map_err(|issues| {
+                Stop::Failed(format!("invalid re-plan: {}", issues.join("; ")))
+            })?;
+            for n in &mut self.out().nodes {
+                if !n.passed {
+                    n.replaced = true;
+                }
+            }
+            graph = plan.graph;
+            self.add_round_nodes(&graph);
+            self.publish();
+        }
+    }
+
+    async fn run_sequential(
+        &self,
+        graph: &TaskGraph,
+        done: &mut BTreeSet<NodeId>,
+        replanned: bool,
+    ) -> std::result::Result<Option<(NodeId, String)>, Stop> {
+        while let Some(node) = graph.ready(done).first().map(|n| (*n).clone()) {
             match self.run_node(&node, replanned).await? {
                 NodeEnd::Passed => {
                     done.insert(node.id.clone());
                 }
-                NodeEnd::Failed(reason) => {
-                    if replanned {
-                        return Err(Stop::Failed(format!(
-                            "node {} failed after re-planning: {reason}",
-                            node.id
-                        )));
+                NodeEnd::Failed(reason) => return Ok(Some((node.id, reason))),
+            }
+        }
+        Ok(None)
+    }
+
+    async fn run_parallel(
+        &self,
+        graph: &TaskGraph,
+        done: &mut BTreeSet<NodeId>,
+        replanned: bool,
+        width: usize,
+    ) -> std::result::Result<Option<(NodeId, String)>, Stop> {
+        let mut running = FuturesUnordered::new();
+        let mut active: Vec<(NodeId, Vec<String>)> = Vec::new();
+        let mut started: BTreeSet<NodeId> = BTreeSet::new();
+        let mut failed: Option<(NodeId, String)> = None;
+        let mut stop: Option<Stop> = None;
+        loop {
+            if stop.is_none() && failed.is_none() {
+                for node in graph.ready(done) {
+                    if active.len() >= width {
+                        break;
                     }
-                    replanned = true;
-                    self.check_stop()?;
-                    let request = ReplanRequest {
-                        plan: self.plan_request(),
-                        graph: graph.clone(),
-                        passed: done.iter().cloned().collect(),
-                        failed: node.id.clone(),
-                        reason: reason.clone(),
-                    };
-                    let plan = tokio::select! {
-                        biased;
-                        () = cancel.cancelled() => return Err(Stop::Cancelled),
-                        p = self.deps.planner.replan(request) => p.map_err(Error::from)?,
-                    };
-                    self.outcome.cost = self.outcome.cost.saturating_add(plan.cost);
-                    let taken: BTreeSet<NodeId> = done.union(&self.earlier).cloned().collect();
-                    let valid = check_plan(&plan.graph, &taken, &done);
-                    self.emit(
-                        None,
-                        planned_event(&plan.graph, plan.cost, true, valid.is_ok()),
-                    )
-                    .await?;
-                    valid.map_err(|issues| {
-                        Stop::Failed(format!("invalid re-plan: {}", issues.join("; ")))
-                    })?;
-                    for n in &mut self.outcome.nodes {
-                        if !n.passed {
-                            n.replaced = true;
-                        }
+                    if started.contains(&node.id)
+                        || active
+                            .iter()
+                            .any(|(_, w)| scopes_may_overlap(w, &node.scope.write))
+                    {
+                        continue;
                     }
-                    graph = plan.graph;
-                    self.add_round_nodes(&graph);
-                    self.publish();
+                    started.insert(node.id.clone());
+                    active.push((node.id.clone(), node.scope.write.clone()));
+                    let node = node.clone();
+                    running.push(async move {
+                        let end = self.run_node(&node, replanned).await;
+                        (node.id, end)
+                    });
+                }
+            }
+            let Some((id, end)) = running.next().await else {
+                break;
+            };
+            active.retain(|(a, _)| a != &id);
+            match end {
+                Ok(NodeEnd::Passed) => {
+                    done.insert(id);
+                }
+                Ok(NodeEnd::Failed(reason)) => {
+                    if failed.is_none() {
+                        failed = Some((id, reason));
+                    }
+                }
+                Err(s) => {
+                    if stop.is_none() {
+                        stop = Some(s);
+                        self.cancel.cancel();
+                    }
                 }
             }
         }
-        Ok(())
+        match stop {
+            Some(s) => Err(s),
+            None => Ok(failed),
+        }
     }
 
     async fn run_node(
-        &mut self,
+        &self,
         node: &TaskNode,
         replanned: bool,
     ) -> std::result::Result<NodeEnd, Stop> {
@@ -1159,7 +1310,7 @@ impl Run<'_> {
     }
 
     async fn attempt(
-        &mut self,
+        &self,
         node: &TaskNode,
         attempt: usize,
         choice: ModelChoice,
@@ -1196,8 +1347,59 @@ impl Run<'_> {
             },
         )
         .await?;
+        let plan = Plan {
+            cap,
+            remaining,
+            tag,
+            rust_gate,
+        };
+        let Some(lanes) = &self.lanes else {
+            let slot = Slot {
+                sandbox: &self.deps.sandbox,
+                root: Path::new(self.workdir),
+                place: None,
+            };
+            return self
+                .attempt_in(node, attempt, choice, previous, plan, slot)
+                .await;
+        };
+        let place = lanes.enter(&node.id, attempt).await.map_err(|e| {
+            Stop::Failed(format!(
+                "cannot prepare a worktree for node {}: {e}",
+                node.id
+            ))
+        })?;
+        let slot = Slot {
+            sandbox: &place.sandbox,
+            root: &place.root,
+            place: Some(&place),
+        };
+        let tried = self
+            .attempt_in(node, attempt, choice, previous, plan, slot)
+            .await;
+        lanes.leave(place).await;
+        tried
+    }
+
+    async fn attempt_in(
+        &self,
+        node: &TaskNode,
+        attempt: usize,
+        choice: ModelChoice,
+        previous: Option<&str>,
+        plan: Plan,
+        slot: Slot<'_>,
+    ) -> std::result::Result<Tried, Stop> {
+        let Plan {
+            cap,
+            remaining,
+            tag,
+            rust_gate,
+        } = plan;
         let model = model_id(choice.tier);
-        let context = self.context_pack(node, model, choice.tier).await?;
+        let context = self
+            .context_pack(node, model, choice.tier, slot.root)
+            .await?;
         let session = SessionId::new(format!("{}-{}-{attempt}", self.opts.request, node.id))
             .map_err(|e| Error::BadId(e.to_string()))?;
         let model_ref = ModelRef::new(self.deps.provider.clone(), model)
@@ -1209,7 +1411,7 @@ impl Run<'_> {
             .map_err(|e| Error::BadId(e.to_string()))?;
         let caps = CapabilitySet::for_node(node, &self.opts.granted);
         let snapshot = if caps.restricts_writes() {
-            match scope_guard::WorkdirSnapshot::take(std::path::Path::new(self.workdir)).await {
+            match scope_guard::WorkdirSnapshot::take(slot.root).await {
                 Ok(s) => Some(s),
                 Err(e) => {
                     tracing::info!(
@@ -1222,26 +1424,34 @@ impl Run<'_> {
         } else {
             None
         };
-        let agent = (self.deps.agents)(&caps)
+        let env = AttemptEnv {
+            caps: &caps,
+            sandbox: slot.sandbox,
+            root: slot.root,
+        };
+        let agent = (self.deps.agents)(&env)
             .map_err(Error::Agent)?
             .with_advisor(advisor)
-            .with_cancel(self.opts.cancel.clone())
+            .with_cancel(self.cancel.clone())
             .with_capabilities(caps.clone());
         let spec = RunSpec {
             session: session.clone(),
             task: task_text(self.text, node, previous, context.as_ref()),
             model: model_ref,
             effort: Some(choice.effort),
-            workdir: self.workdir.to_owned(),
+            workdir: slot.root.to_string_lossy().into_owned(),
             max_turns: self.opts.max_turns,
             max_output_tokens: self.opts.max_output_tokens,
         };
         let observer = self.observer;
         let forward = move |e: &Event| observer(Progress::Event(e));
-        let scope = self.deps.ledger.begin_attempt(cap);
+        let scope = slot
+            .place
+            .is_none()
+            .then(|| self.deps.ledger.begin_attempt(cap));
         let run = agent.start(spec, &forward).await;
-        let own_cap_hit = cap < remaining && scope.cap_refused();
-        let attempt_spent = scope.charged();
+        let own_cap_hit = cap < remaining && scope.as_ref().is_some_and(|s| s.cap_refused());
+        let attempt_spent = scope.as_ref().map_or(MicroUsd(0), |s| s.charged());
         drop(scope);
         let mut result = AttemptResult {
             session,
@@ -1275,7 +1485,7 @@ impl Run<'_> {
                 None
             }
         };
-        self.outcome.cost = self.outcome.cost.saturating_add(result.cost);
+        self.add_cost(result.cost);
         if let Some(snapshot) = &snapshot
             && let Some(why) = snapshot.enforce(&caps).await
         {
@@ -1303,8 +1513,8 @@ impl Run<'_> {
             return Err(stop);
         }
         let mut checks = Vec::new();
-        let verdict = if result.reason.is_empty() {
-            let cancel = self.opts.cancel.clone();
+        let mut verdict = if result.reason.is_empty() {
+            let cancel = self.cancel.clone();
             if rust_gate {
                 tokio::select! {
                     biased;
@@ -1313,7 +1523,7 @@ impl Run<'_> {
                         self.record(&node.id, result, &tag, true).await?;
                         return Err(Stop::Cancelled);
                     }
-                    _ = self.deps.verifier.format(node, &self.deps.sandbox) => {}
+                    _ = self.deps.verifier.format(node, slot.sandbox) => {}
                 }
             }
             let verdict: Verdict = tokio::select! {
@@ -1323,11 +1533,11 @@ impl Run<'_> {
                     self.record(&node.id, result, &tag, true).await?;
                     return Err(Stop::Cancelled);
                 }
-                v = self.deps.verifier.verify(node, &self.deps.sandbox) => v.map_err(Error::from)?,
+                v = self.deps.verifier.verify(node, slot.sandbox) => v.map_err(Error::from)?,
             };
             for d in &verdict.decisions {
                 result.cost = result.cost.saturating_add(d.cost);
-                self.outcome.cost = self.outcome.cost.saturating_add(d.cost);
+                self.add_cost(d.cost);
                 self.emit(
                     Some(node.id.clone()),
                     EventKind::Decided {
@@ -1347,6 +1557,19 @@ impl Run<'_> {
         } else {
             false
         };
+        if verdict && let (Some(lanes), Some(place)) = (&self.lanes, slot.place) {
+            match lanes.merge(place).await {
+                Ok(files) => {
+                    self.emit(Some(node.id.clone()), EventKind::NodeMerged { files })
+                        .await?;
+                }
+                Err(why) => {
+                    verdict = false;
+                    result.passed = false;
+                    result.reason = why;
+                }
+            }
+        }
         self.emit(
             Some(node.id.clone()),
             EventKind::Verified {
@@ -1365,10 +1588,11 @@ impl Run<'_> {
     }
 
     async fn context_pack(
-        &mut self,
+        &self,
         node: &TaskNode,
         model: &str,
         tier: Tier,
+        root: &Path,
     ) -> Result<Option<ContextPack>> {
         let Some(assembler) = self.deps.context.clone() else {
             return Ok(None);
@@ -1377,7 +1601,7 @@ impl Run<'_> {
         let query = ContextQuery {
             node,
             request_text: self.text,
-            workdir: std::path::Path::new(self.workdir),
+            workdir: root,
             model,
         };
         let (pack, kind) = match assembler.assemble(query, budget).await {
@@ -1412,7 +1636,7 @@ impl Run<'_> {
     }
 
     async fn record(
-        &mut self,
+        &self,
         id: &NodeId,
         result: AttemptResult,
         tag: &AttemptTag,
@@ -1437,7 +1661,7 @@ impl Run<'_> {
         )
         .await?;
         let passed = result.passed;
-        if let Some(n) = self.outcome.node_mut(id) {
+        if let Some(n) = self.out().node_mut(id) {
             n.attempts.push(result);
             n.passed = passed;
         }
@@ -1452,7 +1676,13 @@ impl LocalKernel {
             deps,
             decider: None,
             librarian: None,
+            worktrees: None,
         }
+    }
+
+    pub fn with_worktrees(mut self, worktrees: WorktreeDeps) -> Self {
+        self.worktrees = Some(worktrees);
+        self
     }
 
     pub fn with_decider(mut self, decider: Arc<dyn Decider>) -> Self {
@@ -1485,13 +1715,16 @@ impl LocalKernel {
             observer,
             decider: self.decider.clone(),
             session,
-            seq: 0,
-            outcome: SolveOutcome::new(opts.request.clone()),
+            seq: tokio::sync::Mutex::new(0),
+            outcome: Mutex::new(SolveOutcome::new(opts.request.clone())),
             earlier: BTreeSet::new(),
             earlier_passed: BTreeSet::new(),
             librarian: self.librarian.clone(),
             round_start: 0,
             round_kinds: BTreeMap::new(),
+            worktrees: self.worktrees.as_ref(),
+            cancel: opts.cancel.clone(),
+            lanes: None,
         };
         run.emit(
             None,
@@ -1503,7 +1736,7 @@ impl LocalKernel {
         )
         .await?;
         run.publish();
-        let result = run.drive().await;
+        let result = run.drive_all().await;
         run.finish(result).await
     }
 
@@ -1555,13 +1788,16 @@ impl LocalKernel {
             observer,
             decider: self.decider.clone(),
             session,
-            seq: last.seq + 1,
-            outcome,
+            seq: tokio::sync::Mutex::new(last.seq + 1),
+            outcome: Mutex::new(outcome),
             earlier,
             earlier_passed,
             librarian: self.librarian.clone(),
             round_start,
             round_kinds: BTreeMap::new(),
+            worktrees: self.worktrees.as_ref(),
+            cancel: opts.cancel.clone(),
+            lanes: None,
         };
         run.emit(
             None,
@@ -1574,7 +1810,7 @@ impl LocalKernel {
         let result = match self.deps.ledger.reserve_unmetered(prior) {
             Ok(r) => {
                 r.settle(prior);
-                run.drive().await
+                run.drive_all().await
             }
             Err(e) => Err(Stop::Budget(format!(
                 "the earlier rounds of this request already spent {}: {e}",

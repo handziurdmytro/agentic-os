@@ -256,25 +256,30 @@ fn host_cargo_home() -> Option<PathBuf> {
     (dir.is_absolute() && dir.is_dir()).then_some(dir)
 }
 
-pub(crate) async fn create_sandbox(
-    workdir: &Path,
-    cfg: &SandboxConfig,
-) -> Result<(Arc<LocalSandbox>, SandboxId), AppError> {
+pub(crate) fn sandbox_spec(workdir: &Path, cfg: &SandboxConfig) -> SandboxSpec {
     let confinement = match cfg.choice {
         SandboxChoice::None => Confinement::None,
         SandboxChoice::Bwrap => Confinement::Bubblewrap {
             extra_ro_paths: cfg.ro_paths.clone(),
         },
     };
+    SandboxSpec {
+        repo: workdir.to_path_buf(),
+        base_rev: None,
+        confinement,
+        network: cfg.network,
+        max_memory_bytes: None,
+        worktree: None,
+    }
+}
+
+pub(crate) async fn create_sandbox(
+    workdir: &Path,
+    cfg: &SandboxConfig,
+) -> Result<(Arc<LocalSandbox>, SandboxId), AppError> {
     let sandbox = Arc::new(LocalSandbox::default().with_cargo_home(host_cargo_home()));
     let id = sandbox
-        .create(SandboxSpec {
-            repo: workdir.to_path_buf(),
-            base_rev: None,
-            confinement,
-            network: cfg.network,
-            max_memory_bytes: None,
-        })
+        .create(sandbox_spec(workdir, cfg))
         .await
         .map_err(|e| match e {
             aos_sandbox::Error::Unavailable(reason) => AppError::SandboxUnavailable(reason),

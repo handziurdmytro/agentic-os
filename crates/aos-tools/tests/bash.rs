@@ -153,6 +153,7 @@ async fn bash_runs_in_local_sandbox() {
             confinement: Confinement::None,
             network: true,
             max_memory_bytes: None,
+            worktree: None,
         })
         .await
         .unwrap();

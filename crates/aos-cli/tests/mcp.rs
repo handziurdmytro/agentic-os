@@ -183,6 +183,7 @@ async fn solve_offers_only_granted_mcp_tools_and_runs_them_without_the_approver(
         context: false,
         librarian: false,
         granted: solve::granted(&["fake/echo".to_owned()], &[]).unwrap(),
+        parallel: 1,
     };
     let mut out = Vec::new();
     let code = solve_with(opts, &cfg, deps, &db, &mut out).await.unwrap();
@@ -324,6 +325,7 @@ async fn solve_keeps_an_mcp_secret_out_of_the_event_log_and_every_model_request(
             &[],
         )
         .unwrap(),
+        parallel: 1,
     };
     let mut out = Vec::new();
     let code = solve_with(opts, &cfg, deps, &db, &mut out).await.unwrap();
@@ -444,6 +446,7 @@ async fn m6_scenario_scopes_grants_and_secrets_hold_together() {
         context: false,
         librarian: false,
         granted: solve::granted(&["fake/secret".to_owned()], &[]).unwrap(),
+        parallel: 1,
     };
     let mut out = Vec::new();
     let code = solve_with(opts, &cfg, deps, &db, &mut out).await.unwrap();

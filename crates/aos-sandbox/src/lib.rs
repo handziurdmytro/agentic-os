@@ -5,7 +5,7 @@ pub mod checkpoint;
 mod local;
 
 pub use checkpoint::{ChangeKind, FileChange, GitCheckpoints, RestoreOutcome};
-pub use local::LocalSandbox;
+pub use local::{LocalSandbox, remove_worktree};
 
 use aos_core::BoxFuture;
 use serde::{Deserialize, Serialize};
@@ -47,6 +47,8 @@ pub struct SandboxSpec {
     pub confinement: Confinement,
     pub network: bool,
     pub max_memory_bytes: Option<u64>,
+    #[serde(default)]
+    pub worktree: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]

@@ -368,6 +368,14 @@ pub struct SolveArgs {
         help = "Grant every node outbound connections to this host (repeatable)"
     )]
     pub allow_net: Vec<String>,
+    #[arg(
+        long,
+        value_name = "N",
+        default_value_t = 1,
+        value_parser = clap::value_parser!(u8).range(1..=8),
+        help = "Run up to N ready nodes with disjoint write scopes at once, each attempt in its own git worktree (1..=8; default 1 runs in place, one node at a time)"
+    )]
+    pub parallel: u8,
 }
 
 #[derive(Debug, Args)]
@@ -466,6 +474,20 @@ mod tests {
         assert!(!a.no_context);
         assert!(!a.no_librarian);
         assert!(a.allow_mcp.is_empty() && a.allow_net.is_empty());
+        assert_eq!(a.parallel, 1);
+        let cli = Cli::try_parse_from(["aos", "solve", "x", "--workdir", "/w", "--parallel", "8"])
+            .unwrap();
+        let Command::Solve(a) = cli.command else {
+            panic!("expected solve");
+        };
+        assert_eq!(a.parallel, 8);
+        for bad in ["0", "9", "x"] {
+            assert!(
+                Cli::try_parse_from(["aos", "solve", "x", "--workdir", "/w", "--parallel", bad])
+                    .is_err(),
+                "{bad}"
+            );
+        }
         let cli = Cli::try_parse_from([
             "aos",
             "solve",

@@ -7,7 +7,8 @@ use aos_core::{Capability, CapabilitySet, Effort, EventKind, MicroUsd, RequestId
 use aos_harness::agent::DEFAULT_GUARD_THRESHOLD;
 use aos_harness::approval::Approver;
 use aos_kernel::{
-    AgentFactory, KernelDeps, LocalKernel, Progress, SolveOpts, SolveOutcome, SolveStatus,
+    AgentFactory, AttemptEnv, KernelDeps, LocalKernel, Progress, SolveOpts, SolveOutcome,
+    SolveStatus, WorktreeDeps,
 };
 use aos_model::spend::SpendLedger;
 use aos_model::{Decider, ModelDecider, ModelProvider};
@@ -67,6 +68,18 @@ pub struct SolveRunOpts {
     pub context: bool,
     pub librarian: bool,
     pub granted: CapabilitySet,
+    pub parallel: usize,
+}
+
+pub fn check_parallel(n: usize) -> Result<usize, AppError> {
+    if (1..=aos_kernel::MAX_PARALLEL).contains(&n) {
+        Ok(n)
+    } else {
+        Err(AppError::InvalidArgument(format!(
+            "parallel must be 1..={}, got {n}",
+            aos_kernel::MAX_PARALLEL
+        )))
+    }
 }
 
 pub fn granted(allow_mcp: &[String], allow_net: &[String]) -> Result<CapabilitySet, AppError> {
@@ -138,6 +151,7 @@ fn judge(choice: JudgeChoice, deps: &Deps) -> Result<Option<JudgePair>, AppError
 pub struct Prepared {
     pub kernel: LocalKernel,
     pub granted: CapabilitySet,
+    pub parallel: usize,
     pub workdir: String,
     pub request: RequestId,
     pub judge: String,
@@ -171,6 +185,7 @@ pub async fn prepare(
     if opts.text.trim().is_empty() {
         return Err(AppError::InvalidArgument("the request is empty".to_owned()));
     }
+    let parallel = check_parallel(opts.parallel)?;
     let workdir = app::canonical_workdir(&opts.workdir)?;
     app::check_db_outside(db, &workdir)?;
     if opts.follow_up && opts.request.is_none() {
@@ -235,11 +250,16 @@ pub async fn prepare(
             approver: Some(deps.approver.clone()),
         });
     }
+    let state_dir = db
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let worktrees = WorktreeDeps {
+        sandbox: sandbox.clone(),
+        spec: app::sandbox_spec(&workdir, cfg),
+        dir: state_dir.join("worktrees"),
+    };
     let learning = if opts.context {
-        let state_dir = db
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
         crate::context::learning(
             deps.provider.clone(),
             &workdir,
@@ -267,7 +287,6 @@ pub async fn prepare(
         workdir.clone(),
         cfg.clone(),
         sandbox.clone(),
-        id.clone(),
         hooks,
         decider.clone(),
     );
@@ -282,7 +301,8 @@ pub async fn prepare(
         pricing: Some(deps.provider.clone()),
         agents,
         context,
-    });
+    })
+    .with_worktrees(worktrees);
     let judge = decider
         .as_ref()
         .map_or_else(|| "none".to_owned(), |d| d.name().to_owned());
@@ -297,6 +317,7 @@ pub async fn prepare(
     Ok(Prepared {
         kernel,
         granted: opts.granted,
+        parallel,
         workdir: workdir.to_string_lossy().into_owned(),
         request,
         judge,
@@ -313,30 +334,30 @@ fn factory(
     workdir: PathBuf,
     cfg: SandboxConfig,
     sandbox: Arc<aos_sandbox::LocalSandbox>,
-    id: aos_sandbox::SandboxId,
     hooks: RunHooks,
     guard: Option<Arc<dyn Decider>>,
 ) -> AgentFactory {
-    Arc::new(move |caps: &CapabilitySet| {
+    Arc::new(move |env: &AttemptEnv<'_>| {
         let deps = Deps {
             provider: provider.clone(),
             ledger: ledger.clone(),
             approver: approver.clone(),
         };
         let log: Arc<dyn EventLog> = log.clone();
+        let in_place = env.root == workdir.as_path();
         let hooks = RunHooks {
             cancel: None,
-            checkpointer: hooks.checkpointer.clone(),
+            checkpointer: hooks.checkpointer.clone().filter(|_| in_place),
         };
         app::loop_in(
             &deps,
             log,
-            &workdir,
+            env.root,
             &cfg,
             sandbox.clone(),
-            id.clone(),
+            env.sandbox.clone(),
             hooks,
-            Some(caps),
+            Some(env.caps),
         )
         .map(|agent| match &guard {
             Some(g) => agent.with_guard(g.clone(), DEFAULT_GUARD_THRESHOLD),
@@ -455,6 +476,7 @@ pub async fn solve_with(
     };
     let mut solve_opts = SolveOpts::new(prepared.request.clone());
     solve_opts.granted = prepared.granted.clone();
+    solve_opts.parallel = prepared.parallel;
     let cancel = solve_opts.cancel.clone();
     let ctrl_c = tokio::spawn(async move {
         if tokio::signal::ctrl_c().await.is_ok() {
@@ -493,6 +515,14 @@ mod tests {
         assert_eq!(JudgeChoice::auto(with("k")), JudgeChoice::Jev);
         assert_eq!(JudgeChoice::auto(with(" ")), JudgeChoice::Model);
         assert_eq!(JudgeChoice::auto(|_| None), JudgeChoice::Model);
+    }
+
+    #[test]
+    fn parallel_is_checked_against_one_to_eight() {
+        assert_eq!(check_parallel(1).unwrap(), 1);
+        assert_eq!(check_parallel(8).unwrap(), 8);
+        assert!(check_parallel(0).is_err());
+        assert!(check_parallel(9).is_err());
     }
 
     #[test]

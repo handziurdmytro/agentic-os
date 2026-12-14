@@ -160,6 +160,10 @@ pub enum EventKind {
         #[serde(default)]
         reason: String,
     },
+    NodeMerged {
+        #[serde(default)]
+        files: Vec<String>,
+    },
     #[serde(other)]
     Unknown,
 }
@@ -364,6 +368,9 @@ mod tests {
                 tool: "write_file".into(),
                 reason: "outside this node's write scope: src/b.rs; allowed: src/a.rs".into(),
             },
+            EventKind::NodeMerged {
+                files: vec!["src/a.rs".into()],
+            },
         ]
     }
 
@@ -407,6 +414,7 @@ mod tests {
                 "context_assembled",
                 "lessons_recorded",
                 "capability_denied",
+                "node_merged",
             ]
         );
     }
@@ -462,6 +470,13 @@ mod tests {
         );
         let item: ContextItemRef = serde_json::from_str(r#"{"source":"kb:x"}"#).unwrap();
         assert_eq!(item.tokens, 0);
+    }
+
+    #[test]
+    fn node_merged_without_files_deserializes() {
+        let raw = r#"{"type":"node_merged"}"#;
+        let kind: EventKind = serde_json::from_str(raw).unwrap();
+        assert_eq!(kind, EventKind::NodeMerged { files: vec![] });
     }
 
     #[test]

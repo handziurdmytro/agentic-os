@@ -431,6 +431,7 @@ mod tests {
                 confinement: Confinement::None,
                 network: false,
                 max_memory_bytes: None,
+                worktree: None,
             })
             .await
             .unwrap();

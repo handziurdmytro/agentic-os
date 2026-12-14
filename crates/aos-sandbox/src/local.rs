@@ -24,10 +24,17 @@ struct BwrapProfile {
 }
 
 #[derive(Debug, Clone)]
+struct Worktree {
+    repo: PathBuf,
+    path: PathBuf,
+}
+
+#[derive(Debug, Clone)]
 struct Entry {
     root: PathBuf,
     bwrap: Option<BwrapProfile>,
     cargo_home: Option<PathBuf>,
+    worktree: Option<Worktree>,
 }
 
 #[derive(Debug)]
@@ -183,6 +190,128 @@ fn resolve_cwd(root: &Path, cwd: &Path) -> Result<PathBuf> {
     }
 }
 
+fn is_commit_id(rev: &str) -> bool {
+    matches!(rev.len(), 40 | 64) && rev.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+async fn git(repo: &Path, op: &'static str, args: &[&std::ffi::OsStr]) -> Result<()> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args([
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "core.fsmonitor=false",
+        ])
+        .args(args)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_COMMON_DIR")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .output()
+        .await
+        .map_err(|e| Error::Spawn { kind: e.kind() })?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let mut stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    stderr.truncate(stderr.floor_char_boundary(4096));
+    Err(Error::Git {
+        op,
+        code: out.status.code(),
+        stderr,
+    })
+}
+
+async fn add_worktree(repo: &Path, rev: &str, path: &Path) -> Result<Worktree> {
+    if !is_commit_id(rev) {
+        return Err(Error::InvalidRequest(format!(
+            "base_rev is not a full commit id: {rev:?}"
+        )));
+    }
+    if !path.is_absolute() {
+        return Err(Error::InvalidRequest(format!(
+            "worktree path is not absolute: {}",
+            path.display()
+        )));
+    }
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(Error::InvalidRequest(format!(
+            "worktree path has no parent: {}",
+            path.display()
+        )));
+    };
+    std::fs::create_dir_all(parent)
+        .map_err(|e| Error::InvalidRequest(format!("worktree parent {}: {e}", parent.display())))?;
+    let parent = std::fs::canonicalize(parent)
+        .map_err(|e| Error::InvalidRequest(format!("worktree parent {}: {e}", parent.display())))?;
+    let full = parent.join(name);
+    if full.starts_with(repo) || repo.starts_with(&full) {
+        return Err(Error::InvalidRequest(format!(
+            "worktree {} overlaps the repo {}",
+            full.display(),
+            repo.display()
+        )));
+    }
+    if std::fs::symlink_metadata(&full).is_ok() {
+        remove_worktree(repo, &full).await?;
+    }
+    git(
+        repo,
+        "worktree add",
+        &[
+            "worktree".as_ref(),
+            "add".as_ref(),
+            "--detach".as_ref(),
+            full.as_os_str(),
+            rev.as_ref(),
+        ],
+    )
+    .await?;
+    let path = std::fs::canonicalize(&full)
+        .map_err(|e| Error::InvalidRequest(format!("worktree {}: {e}", full.display())))?;
+    Ok(Worktree {
+        repo: repo.to_path_buf(),
+        path,
+    })
+}
+
+pub async fn remove_worktree(repo: &Path, path: &Path) -> Result<()> {
+    let removed = git(
+        repo,
+        "worktree remove",
+        &[
+            "worktree".as_ref(),
+            "remove".as_ref(),
+            "--force".as_ref(),
+            path.as_os_str(),
+        ],
+    )
+    .await;
+    if std::fs::symlink_metadata(path).is_ok() {
+        std::fs::remove_dir_all(path).map_err(|e| {
+            Error::InvalidRequest(format!("cannot remove worktree {}: {e}", path.display()))
+        })?;
+    }
+    let pruned = git(
+        repo,
+        "worktree prune",
+        &["worktree".as_ref(), "prune".as_ref()],
+    )
+    .await;
+    match (removed, pruned) {
+        (_, Ok(())) | (Ok(()), _) => Ok(()),
+        (Err(_), Err(e)) => Err(e),
+    }
+}
+
 async fn run(entry: Entry, request: ExecRequest) -> Result<ExecOutput> {
     let root = entry.root.clone();
     if request.argv.is_empty() {
@@ -273,23 +402,47 @@ async fn run(entry: Entry, request: ExecRequest) -> Result<ExecOutput> {
 impl Sandbox for LocalSandbox {
     fn create(&self, spec: SandboxSpec) -> BoxFuture<'_, Result<SandboxId>> {
         Box::pin(async move {
-            if spec.base_rev.is_some() {
-                return Err(Error::Unsupported("git worktree sandboxes"));
-            }
-            let root = std::fs::canonicalize(&spec.repo)
+            let repo = std::fs::canonicalize(&spec.repo)
                 .map_err(|e| Error::InvalidRequest(format!("repo {}: {e}", spec.repo.display())))?;
-            if !root.is_dir() {
+            if !repo.is_dir() {
                 return Err(Error::InvalidRequest(format!(
                     "repo is not a directory: {}",
-                    root.display()
+                    repo.display()
                 )));
             }
             let cargo_home = checked_cargo_home(self.cargo_home.as_deref())?;
+            let worktree = match &spec.base_rev {
+                None => None,
+                Some(rev) => {
+                    let path = spec.worktree.as_deref().ok_or_else(|| {
+                        Error::InvalidRequest("a base_rev needs a worktree path".to_owned())
+                    })?;
+                    Some(add_worktree(&repo, rev, path).await?)
+                }
+            };
+            let root = worktree
+                .as_ref()
+                .map_or_else(|| repo.clone(), |w| w.path.clone());
             let bwrap = match &spec.confinement {
                 Confinement::None => None,
                 Confinement::Bubblewrap { extra_ro_paths } => {
-                    let extra_ro = bwrap_paths(&root, extra_ro_paths)?;
-                    probe(&self.bwrap_program).await?;
+                    let mut extra = extra_ro_paths.clone();
+                    if worktree.is_some() && repo.join(".git").is_dir() {
+                        extra.push(repo.join(".git"));
+                    }
+                    let checked = match bwrap_paths(&root, &extra) {
+                        Ok(paths) => probe(&self.bwrap_program).await.map(|()| paths),
+                        Err(e) => Err(e),
+                    };
+                    let extra_ro = match checked {
+                        Ok(paths) => paths,
+                        Err(e) => {
+                            if let Some(w) = &worktree {
+                                let _ = remove_worktree(&w.repo, &w.path).await;
+                            }
+                            return Err(e);
+                        }
+                    };
                     Some(BwrapProfile {
                         program: self.bwrap_program.clone(),
                         network: spec.network,
@@ -307,6 +460,7 @@ impl Sandbox for LocalSandbox {
                     root,
                     bwrap,
                     cargo_home,
+                    worktree,
                 },
             );
             Ok(id)
@@ -330,8 +484,11 @@ impl Sandbox for LocalSandbox {
 
     fn destroy<'a>(&'a self, id: &'a SandboxId) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
-            self.roots().remove(id);
-            Ok(())
+            let entry = self.roots().remove(id);
+            match entry.and_then(|e| e.worktree) {
+                Some(w) => remove_worktree(&w.repo, &w.path).await,
+                None => Ok(()),
+            }
         })
     }
 }

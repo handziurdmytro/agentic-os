@@ -201,6 +201,7 @@ dependencies = [
  "aos-store",
  "aos-tools",
  "aos-verify",
+ "futures-util",
  "serde",
  "serde_json",
  "sha2",

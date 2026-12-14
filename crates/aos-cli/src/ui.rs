@@ -107,6 +107,10 @@ fn context_on() -> bool {
     true
 }
 
+fn one() -> usize {
+    1
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SolveRequest {
     pub text: String,
@@ -125,6 +129,8 @@ pub struct SolveRequest {
     pub allow_mcp: Vec<String>,
     #[serde(default)]
     pub allow_net: Vec<String>,
+    #[serde(default = "one")]
+    pub parallel: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -144,6 +150,8 @@ pub struct FollowUpRequest {
     pub allow_mcp: Vec<String>,
     #[serde(default)]
     pub allow_net: Vec<String>,
+    #[serde(default = "one")]
+    pub parallel: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -608,6 +616,7 @@ impl UiState {
             return Err(UiError::BadRequest("text is empty".to_owned()));
         }
         let granted = solve::granted(&req.allow_mcp, &req.allow_net)?;
+        solve::check_parallel(req.parallel)?;
         let workdir = app::canonical_workdir(Path::new(&req.workdir))?;
         app::check_db_outside(&self.db, &workdir)?;
         let request = solve::new_request_id();
@@ -628,6 +637,7 @@ impl UiState {
             context: req.context,
             librarian: req.librarian,
             granted,
+            parallel: req.parallel,
         };
         let prepared = solve::prepare(opts, &self.sandbox, &deps, &self.db, hooks).await?;
         for note in &prepared.notes {
@@ -644,6 +654,7 @@ impl UiState {
             return Err(UiError::BadRequest("text is empty".to_owned()));
         }
         let granted = solve::granted(&req.allow_mcp, &req.allow_net)?;
+        solve::check_parallel(req.parallel)?;
         let session = session_id(id)?;
         if self.is_live(id) {
             return Err(UiError::Conflict(format!("request {id} is running")));
@@ -687,6 +698,7 @@ impl UiState {
             context: req.context,
             librarian: req.librarian,
             granted,
+            parallel: req.parallel,
         };
         let prepared = solve::prepare(opts, &self.sandbox, &deps, &self.db, hooks).await?;
         for note in &prepared.notes {
@@ -718,6 +730,7 @@ impl UiState {
             let mut opts = SolveOpts::new(prepared.request.clone());
             opts.cancel = cancel;
             opts.granted = prepared.granted.clone();
+            opts.parallel = prepared.parallel;
             let result = if follow_up {
                 prepared
                     .kernel

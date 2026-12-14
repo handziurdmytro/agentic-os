@@ -13,6 +13,7 @@ fn spec(dir: &Path, network: bool) -> SandboxSpec {
         },
         network,
         max_memory_bytes: None,
+        worktree: None,
     }
 }
 

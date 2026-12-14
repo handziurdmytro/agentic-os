@@ -1215,11 +1215,41 @@ async fn solve_rejects_a_malformed_grant() {
     assert!(ui.fake.requests().is_empty());
 }
 
+#[tokio::test]
+async fn solve_and_follow_up_reject_parallel_out_of_range() {
+    let ui = start(SandboxChoice::None).await;
+    for bad in [0, 9] {
+        let (st, v) = ui
+            .post(
+                "/api/solve",
+                json!({"text": "x", "workdir": ui.work.path(), "judge": "none", "parallel": bad}),
+            )
+            .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
+        assert!(v.to_string().contains("parallel must be 1..=8"), "{v}");
+        let (st, v) = ui
+            .post(
+                "/api/requests/nope/message",
+                json!({"text": "more", "parallel": bad}),
+            )
+            .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
+    }
+    assert!(ui.fake.requests().is_empty());
+    let on: aos_cli::ui::SolveRequest =
+        serde_json::from_value(json!({"text": "x", "workdir": "/w", "parallel": 4})).unwrap();
+    assert_eq!(on.parallel, 4);
+    let follow: aos_cli::ui::FollowUpRequest =
+        serde_json::from_value(json!({"text": "x"})).unwrap();
+    assert_eq!(follow.parallel, 1);
+}
+
 #[test]
 fn solve_and_follow_up_bodies_default_context_on() {
     let on: aos_cli::ui::SolveRequest =
         serde_json::from_value(json!({"text": "x", "workdir": "/w"})).unwrap();
     assert!(on.context && on.librarian);
+    assert_eq!(on.parallel, 1);
     let off: aos_cli::ui::SolveRequest =
         serde_json::from_value(json!({"text": "x", "workdir": "/w", "context": false})).unwrap();
     assert!(!off.context && off.librarian);

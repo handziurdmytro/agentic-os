@@ -11,6 +11,7 @@ fn spec(dir: &std::path::Path) -> SandboxSpec {
         confinement: Confinement::None,
         network: true,
         max_memory_bytes: None,
+        worktree: None,
     }
 }
 
@@ -120,16 +121,121 @@ async fn destroy_is_idempotent_and_keeps_dir() {
     assert!(matches!(err, Error::NotFound(_)));
 }
 
-#[tokio::test]
-async fn worktree_spec_unsupported() {
+fn git(dir: &std::path::Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "init.defaultBranch=main",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+fn repo_with_commit() -> (tempfile::TempDir, String) {
     let dir = tempfile::tempdir().unwrap();
+    git(dir.path(), &["init", "-q"]);
+    std::fs::write(dir.path().join("f.txt"), "base\n").unwrap();
+    git(dir.path(), &["add", "-A"]);
+    git(dir.path(), &["commit", "-q", "-m", "base"]);
+    let rev = git(dir.path(), &["rev-parse", "HEAD"]);
+    (dir, rev)
+}
+
+fn worktree_spec(repo: &std::path::Path, rev: &str, path: &std::path::Path) -> SandboxSpec {
+    let mut s = spec(repo);
+    s.base_rev = Some(rev.to_owned());
+    s.worktree = Some(path.to_path_buf());
+    s
+}
+
+#[tokio::test]
+async fn worktree_needs_a_full_commit_id_and_a_path_outside_the_repo() {
+    let (repo, rev) = repo_with_commit();
+    let state = tempfile::tempdir().unwrap();
     let sb = LocalSandbox::default();
-    let mut s = spec(dir.path());
-    s.base_rev = Some("HEAD".to_owned());
+    let head = worktree_spec(repo.path(), "HEAD", &state.path().join("w"));
     assert!(matches!(
-        sb.create(s).await.unwrap_err(),
-        Error::Unsupported("git worktree sandboxes")
+        sb.create(head).await.unwrap_err(),
+        Error::InvalidRequest(_)
     ));
+    let mut no_path = worktree_spec(repo.path(), &rev, &state.path().join("w"));
+    no_path.worktree = None;
+    assert!(matches!(
+        sb.create(no_path).await.unwrap_err(),
+        Error::InvalidRequest(_)
+    ));
+    let inside = worktree_spec(repo.path(), &rev, &repo.path().join("wt"));
+    assert!(matches!(
+        sb.create(inside).await.unwrap_err(),
+        Error::InvalidRequest(_)
+    ));
+    assert!(!repo.path().join("wt").exists());
+}
+
+#[tokio::test]
+async fn worktree_sandbox_runs_at_the_commit_and_destroy_is_idempotent() {
+    let (repo, rev) = repo_with_commit();
+    std::fs::write(repo.path().join("f.txt"), "dirty\n").unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let path = state.path().join("req").join("a-1");
+    let sb = LocalSandbox::default();
+    let id = sb
+        .create(worktree_spec(repo.path(), &rev, &path))
+        .await
+        .unwrap();
+    let out = sb.exec(&id, req(&["cat", "f.txt"], 10)).await.unwrap();
+    assert_eq!(out.stdout, "base\n");
+    let pwd = sb.exec(&id, req(&["pwd"], 10)).await.unwrap();
+    assert_eq!(
+        pwd.stdout.trim(),
+        path.canonicalize().unwrap().to_str().unwrap()
+    );
+    sb.exec(&id, req(&["sh", "-c", "echo new > g.txt"], 10))
+        .await
+        .unwrap();
+    assert!(!repo.path().join("g.txt").exists());
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("f.txt")).unwrap(),
+        "dirty\n"
+    );
+    sb.destroy(&id).await.unwrap();
+    assert!(!path.exists());
+    assert_eq!(git(repo.path(), &["worktree", "list"]).lines().count(), 1);
+    sb.destroy(&id).await.unwrap();
+    assert!(matches!(
+        sb.exec(&id, req(&["pwd"], 10)).await.unwrap_err(),
+        Error::NotFound(_)
+    ));
+}
+
+#[tokio::test]
+async fn worktree_create_replaces_a_leftover_dir() {
+    let (repo, rev) = repo_with_commit();
+    let state = tempfile::tempdir().unwrap();
+    let path = state.path().join("a-1");
+    std::fs::create_dir_all(path.join("junk")).unwrap();
+    let sb = LocalSandbox::default();
+    let id = sb
+        .create(worktree_spec(repo.path(), &rev, &path))
+        .await
+        .unwrap();
+    assert!(path.join("f.txt").is_file());
+    assert!(!path.join("junk").exists());
+    sb.destroy(&id).await.unwrap();
+    assert!(!path.exists());
 }
 
 #[tokio::test]

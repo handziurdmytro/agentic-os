@@ -2,13 +2,13 @@
 id: aos-sandbox
 type: module
 title: aos-sandbox
-summary: Disposable per-attempt environments: LocalSandbox (in-place, timeout, output caps, env allowlist) and bubblewrap confinement (T-0047, fails closed, never unconfined); worktrees M3. Seam: Sandbox.
+summary: Disposable per-attempt environments: LocalSandbox (in place or a detached git worktree, timeout, output caps, env allowlist) and bubblewrap confinement (fails closed, never unconfined). Seam: Sandbox.
 tags: [module, sandbox, security]
-related: [invariants, negative-rg-check-matches-required-attribute, aos-tools, adr-0014-irreversible-tool-approval-and-sandbox-policy, bwrap-merged-usr-loader-missing]
-sources: [crates/aos-sandbox/src/lib.rs, crates/aos-sandbox/src/local.rs, crates/aos-sandbox/src/bwrap.rs, crates/aos-sandbox/src/checkpoint.rs, crates/aos-sandbox/tests/local.rs, crates/aos-sandbox/tests/bwrap.rs, crates/aos-sandbox/Cargo.toml, crates/aos-tools/tests/bash.rs, T-0041, T-0045, T-0047]
+related: [adr-0026-parallel-nodes-in-worktrees, aos-kernel, invariants, negative-rg-check-matches-required-attribute, aos-tools, adr-0014-irreversible-tool-approval-and-sandbox-policy, bwrap-merged-usr-loader-missing]
+sources: [crates/aos-sandbox/src/local.rs::remove_worktree, crates/aos-sandbox/src/lib.rs, crates/aos-sandbox/src/local.rs, crates/aos-sandbox/src/bwrap.rs, crates/aos-sandbox/src/checkpoint.rs, crates/aos-sandbox/tests/local.rs, crates/aos-sandbox/tests/bwrap.rs, crates/aos-sandbox/Cargo.toml, crates/aos-tools/tests/bash.rs, T-0041, T-0045, T-0047]
 status: active
 confidence: verified
-last_verified: 2026-12-08@4aef4f9
+last_verified: 2026-12-14@ee67b28
 ---
 # aos-sandbox
 
@@ -26,6 +26,8 @@ profile and probe — `crates/aos-sandbox/src/bwrap.rs` (T-0047), used for `Conf
 - Captured stdout is capped at 64 KiB with a `[truncated N bytes]` marker; test: tests/local.rs::exec_output_is_capped. Stderr is capped the same way in `local.rs` (the capture path), but no test checks the stderr cap (unchecked).
 - Command cwd resolves inside the sandbox root; lexical `..` escape or an outside absolute path is InvalidRequest; test: tests/local.rs::cwd_outside_root_rejected
 - destroy is idempotent and never deletes files in in-place mode; later exec is NotFound; test: tests/local.rs::destroy_is_idempotent_and_keeps_dir
+- Worktree mode (2026-12-14, ADR-0026): `SandboxSpec.base_rev: Some(<40 or 64 lowercase hex>)` needs `SandboxSpec.worktree: Some(<absolute path>)` (`#[serde(default)]`); `create` makes the parent, refuses a path inside the repo or containing it, replaces a leftover dir at the path, runs `git worktree add --detach <path> <rev>` and uses the canonical worktree as the root; destroy runs `remove_worktree` (`git worktree remove --force`, then remove the dir, then `git worktree prune`), a second destroy is Ok. Git runs with `core.hooksPath=/dev/null`, `core.fsmonitor=false` and without inherited `GIT_DIR`/`GIT_WORK_TREE`/`GIT_INDEX_FILE`/`GIT_COMMON_DIR`. (test: tests/local.rs::worktree_needs_a_full_commit_id_and_a_path_outside_the_repo, tests/local.rs::worktree_sandbox_runs_at_the_commit_and_destroy_is_idempotent, tests/local.rs::worktree_create_replaces_a_leftover_dir)
+- Worktree under bubblewrap: the root bound read-write is the worktree, and `<repo>/.git` (when a directory) is added read-only so git can read objects; a failed bind check or probe removes the new worktree before returning the error (unchecked: no bwrap test with a worktree).
 - Sandbox death surfaces as a tool error, not a crash. Tool side verified with a fake sandbox returning Err: test: crates/aos-tools/tests/bash.rs::sandbox_failure_is_tool_error. A real destroyed LocalSandbox end to end through the tool is not yet tested.
 - Bubblewrap never falls back to unconfined: a failed probe (missing program, non-zero exit, 5 s timeout) makes `create` return `Error::Unavailable`; test: tests/bwrap.rs::missing_bwrap_is_unavailable_not_fallback. Policy: ADR-0014 point 6 (proposed).
 - Under bwrap only the sandbox root is bound read-write; `/usr`, `/etc`, `/bin`, `/sbin`, `/lib`, `/lib64` (when present) and extra paths are read-only; test: unit bwrap::tests::argv_binds_root_rw_and_system_ro. Writes outside the root fail; test: tests/bwrap.rs::bwrap_cannot_write_outside_root. Writes inside persist; test: tests/bwrap.rs::bwrap_writes_inside_root_persist.
@@ -46,11 +48,11 @@ profile and probe — `crates/aos-sandbox/src/bwrap.rs` (T-0047), used for `Conf
 
 ## Status
 - M0: trait + spec/exec types.
-- M2 T-0041 (2026-11-30): LocalSandbox, in-place only. `base_rev: Some(_)` returns Unsupported.
+- M2 T-0041 (2026-11-30): LocalSandbox, in-place only. M7 part A (2026-12-14): `base_rev` creates a git worktree (above); `Unsupported` is no longer returned by `create`.
 - M2 T-0047 (2026-11-30): `Confinement::Bubblewrap` implemented: `bwrap_argv` wraps every command, `probe` runs in `create`, `LocalSandbox::with_bwrap_program` sets the program (default `bwrap`). Public shapes are final for M2.
 - M2 T-0052 (2026-12-01): aos-cli defaults to `Confinement::Bubblewrap` and passes `extra_ro_paths` and network from the flags; no change in this crate. The sandbox choice is not logged, so resume can change confinement (aos-cli Known gaps).
 - M2 (2026-12-08): `LocalSandbox::with_cargo_home(Option<PathBuf>)` (default None) gives cargo an offline registry under bwrap and CARGO_HOME unconfined.
-- Landlock, memory limits: later (T-0047 why). Git worktrees: M3.
+- Landlock, memory limits: later (T-0047 why).
 
 ## Decisions (cheap to reverse)
 - 2026-11-29: crate-local `Error` is `#[non_exhaustive]`. The M0 `Unimplemented` variant was replaced on 2026-11-30 by Unsupported, NotFound, InvalidRequest, Spawn and Unavailable.
