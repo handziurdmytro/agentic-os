@@ -4,7 +4,7 @@ type: adr
 title: Distributed attempts over the work queue, workers share the repo path and the event store
 summary: The kernel publishes each attempt as an AttemptJob on aos.attempts; workers run it in a worktree from the base snapshot, log and publish a report with the patch; redelivery resumes or restarts.
 tags: [decision, kernel, distributed, bus, aos-kernel, aos-cli, aos-bus]
-related: [aos-kernel, aos-cli, aos-bus, aos-store, adr-0026-parallel-nodes-in-worktrees, adr-0027-node-work-queue, adr-0028-postgres-event-log, adr-0011-per-run-spend-ledger, adr-0019-per-attempt-budget, adr-0025-credential-proxy, adr-0002-event-log-source-of-truth]
+related: [adr-0030-mcp-credential-gateway, aos-kernel, aos-cli, aos-bus, aos-store, adr-0026-parallel-nodes-in-worktrees, adr-0027-node-work-queue, adr-0028-postgres-event-log, adr-0011-per-run-spend-ledger, adr-0019-per-attempt-budget, adr-0025-credential-proxy, adr-0002-event-log-source-of-truth]
 sources: [crates/aos-kernel/src/distributed.rs, crates/aos-kernel/src/lib.rs, crates/aos-kernel/tests/distributed.rs, crates/aos-cli/src/distributed.rs, crates/aos-cli/src/main.rs]
 status: draft
 confidence: verified
@@ -50,8 +50,10 @@ ADR-0028 a shared Postgres log.
    earlier spend is pre-charged on the job ledger); otherwise the old session gets
    `run_ended {error, "worker lost"}` and a fresh session `<session>-w<delivery>` starts in a new
    worktree.
-7. MCP grants are refused with `--distributed` until the credential gateway (ADR-0025, part E).
-   Workers run unattended: bwrap without network is required and every approval is denied.
+7. MCP grants with `--distributed` need `--gateway URL` and `AOS_GATEWAY_KEY` (note 2026-12-14,
+   M7 part E, ADR-0030: workers call granted tools through `aos gateway` with a per-attempt
+   session token; without `--gateway` the refusal stays). Workers run unattended: bwrap without
+   network is required and every approval is denied.
 8. NATS stays behind the `nats` feature (aos-cli feature `nats` forwards to aos-bus); the default
    binary refuses a nats URL with a rebuild hint. `--bus memory` runs in-process workers only.
 

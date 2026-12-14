@@ -6,8 +6,8 @@ mod scope_guard;
 
 pub use distributed::{
     ATTEMPTS_SUBJECT, AttemptBudget, AttemptJob, AttemptKey, AttemptReport, AttemptRunner,
-    BusRunner, LocalRunner, RESULTS_PREFIX, Subjects, WORKER_LOST, Worker, WorkerConfig,
-    results_subject, wake_session,
+    BusRunner, LocalRunner, NO_GATEWAY, RESULTS_PREFIX, RemoteTools, SessionToken, Subjects,
+    TokenIssuer, WORKER_LOST, Worker, WorkerConfig, results_subject, wake_session,
 };
 pub use parallel::{MAX_PARALLEL, scopes_may_overlap};
 
@@ -185,6 +185,7 @@ pub struct AttemptEnv<'a> {
     pub sandbox: &'a SandboxId,
     pub root: &'a Path,
     pub ledger: &'a Arc<SpendLedger>,
+    pub tools: &'a [Arc<dyn aos_tools::Tool>],
 }
 
 pub type AgentFactory =
@@ -1467,6 +1468,7 @@ impl Run<'_> {
             sandbox: slot.sandbox,
             root: slot.root,
             ledger: &self.deps.ledger,
+            tools: &[],
         };
         let agent = (self.deps.agents)(&env)
             .map_err(Error::Agent)?
@@ -1676,6 +1678,7 @@ impl Run<'_> {
             },
             rust_gate,
             context_budget: self.opts.context_budgets.for_tier(choice.tier),
+            mcp_token: None,
         };
         let mut result = AttemptResult {
             session,

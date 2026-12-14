@@ -45,6 +45,32 @@ pub enum Command {
         about = "Run node attempts published by `aos solve --distributed`: pull from the bus, run each in a worktree, write to the shared event log"
     )]
     Worker(WorkerArgs),
+    #[command(
+        about = "Serve granted MCP tools to `aos worker` processes over HTTP: holds the MCP secrets, checks the session token of every call (needs AOS_GATEWAY_KEY)"
+    )]
+    Gateway(GatewayArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct GatewayArgs {
+    #[arg(
+        long = "mcp-config",
+        value_name = "PATH",
+        help = "MCP server config (TOML); default ~/.config/aos/mcp.toml when that file exists"
+    )]
+    pub mcp_config: Option<PathBuf>,
+    #[arg(
+        long,
+        value_name = "IP:PORT",
+        default_value = "127.0.0.1:7878",
+        help = "Listen address; plain HTTP, loopback only unless --allow-remote"
+    )]
+    pub listen: String,
+    #[arg(
+        long = "allow-remote",
+        help = "Allow a non-loopback --listen address; put the gateway behind a TLS proxy"
+    )]
+    pub allow_remote: bool,
 }
 
 #[derive(Debug, Args)]
@@ -90,6 +116,12 @@ pub struct WorkerArgs {
         help = "Where bash and the verify commands run; a worker needs bwrap"
     )]
     pub sandbox: SandboxChoice,
+    #[arg(
+        long,
+        value_name = "URL",
+        help = "MCP gateway (`aos gateway`) for jobs that carry an MCP session token; without it such jobs fail"
+    )]
+    pub gateway: Option<String>,
     #[arg(
         long = "ro-path",
         help = "Extra read-only path inside the sandbox (repeatable), e.g. a toolchain directory"
@@ -450,6 +482,13 @@ pub struct SolveArgs {
         help = "With --distributed, how long to wait for an attempt's result before failing it; its reserved budget stays charged"
     )]
     pub attempt_wait_secs: u64,
+    #[arg(
+        long,
+        value_name = "URL",
+        requires = "distributed",
+        help = "With --distributed, the `aos gateway` workers call for --allow-mcp tools; each attempt gets a session token signed with AOS_GATEWAY_KEY, valid for --attempt-wait-secs"
+    )]
+    pub gateway: Option<String>,
 }
 
 #[derive(Debug, Args)]

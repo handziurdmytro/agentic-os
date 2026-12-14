@@ -5,7 +5,8 @@ use std::time::Duration;
 use aos_cli::app::{self, AppError, Deps, RunOpts, SandboxConfig};
 use aos_cli::approve::TerminalApprover;
 use aos_cli::args::{Cli, Command, McpCommand, StatsCommand};
-use aos_cli::distributed::{self, LedgerProvider, WorkerOpts};
+use aos_cli::distributed::{self, DistributedOpts, LedgerProvider, WorkerOpts};
+use aos_cli::gateway::{self, GatewayOpts};
 use aos_cli::kbview;
 use aos_cli::mcp;
 use aos_cli::solve::{self, SolveRunOpts};
@@ -141,7 +142,11 @@ async fn dispatch(cli: Cli) -> Result<i32, Failure> {
                 ro_paths: a.ro_paths,
                 network: a.network,
                 allow_cmds: a.allow_cmds,
-                mcp: mcp::connect(a.mcp_config.as_deref(), &mut std::io::stderr()).await?,
+                mcp: if a.distributed {
+                    mcp::McpHandle::default()
+                } else {
+                    mcp::connect(a.mcp_config.as_deref(), &mut std::io::stderr()).await?
+                },
             };
             let workdir = match (&a.follow_up, a.workdir) {
                 (Some(request), _) => solve::follow_up_workdir(&db, request).await?,
@@ -164,19 +169,13 @@ async fn dispatch(cli: Cli) -> Result<i32, Failure> {
                 parallel: usize::from(a.parallel),
             };
             if a.distributed {
-                let bus = a.bus.unwrap_or_default();
-                let wait = Duration::from_secs(a.attempt_wait_secs);
-                distributed::solve_distributed(
-                    opts,
-                    &bus,
-                    wait,
-                    &cfg,
-                    deps,
-                    per_attempt(),
-                    &db,
-                    &mut out,
-                )
-                .await?
+                let dist = DistributedOpts {
+                    bus: a.bus.unwrap_or_default(),
+                    wait: Duration::from_secs(a.attempt_wait_secs),
+                    gateway: a.gateway,
+                };
+                distributed::solve_distributed(opts, dist, &cfg, deps, per_attempt(), &db, &mut out)
+                    .await?
             } else {
                 solve::solve_with(opts, &cfg, deps, &db, &mut out).await?
             }
@@ -198,6 +197,7 @@ async fn dispatch(cli: Cli) -> Result<i32, Failure> {
                 concurrency: usize::from(a.concurrency),
                 lease: Duration::from_secs(a.lease_secs),
                 name: a.name,
+                gateway: a.gateway,
                 judge: a
                     .judge
                     .unwrap_or_else(|| solve::JudgeChoice::auto(|k| std::env::var(k).ok())),
@@ -210,6 +210,17 @@ async fn dispatch(cli: Cli) -> Result<i32, Failure> {
                 }
             });
             distributed::run_worker(opts, &cfg, &deps, per_attempt(), &db, stop, &mut out).await?
+        }
+        Command::Gateway(a) => {
+            let opts = GatewayOpts {
+                mcp_config: a.mcp_config,
+                listen: a.listen,
+                allow_remote: a.allow_remote,
+            };
+            gateway::run(opts, &mut out, &mut std::io::stderr(), async {
+                let _ = tokio::signal::ctrl_c().await;
+            })
+            .await?
         }
         Command::Stats(a) => match a.command {
             Some(StatsCommand::Import(i)) => {

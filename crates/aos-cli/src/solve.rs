@@ -368,6 +368,7 @@ fn factory(
             env.sandbox.clone(),
             hooks,
             Some(env.caps),
+            env.tools,
         )
         .map(|agent| match &guard {
             Some(g) => agent.with_guard(g.clone(), DEFAULT_GUARD_THRESHOLD),

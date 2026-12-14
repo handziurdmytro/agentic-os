@@ -109,6 +109,17 @@ impl McpTool {
     pub fn risk(&self) -> Risk {
         self.risk
     }
+
+    pub async fn call(&self, input: Value) -> ToolOutput {
+        if !input.is_object() {
+            return ToolOutput {
+                content: "input must be a JSON object".to_owned(),
+                is_error: true,
+                shell: None,
+            };
+        }
+        self.client.call_tool(&self.tool, input).await
+    }
 }
 
 impl Tool for McpTool {
@@ -147,14 +158,7 @@ impl Tool for McpTool {
                     shell: None,
                 });
             }
-            if !input.is_object() {
-                return Ok(ToolOutput {
-                    content: "input must be a JSON object".to_owned(),
-                    is_error: true,
-                    shell: None,
-                });
-            }
-            Ok(self.client.call_tool(&self.tool, input).await)
+            Ok(self.call(input).await)
         })
     }
 }

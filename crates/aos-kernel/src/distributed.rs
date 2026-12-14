@@ -13,6 +13,7 @@ use aos_model::{Decision, SpendLedger, SpendLimit};
 use aos_router::model_id;
 use aos_sandbox::{SandboxId, SandboxSpec};
 use aos_store::EventLog;
+use aos_tools::Tool;
 use aos_verify::{CheckResult, Verifier};
 use futures_util::FutureExt;
 use serde::{Deserialize, Serialize};
@@ -25,6 +26,37 @@ pub const ATTEMPTS_SUBJECT: &str = "aos.attempts";
 pub const WORKER_LOST: &str = "worker lost";
 
 pub const RESULTS_PREFIX: &str = "aos.results";
+
+pub const NO_GATEWAY: &str = "this job carries an MCP session token but the worker has no MCP gateway; start the worker with --gateway URL";
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SessionToken(String);
+
+impl SessionToken {
+    pub fn new(token: impl Into<String>) -> Self {
+        Self(token.into())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for SessionToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SessionToken([redacted])")
+    }
+}
+
+pub type TokenIssuer =
+    Arc<dyn Fn(&AttemptJob) -> std::result::Result<Option<SessionToken>, String> + Send + Sync>;
+
+pub type RemoteTools = Arc<
+    dyn Fn(SessionToken) -> BoxFuture<'static, std::result::Result<Vec<Arc<dyn Tool>>, String>>
+        + Send
+        + Sync,
+>;
 
 pub fn results_subject(request: &RequestId) -> String {
     Subjects::default().results_for(request)
@@ -95,6 +127,8 @@ pub struct AttemptJob {
     pub rust_gate: bool,
     #[serde(default)]
     pub context_budget: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_token: Option<SessionToken>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -209,6 +243,7 @@ pub struct LocalRunner {
     worktrees: WorktreeDeps,
     ledger: Arc<SpendLedger>,
     name: String,
+    remote: Option<RemoteTools>,
 }
 
 impl LocalRunner {
@@ -226,7 +261,13 @@ impl LocalRunner {
             worktrees,
             ledger,
             name: "local".to_owned(),
+            remote: None,
         }
+    }
+
+    pub fn with_remote_tools(mut self, remote: RemoteTools) -> Self {
+        self.remote = Some(remote);
+        self
     }
 
     pub fn named(mut self, name: impl Into<String>) -> Self {
@@ -393,6 +434,20 @@ impl LocalRunner {
             }
             earlier = Some(state);
         }
+        let remote = match (&job.mcp_token, &self.remote) {
+            (None, _) => Vec::new(),
+            (Some(_), None) => {
+                report.reason = NO_GATEWAY.to_owned();
+                return Ok(report);
+            }
+            (Some(token), Some(fetch)) => match fetch(token.clone()).await {
+                Ok(tools) => tools,
+                Err(e) => {
+                    report.reason = format!("cannot load the MCP tools from the gateway: {e}");
+                    return Ok(report);
+                }
+            },
+        };
         let caps = CapabilitySet::for_node(&job.node, &job.granted);
         let snapshot = caps
             .restricts_writes()
@@ -402,6 +457,7 @@ impl LocalRunner {
             sandbox,
             root,
             ledger: &ledger,
+            tools: &remote,
         };
         let advisor = job
             .choice
@@ -533,6 +589,7 @@ impl AttemptRunner for LocalRunner {
 
 pub struct BusRunner {
     bus: Arc<dyn Bus>,
+    tokens: Option<TokenIssuer>,
     poll: Duration,
     lease: Duration,
     wait: Option<Duration>,
@@ -545,6 +602,7 @@ impl BusRunner {
     pub fn new(bus: Arc<dyn Bus>) -> Self {
         Self {
             bus,
+            tokens: None,
             poll: Duration::from_millis(100),
             lease: Duration::from_secs(30),
             wait: None,
@@ -571,6 +629,11 @@ impl BusRunner {
 
     pub fn with_subjects(mut self, subjects: Subjects) -> Self {
         self.subjects = subjects;
+        self
+    }
+
+    pub fn with_tokens(mut self, tokens: TokenIssuer) -> Self {
+        self.tokens = Some(tokens);
         self
     }
 
@@ -602,8 +665,13 @@ impl BusRunner {
 }
 
 impl AttemptRunner for BusRunner {
-    fn run(&self, job: AttemptJob) -> BoxFuture<'_, Result<AttemptReport>> {
+    fn run(&self, mut job: AttemptJob) -> BoxFuture<'_, Result<AttemptReport>> {
         Box::pin(async move {
+            if let Some(issue) = &self.tokens {
+                job.mcp_token = issue(&job).map_err(|e| {
+                    Error::Runner(format!("cannot issue the MCP session token: {e}"))
+                })?;
+            }
             let id = job.key.id();
             let subject = self.subjects.results_for(&job.key.request);
             publish_json(self.bus.as_ref(), &id, &self.subjects.attempts, &job).await?;
@@ -786,6 +854,39 @@ mod tests {
             }))
             .is_err()
         );
+    }
+
+    #[test]
+    fn a_job_skips_a_missing_token_and_never_debug_prints_one() {
+        let job: AttemptJob = serde_json::from_value(serde_json::json!({
+            "key": {"request": "req-1", "node": "a", "attempt": 1},
+            "session": "req-1-a-1",
+            "node": {
+                "id": "a", "title": "t", "kind": "code", "goal": "g", "acceptance": [],
+                "scope": {"read": [], "write": []}, "deps": [], "complexity": 1,
+                "risk": "low", "verify": [], "kb_refs": [], "budget": {
+                    "max_cost": null, "max_context_tokens": null, "max_output_tokens": null,
+                    "max_attempts": null, "max_wall_secs": null
+                }
+            },
+            "task": "do it",
+            "provider": "fake",
+            "choice": {"tier": "haiku", "effort": "low"},
+            "base": "abc",
+            "workdir": "/w",
+            "budget": {"cap": 1, "max_turns": 1, "max_output_tokens": 1}
+        }))
+        .unwrap();
+        assert_eq!(job.mcp_token, None);
+        let value = serde_json::to_value(&job).unwrap();
+        assert!(value.get("mcp_token").is_none());
+        let mut with = job.clone();
+        with.mcp_token = Some(SessionToken::new("fake-session-token"));
+        let value = serde_json::to_value(&with).unwrap();
+        assert_eq!(value["mcp_token"], "fake-session-token");
+        let back: AttemptJob = serde_json::from_value(value).unwrap();
+        assert_eq!(back, with);
+        assert!(!format!("{with:?}").contains("fake-session-token"));
     }
 
     #[test]

@@ -133,7 +133,7 @@ landlock, wiremock.
 Workers pull nodes from JetStream and write every step to the log; `wake(session)` on any worker
 resumes from the last event. A dead sandbox is returned to the model as a tool error. Secrets never
 enter sandboxes: each provider key lives only in its adapter; MCP tokens live in a vault behind a proxy that
-takes a session-scoped token.
+takes a session-scoped token (`aos gateway`, ADR-0030).
 
 ## Milestones
 

@@ -2,10 +2,10 @@
 id: aos-mcp
 type: module
 title: aos-mcp
-summary: Own MCP client (JSON-RPC over stdio or streamable HTTP, protocol 2025-11-25); server tools as AOS Tools mcp__<server>__<tool>; TOML config, capability filter, credential proxy.
+summary: Own MCP client (JSON-RPC over stdio or streamable HTTP, protocol 2025-11-25); tools as mcp__<server>__<tool>; TOML config, capability filter, credential proxy, HTTP gateway with session tokens.
 tags: [module, mcp, tools, capabilities]
-related: [adr-0023-mcp-client, adr-0024-capability-enforcement, adr-0025-credential-proxy, aos-tools, aos-harness, aos-cli, aos-core, forward-compatible-serde, adr-0008-own-sse-parser]
-sources: [crates/aos-mcp/src/lib.rs, crates/aos-mcp/src/config.rs, crates/aos-mcp/src/secret.rs, crates/aos-mcp/src/client.rs, crates/aos-mcp/src/transport.rs, crates/aos-mcp/src/sse.rs, crates/aos-mcp/src/tool.rs, crates/aos-mcp/src/servers.rs, crates/aos-mcp/tests/stdio.rs, crates/aos-mcp/tests/http.rs, crates/aos-mcp/tests/fixtures/fake_server.sh, crates/aos-mcp/Cargo.toml]
+related: [adr-0030-mcp-credential-gateway, adr-0023-mcp-client, adr-0024-capability-enforcement, adr-0025-credential-proxy, aos-tools, aos-harness, aos-cli, aos-core, forward-compatible-serde, adr-0008-own-sse-parser]
+sources: [crates/aos-mcp/src/lib.rs, crates/aos-mcp/src/config.rs, crates/aos-mcp/src/secret.rs, crates/aos-mcp/src/client.rs, crates/aos-mcp/src/transport.rs, crates/aos-mcp/src/sse.rs, crates/aos-mcp/src/tool.rs, crates/aos-mcp/src/servers.rs, crates/aos-mcp/src/token.rs, crates/aos-mcp/src/gateway.rs, crates/aos-mcp/src/remote.rs, crates/aos-mcp/tests/gateway.rs, crates/aos-mcp/tests/stdio.rs, crates/aos-mcp/tests/http.rs, crates/aos-mcp/tests/fixtures/fake_server.sh, crates/aos-mcp/Cargo.toml]
 status: active
 confidence: verified
 last_verified: 2026-12-14@cee1dd4
@@ -16,10 +16,10 @@ Seam: `CredentialProxy` (`src/secret.rs`, ADR-0025); `McpTool` implements `aos_t
 points: `McpConfig::load`, `McpServers::connect` / `connect_with(config, &dyn CredentialProxy)`, `McpServers::tools_for` (`src/servers.rs`), `McpClient` (`src/client.rs`).
 
 ## Depends on
-- aos-core — `Capability::Mcp`, `CapabilitySet::allows_mcp`, `BoxFuture` (edge added 2026-12-14)
-- aos-tools — `Tool`, `ToolSpec` (with `strict: false`), `ToolOutput`, `Risk` (edge added 2026-12-14)
-- toml (owner config), reqwest + futures-util (HTTP), tokio process/io-util (stdio); no rmcp (ADR-0023)
-- Used by: aos-cli (composition root; `src/mcp.rs`).
+- aos-core (`Capability::Mcp`, `allows_mcp`, `BoxFuture`), aos-tools (`Tool`, `ToolSpec`, `Risk`) (2026-12-14)
+- toml, reqwest + futures-util (HTTP), tokio process/io-util (stdio), no rmcp (ADR-0023); hmac 0.13 +
+  sha2 + base64 0.22 (tokens), axum + tokio net (gateway) (2026-12-14)
+- Used by: aos-cli (composition root; `src/mcp.rs`, `src/gateway.rs`); aos-kernel tests (dev).
 
 ## Config (`config.rs`, owner file, not a wire type, so unknown keys are rejected)
 - `[servers.<name>]` with `command` + `args` + `env` (variable names) + `cwd`, or `url`; plus
@@ -31,16 +31,14 @@ points: `McpConfig::load`, `McpServers::connect` / `connect_with(config, &dyn Cr
   `Authorization`, not one aos sets itself), `scheme` (default `Bearer`, `""` = bare token, one
   printable word); command -> `secret_env = [..]`. Names `^[A-Z_][A-Z0-9_]*$`, provider keys refused,
   a name in both `env` and `secret_env` or twice is refused (test: src/config.rs::tests::invalid_auth_is_rejected_with_the_reason, src/config.rs::tests::auth_parses_with_defaults_for_both_kinds).
-- `default_path`: `$XDG_CONFIG_HOME/aos/mcp.toml`, else `$HOME/.config/aos/mcp.toml`; empty = unset
-  (test: src/config.rs::tests::default_path_prefers_xdg_config_home).
+- `default_path`: `$XDG_CONFIG_HOME/aos/mcp.toml`, else `$HOME/.config/aos/mcp.toml` (test: src/config.rs::tests::default_path_prefers_xdg_config_home).
 
 ## Credentials (`secret.rs`, M6 part C)
 - `McpClient::connect_with` resolves `Endpoint::secret_vars()` once through the proxy (no call when
   empty); `EnvCredentialProxy::default()` reads the process env, `from_lookup` injects a lookup.
   Missing var -> `Error::Secret` naming server and variable, only that server fails; a value under
   `MIN_SECRET_BYTES` (8) is refused (test: tests/stdio.rs::stdio_missing_or_short_secret_fails_only_that_server, tests/http.rs::http_missing_token_fails_the_connect_naming_only_the_variable, src/secret.rs::tests::env_proxy_names_a_missing_variable_without_values).
-- `SecretValue` / `Secrets` Debug and Display print `[redacted]` / var names; no Serialize; values are
-  `pub(crate)` readable (test: src/secret.rs::tests::short_secrets_are_refused_and_debug_hides_values).
+- `SecretValue` / `Secrets` Debug and Display print `[redacted]` / var names; no Serialize (test: src/secret.rs::tests::short_secrets_are_refused_and_debug_hides_values).
 - `Secrets::redact`: raw, JSON-escaped, percent-encoded and base64 (incl. embedded alignments) forms
   -> `[redacted:<VAR>]`, longest first (test: src/secret.rs::tests::redacts_raw_json_url_and_base64_forms).
   Applied to every listed tool value (`redact_value`, keys too), results (before the 64 KiB cap),
@@ -50,11 +48,9 @@ points: `McpConfig::load`, `McpServers::connect` / `connect_with(config, &dyn Cr
   before any I/O: is_error `... is not granted to this task node; nothing was sent` (test: tests/http.rs::ungranted_call_is_refused_before_any_request, tests/stdio.rs::ungranted_call_is_refused_by_the_tool_itself).
 
 ## Client contracts
-- Handshake: `initialize` with `protocolVersion` 2025-11-25, empty capabilities, clientInfo `aos`;
-  the server's answer version is kept (`McpClient::protocol`) and sent as `MCP-Protocol-Version` on
-  HTTP; then `notifications/initialized`. Request ids are numbers from 1 per client.
-- `list_tools` follows `nextCursor` (non-empty string) up to 100 pages; a repeated cursor is an
-  error. Tools are listed once at connect; `tools/list_changed` is ignored (test: tests/stdio.rs::lists_tools_across_pages_and_skips_unmappable_ones, tests/http.rs::http_json_responses_round_trip).
+- Handshake: `initialize` (2025-11-25, clientInfo `aos`); the answered version is sent as
+  `MCP-Protocol-Version` on HTTP; then `notifications/initialized`; numeric ids from 1 per client.
+- `list_tools` follows `nextCursor` up to 100 pages (repeat = error), once at connect; `tools/list_changed` ignored (test: tests/stdio.rs::lists_tools_across_pages_and_skips_unmappable_ones, tests/http.rs::http_json_responses_round_trip).
 - `call_tool` never returns `Err`: JSON-RPC error -> is_error `MCP tool <s>/<t>: error <code>: <msg>`
   (message cut to 2000 chars); timeout -> `timed out after N s; the call may or may not have taken
   effect` and a `notifications/cancelled`; dead stdio server -> `the MCP server exited; ...`, and
@@ -100,14 +96,25 @@ points: `McpConfig::load`, `McpServers::connect` / `connect_with(config, &dyn Cr
   with `caps.allows_mcp(server, tool)` (solve attempts); order is stable, so a node's ToolSet is
   fixed (test: tests/stdio.rs::capability_filter_keeps_only_granted_tools).
 
+## Gateway (M7 part E, 2026-12-14, ADR-0030; `token.rs`, `gateway.rs`, `remote.rs`)
+- `GatewayKey` (env `AOS_GATEWAY_KEY`, >= 32 bytes, Debug redacted): `base64url(claims).base64url(hmac-sha256)`;
+  claims keep only Mcp grants, sorted, deduped; verify: <= 16 KiB, constant-time MAC, parse,
+  `now >= expires_at_unix` = expired (tests: src/token.rs::tests::tampered_payload_or_mac_and_other_keys_are_refused, src/token.rs::tests::canonical_encoding_is_stable).
+- `Gateway::new(key, servers).router()`, `gateway::serve`: `GET /v1/tools` (granted `RemoteToolSpec`s);
+  `POST /v1/call` -> 401 token / 400 body / 403 grant / 404 tool / 200 `{content, is_error}` via
+  `McpTool::call` (redacted, server timeout); 1 MiB cap -> 413; `{error}` bodies never echo the token
+  (tests: tests/gateway.rs::a_granted_call_returns_the_redacted_result_and_others_are_403, tests/gateway.rs::bad_and_expired_tokens_are_401_and_never_echoed, tests/gateway.rs::a_body_over_one_mib_is_refused).
+- `GatewayClient` (http(s) without credentials, sensitive header, no redirects, total timeout 3630 s)
+  -> `RemoteMcpTool`: McpTool name rule, unknown risk = Irreversible, `strict: false`, capability Mcp.
+  Never Err: connect failure `...; nothing was sent`; transport, 5xx, unreadable 200 `...; the call
+  may or may not have taken effect`; 401/403 with the reason (tests: tests/gateway.rs::remote_tools_mirror_the_grants_and_call_through_the_gateway, tests/gateway.rs::remote_errors_map_to_tool_errors_with_the_reason).
+  Hazard: `call_id` (`<pid>-<n>`) is for logs only; retried calls are not deduplicated (unchecked).
+
 ## Testing notes
-- The fake stdio server is `tests/fixtures/fake_server.sh`, run as `bash <script> <extra tool>`;
-  aos-cli tests reuse it via `CARGO_MANIFEST_DIR/../aos-mcp/...`. It matches ids and methods with bash
-  regexes and relies on serde_json's sorted keys (`arguments` before `name`), so test arguments must
-  not contain a `name` key.
-- HTTP tests use wiremock with a closure responder that echoes the request id.
+- Fake stdio server `tests/fixtures/fake_server.sh` (`bash <script> <extra tool>`; reused by aos-cli
+  and aos-kernel tests via `CARGO_MANIFEST_DIR/../aos-mcp/...`) relies on serde_json's sorted keys,
+  so test arguments must not contain a `name` key. HTTP tests: wiremock echoing the request id.
 
 ## Open
-- No OAuth or token refresh; the vault/session-token proxy is M7 (ADR-0025).
-- Tool descriptions and outputs are untrusted text; the harness injection guard now also checks
-  `mcp__*` outputs (aos-harness), descriptions are not checked.
+- No OAuth or MCP token refresh; gateway session tokens have no refresh or revocation (ADR-0030).
+- Descriptions and outputs are untrusted; the harness guard checks `mcp__*` outputs, not descriptions.

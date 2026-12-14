@@ -55,7 +55,7 @@ pub fn config_path(
     }
 }
 
-fn load(explicit: Option<&Path>) -> Result<Option<(PathBuf, McpConfig)>, AppError> {
+pub(crate) fn load(explicit: Option<&Path>) -> Result<Option<(PathBuf, McpConfig)>, AppError> {
     let Some(path) = config_path(explicit, |k| std::env::var(k).ok()) else {
         return Ok(None);
     };

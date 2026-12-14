@@ -22,9 +22,10 @@ aos kb path [--workdir DIR] [--db PATH]
 aos solve <REQUEST> --workdir <DIR> [--planner-model ID] [--judge jev|model|none] [--router policy|stats] [--no-context] [--no-librarian] [--db PATH]
         [--sandbox bwrap|none] [--ro-path PATH]... [--network] [--allow-cmd PREFIX]...
         [--allow-mcp SERVER/TOOL]... [--allow-net HOST]... [--mcp-config PATH] [--parallel N]
-        [--distributed --bus nats://HOST:4222|memory [--attempt-wait-secs 3600]]
+        [--distributed --bus nats://HOST:4222|memory [--attempt-wait-secs 3600] [--gateway URL]]
 aos worker --bus nats://HOST:4222 [--db PATH|postgres://...] [--concurrency N] [--lease-secs 60]
-        [--name NAME] [--judge jev|model|none] [--sandbox bwrap] [--ro-path PATH]...
+        [--name NAME] [--judge jev|model|none] [--sandbox bwrap] [--ro-path PATH]... [--gateway URL]
+aos gateway [--mcp-config PATH] [--listen 127.0.0.1:7878] [--allow-remote]
 aos mcp list [--mcp-config PATH]
 aos solve --follow-up <REQUEST_ID> <MESSAGE> [same options, no --workdir]
 ```
@@ -203,7 +204,7 @@ each attempt is published as a job on the bus and run by an `aos worker` (ADR-00
 - A finished job delivered twice is not run again: the worker finds the stored report in the log
   and sends it back.
 - Needs `--sandbox bwrap` without `--network` on both sides (workers run unattended; every
-  approval is denied). `--allow-mcp` is refused until the credential gateway exists.
+  approval is denied). `--allow-mcp` needs `--gateway URL` (next section).
 - The NATS bus needs a build with `cargo build -p aos-cli --features nats` (off by default to keep
   the binary lean). `--bus memory` runs one in-process worker per `--parallel` and is refused by
   `aos worker`.
@@ -277,6 +278,40 @@ scheme = "Bearer"
   tool (`<tool>  <risk>  <aos name>`), or `<server>: error: ...`, then skipped-tool warnings; it
   exits 1 if any server failed.
 
+## MCP in distributed mode
+
+Workers never hold MCP secrets. One `aos gateway` process holds them and serves the granted tools
+over HTTP; every call carries a short-lived session token that the coordinator signs per attempt.
+
+```
+export AOS_GATEWAY_KEY=$(openssl rand -hex 32)       # same value for the gateway and the coordinator
+aos gateway --mcp-config ~/.config/aos/mcp.toml       # listens on 127.0.0.1:7878
+aos worker --bus nats://HOST:4222 --db postgres://... --gateway http://127.0.0.1:7878
+aos solve "..." --workdir . --distributed --bus nats://HOST:4222 \
+    --gateway http://127.0.0.1:7878 --allow-mcp github/search_code
+```
+
+- The gateway connects every server of its config once, with the secrets from its own environment
+  (`[servers.<name>.auth]`, as above), and redacts them from everything it returns.
+- `AOS_GATEWAY_KEY` (at least 32 bytes) is needed by the gateway and the coordinator, not by
+  workers. Without it, or with a shorter value, both refuse to start (exit 2).
+- The coordinator issues one token per attempt: the request, node, attempt and the `--allow-mcp`
+  grants, signed with HMAC-SHA256 and valid for `--attempt-wait-secs`. Attempts without MCP grants
+  get no token. The token travels in the job on the bus; it is never written to the event log.
+- A worker started with `--gateway URL` lists the token's tools at the start of each attempt
+  (`GET /v1/tools`) and calls them with `POST /v1/call`; the attempt log shows them as
+  `mcp__<server>__<tool>` with `tool_approval` `granted by --allow-mcp`, as in local mode. A
+  job with a token on a worker without `--gateway` fails with a reason naming `--gateway`.
+- The gateway answers 401 for a missing, forged or expired token, 403 for a tool the token does
+  not grant, 413 for a body over 1 MiB; the worker turns these into tool errors for the model.
+  A lost connection or a 5xx is a tool error saying the call may or may not have taken effect.
+- The gateway speaks plain HTTP and listens on loopback only; `--listen 0.0.0.0:PORT` needs
+  `--allow-remote` and belongs behind a TLS proxy. Tokens cannot be revoked or refreshed: an
+  attempt that outlives `--attempt-wait-secs` loses MCP access (the coordinator has given up on it
+  by then anyway).
+- Without `--distributed`, `aos solve` keeps the in-process MCP client; `--gateway` is ignored
+  there (clap requires `--distributed`).
+
 ## Sandbox modes
 
 | Mode | Effect on `bash` | Risk |
@@ -322,6 +357,7 @@ example `~/.cargo`, `~/.rustup`, an nvm directory) are missing. Expose them read
 | `JEV_BASE_URL` | Jev endpoint (default https://api.typesafe.ai). |
 | `AOS_MAX_SPEND_USD` | Spend cap per run or per solve request in USD (default 5.00). |
 | `AOS_MAX_REQUESTS_PER_MINUTE` | Request rate cap (default 30). |
+| `AOS_GATEWAY_KEY` | Session-token signing key (>= 32 bytes) shared by `aos gateway` and `aos solve --distributed --gateway`. |
 | `XDG_STATE_HOME`, `HOME` | Locate the default event database. |
 
 ## Event database

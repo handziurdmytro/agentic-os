@@ -288,7 +288,7 @@ pub(crate) async fn build_loop(
     hooks: RunHooks,
 ) -> Result<AgentLoop, AppError> {
     let (sandbox, id) = create_sandbox(workdir, cfg).await?;
-    loop_in(deps, log, workdir, cfg, sandbox, id, hooks, None)
+    loop_in(deps, log, workdir, cfg, sandbox, id, hooks, None, &[])
 }
 
 pub(crate) fn host_cargo_home() -> Option<PathBuf> {
@@ -342,6 +342,7 @@ pub(crate) fn loop_in(
     id: SandboxId,
     hooks: RunHooks,
     caps: Option<&CapabilitySet>,
+    extra: &[Arc<dyn Tool>],
 ) -> Result<AgentLoop, AppError> {
     let choice = cfg.choice;
     let network = cfg.network;
@@ -358,6 +359,7 @@ pub(crate) fn loop_in(
         ),
     ];
     tools.extend(cfg.mcp.tools_for(caps));
+    tools.extend(extra.iter().cloned());
     let tools = ToolSet::new(tools)?;
     let ctx = ToolContext {
         sandbox: id,

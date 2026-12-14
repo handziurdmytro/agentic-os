@@ -7,6 +7,7 @@ pub mod approve;
 pub mod args;
 pub mod context;
 pub mod distributed;
+pub mod gateway;
 pub mod kbview;
 pub mod mcp;
 pub mod render;
