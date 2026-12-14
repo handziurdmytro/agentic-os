@@ -5,6 +5,8 @@ use std::time::{Duration, Instant};
 use aos_core::MicroUsd;
 use serde::{Deserialize, Serialize};
 
+pub const MIN_CLAMPED_MAX_TOKENS: u32 = 2_048;
+
 const WINDOW: Duration = Duration::from_secs(60);
 const DEFAULT_CAP: MicroUsd = MicroUsd(5_000_000);
 const DEFAULT_RPM: u32 = 30;

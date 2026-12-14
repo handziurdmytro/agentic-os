@@ -150,7 +150,7 @@ pub fn input_ceiling(counted: u64) -> u64 {
     counted.saturating_add(counted / 10).saturating_add(1_024)
 }
 
-pub const MIN_CLAMPED_MAX_TOKENS: u32 = 2_048;
+pub use aos_model::MIN_CLAMPED_MAX_TOKENS;
 
 pub fn worst_case(
     req: &MessagesRequest,

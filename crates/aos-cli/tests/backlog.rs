@@ -536,8 +536,8 @@ async fn a_budget_stop_leaves_untouched_cards_todo() {
         false,
     );
     let f = fake();
-    reply(&f, 20_000);
-    reply(&f, 20_000);
+    reply(&f, 30_000);
+    reply(&f, 30_000);
     let l = ledger(50_000);
     let metered = Arc::new(Metered {
         inner: f.clone(),

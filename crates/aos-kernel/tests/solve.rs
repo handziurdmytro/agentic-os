@@ -1485,7 +1485,7 @@ async fn escalation_skips_a_rung_whose_worst_call_exceeds_the_remaining_budget()
     ));
     f.push(text("first try", 0));
     f.push(text("second try", 0));
-    let h = build(f.clone(), ledger(50_000), None, None, true).await;
+    let h = build(f.clone(), ledger(30_000), None, None, true).await;
     let (out, _) = solve_at_input(&h, "req-fit-esc", 20_000).await;
     assert!(out.verified, "{out:?}");
     let reqs = f.requests();
@@ -1514,7 +1514,7 @@ async fn first_route_skips_an_unaffordable_start_rung() {
     let f = fake();
     f.push(text(&plan(vec![node("a", &[], 4, "true")]), 0));
     f.push(text("done", 0));
-    let h = build(f.clone(), ledger(50_000), None, None, true).await;
+    let h = build(f.clone(), ledger(30_000), None, None, true).await;
     let (out, _) = solve_at_input(&h, "req-fit-first", 20_000).await;
     assert!(out.verified, "{out:?}");
     let reqs = f.requests();
@@ -1530,12 +1530,25 @@ async fn nothing_that_fits_ends_the_request_on_the_budget() {
     let f = fake();
     f.push(text(&plan(vec![node("a", &[], 1, "true")]), 0));
     f.push(text("never sent", 0));
-    let h = build(f.clone(), ledger(30_000), None, None, true).await;
-    let (out, _) = solve(&h, "req-fit-none").await;
+    let h = build(f.clone(), ledger(20_000), None, None, true).await;
+    let (out, _) = solve_at_input(&h, "req-fit-none", 20_000).await;
     assert_eq!(out.status, SolveStatus::BudgetExceeded, "{out:?}");
     assert!(!out.verified);
     assert_eq!(f.requests().len(), 1);
     assert!(out.nodes[0].attempts.is_empty());
+}
+
+#[tokio::test]
+async fn rung_fits_when_its_floor_call_fits_though_the_full_call_does_not() {
+    let f = fake();
+    f.push(text(&plan(vec![node("a", &[], 3, "true")]), 0));
+    f.push(text("done", 0));
+    let h = build(f.clone(), ledger(25_000), None, None, true).await;
+    let (out, _) = solve_at_input(&h, "req-fit-floor", 20_000).await;
+    assert!(out.verified, "{out:?}");
+    assert_eq!(f.requests()[1].model.model, "claude-sonnet-5-5");
+    let routed = sources(request_events(&h, "req-fit-floor").await);
+    assert_eq!(routed[0].0, "policy");
 }
 
 #[tokio::test]

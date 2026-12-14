@@ -1382,7 +1382,9 @@ impl Run<'_> {
                 self.deps.pricing.as_deref(),
                 &choice,
                 attempt_input(self.opts, choice.tier),
-                self.opts.max_output_tokens,
+                self.opts
+                    .max_output_tokens
+                    .min(aos_model::MIN_CLAMPED_MAX_TOKENS),
             );
             if worst <= remaining {
                 break;
