@@ -6,7 +6,7 @@ use aos_core::{
     BucketStats, Complexity, MicroUsd, Risk, RoutingObservation, Rung, RungKey, aggregate,
 };
 use aos_router::{PolicyRouter, RouteInput, RouteSource, Router, StatsConfig, StatsRouter};
-use aos_store::{EventLog, SqliteEventLog};
+use aos_store::{EventIndex, EventLog, SqliteEventLog};
 use serde::{Deserialize, Serialize};
 
 use crate::app::{AppError, open_log};

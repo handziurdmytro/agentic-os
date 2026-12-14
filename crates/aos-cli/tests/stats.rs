@@ -2,7 +2,7 @@
 
 use aos_cli::stats::{StatsReport, import, show};
 use aos_core::{Effort, Event, EventKind, MicroUsd, RequestId, SessionId};
-use aos_store::{EventLog, SqliteEventLog};
+use aos_store::{EventIndex, EventLog, SqliteEventLog};
 
 fn ev(session: &str, seq: u64, kind: EventKind) -> Event {
     Event {

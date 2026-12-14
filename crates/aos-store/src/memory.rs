@@ -1,9 +1,9 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use aos_core::{BoxFuture, Event, SessionId};
+use aos_core::{BoxFuture, Event, RoutingObservation, SessionId};
 
-use crate::{EventLog, Result, check_batch};
+use crate::{EventIndex, EventLog, Result, SessionInfo, check_batch, observation_of};
 
 #[derive(Debug, Default)]
 pub struct MemoryEventLog {
@@ -52,6 +52,80 @@ impl EventLog for MemoryEventLog {
 
     fn next_seq<'a>(&'a self, session: &'a SessionId) -> BoxFuture<'a, Result<u64>> {
         Box::pin(async move { Ok(self.next_seq_now(session)) })
+    }
+}
+
+impl MemoryEventLog {
+    fn sorted(&self) -> Vec<(SessionId, Vec<Event>)> {
+        let mut all: Vec<_> = self
+            .lock()
+            .iter()
+            .map(|(s, log)| (s.clone(), log.clone()))
+            .collect();
+        all.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+        all
+    }
+}
+
+fn info_of(session: &SessionId, log: &[Event]) -> SessionInfo {
+    SessionInfo {
+        session: session.clone(),
+        last_seq: u64::try_from(log.len().saturating_sub(1)).unwrap_or(u64::MAX),
+        started_at_unix_ms: log.first().map_or(0, |ev| ev.at_unix_ms),
+    }
+}
+
+impl EventIndex for MemoryEventLog {
+    fn sessions(&self) -> BoxFuture<'_, Result<Vec<SessionInfo>>> {
+        Box::pin(async move {
+            Ok(self
+                .sorted()
+                .iter()
+                .map(|(s, log)| info_of(s, log))
+                .collect())
+        })
+    }
+
+    fn request_sessions(&self) -> BoxFuture<'_, Result<Vec<SessionInfo>>> {
+        Box::pin(async move {
+            let mut out: Vec<SessionInfo> = self
+                .sorted()
+                .iter()
+                .filter(|(_, log)| {
+                    log.first().is_some_and(|ev| {
+                        matches!(ev.kind, aos_core::EventKind::RequestReceived { .. })
+                    })
+                })
+                .map(|(s, log)| info_of(s, log))
+                .collect();
+            out.sort_by_key(|a| std::cmp::Reverse(a.started_at_unix_ms));
+            Ok(out)
+        })
+    }
+
+    fn routing_observations(&self) -> BoxFuture<'_, Result<Vec<RoutingObservation>>> {
+        Box::pin(async move {
+            Ok(self
+                .sorted()
+                .iter()
+                .flat_map(|(_, log)| log.iter())
+                .filter_map(|ev| observation_of(&ev.kind))
+                .collect())
+        })
+    }
+
+    fn routing_sessions(&self) -> BoxFuture<'_, Result<Vec<SessionId>>> {
+        Box::pin(async move {
+            Ok(self
+                .sorted()
+                .into_iter()
+                .filter(|(_, log)| {
+                    log.iter()
+                        .any(|ev| matches!(ev.kind, aos_core::EventKind::AttemptRecorded { .. }))
+                })
+                .map(|(s, _)| s)
+                .collect())
+        })
     }
 }
 

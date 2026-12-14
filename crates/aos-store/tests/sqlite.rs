@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use aos_core::{Effort, Event, EventKind, MicroUsd, RequestId, SessionId, Tier};
-use aos_store::{Error, EventLog, SqliteEventLog};
+use aos_store::{Error, EventIndex, EventLog, SqliteEventLog};
 use sqlx::Row;
 use sqlx::sqlite::SqliteConnectOptions;
 

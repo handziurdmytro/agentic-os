@@ -14,7 +14,7 @@ use aos_harness::{CancelToken, Checkpointer, RunOutcome};
 use aos_model::ModelProvider;
 use aos_model::spend::SpendLedger;
 use aos_sandbox::{FileChange, GitCheckpoints};
-use aos_store::{EventLog, SqliteEventLog};
+use aos_store::{EventIndex, EventLog, SqliteEventLog};
 use serde::{Deserialize, Serialize};
 
 use crate::app::{self, AppError, Deps, RunHooks, RunOpts, SandboxConfig};

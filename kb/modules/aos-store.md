@@ -2,10 +2,10 @@
 id: aos-store
 type: module
 title: aos-store
-summary: Append-only event log, the source of truth; SQLite now, Postgres later. Seam: EventLog (append with expected seq, read from seq, next_seq).
+summary: Append-only event log, the source of truth; SQLite, Postgres and memory backends. Seams: EventLog (append with expected seq, read from seq, next_seq) and EventIndex (session and routing queries).
 tags: [module, store]
-related: [adr-0002-event-log-source-of-truth, trait-seam, adr-0012-sqlite-event-log-schema-v1]
-sources: [crates/aos-store/src/lib.rs, crates/aos-store/src/memory.rs, crates/aos-store/src/sqlite.rs, crates/aos-store/tests/sqlite.rs, crates/aos-store/Cargo.toml, tasks/T-0038.json, tasks/T-0039.json]
+related: [adr-0002-event-log-source-of-truth, trait-seam, adr-0012-sqlite-event-log-schema-v1, adr-0028-postgres-event-log]
+sources: [crates/aos-store/src/lib.rs, crates/aos-store/src/memory.rs, crates/aos-store/src/sqlite.rs, crates/aos-store/src/postgres.rs, crates/aos-store/tests/sqlite.rs, crates/aos-store/tests/conformance.rs, crates/aos-store/Cargo.toml, tasks/T-0038.json, tasks/T-0039.json]
 status: active
 confidence: verified
 last_verified: 2026-12-08@a08b88f
@@ -17,7 +17,7 @@ all-or-nothing; read returns seq >= from in order; next_seq is 0 for an unknown 
 
 ## Depends on
 - aos-core — Event, EventKind, SessionId, BoxFuture
-- sqlx (runtime-tokio, sqlite; no macros, no migrate) — used by `SqliteEventLog` only
+- sqlx (runtime-tokio, sqlite, postgres; no macros, no migrate) — used by `SqliteEventLog` and `PgEventLog` only
 
 ## Batch rules (one function for every backend)
 `crates/aos-store/src/lib.rs::check_batch(events, next)` is the only place the append rules live.
@@ -71,7 +71,8 @@ failures; `UnsupportedSchema` by `SqliteEventLog::open`. `MemoryEventLog` return
   future_kind_row_reads_as_unknown, newer_schema_refused, corrupt_row_is_typed_error.
 - Queries are sqlx runtime API only. Verified: `rg -n 'query!|query_as!' crates/aos-store` is empty.
 
-## Queries on `SqliteEventLog` (docs moved from the code on 2026-12-08)
+## Queries: trait `EventIndex` (docs moved from the code on 2026-12-08)
+The four query methods are no longer inherent: `EventIndex` (dyn-compatible, BoxFuture) is implemented by `SqliteEventLog`, `PgEventLog` and `MemoryEventLog`. Callers must `use aos_store::EventIndex`. `EventStore` = `EventLog + EventIndex` (blanket impl), the type behind `open_event_log`.
 - Rows are only inserted, never updated or deleted (unchecked). A second writer at the same seq gets `Error::SeqConflict` (test: tests/sqlite.rs::concurrent_writers_one_wins).
 - Hazard: sqlx database errors carry SQLite's message only, never bound values (unchecked).
 - `open` creates schema v1 on a version-0 file (test: tests/sqlite.rs::round_trip_survives_reopen) and refuses a newer schema with `UnsupportedSchema` (test: tests/sqlite.rs::newer_schema_refused).
@@ -80,6 +81,21 @@ failures; `UnsupportedSchema` by `SqliteEventLog::open`. `MemoryEventLog` return
 - `routing_observations()`: one `RoutingObservation` per `attempt_recorded` row across sessions, ordered by session and seq. Skipped: `interrupted` attempts, legacy rows with reason `cancelled` or starting `the request spend cap` (cancel or budget stops), unknown model ids and attempts without effort. Failed agents and failed verifications count (test: tests/sqlite.rs::routing_observations_skip_interrupted_attempts)
 - `routing_sessions()`: sessions holding at least one `attempt_recorded`, ordered by id (test: tests/sqlite.rs::routing_observations_skip_interrupted_attempts)
 
+## PgEventLog (M7 part C, ADR-0028)
+- `crates/aos-store/src/postgres.rs::PgEventLog`: sqlx `PgPool` (8 connections). `connect(url)` migrates; `connect_in(url, Some(schema))` pins `search_path` (tests use one fresh schema each).
+- Schema v1: `aos_schema(version)` plus `events(session TEXT, seq BIGINT, at_unix_ms BIGINT, kind TEXT, event TEXT, PRIMARY KEY (session, seq))`; same semantics as SQLite v1, `event` holds the full Event JSON (source of truth). Migration runs in one transaction under `pg_advisory_xact_lock`, so concurrent starters are safe and a second run is a no-op (test: tests/conformance.rs::postgres_migration_is_idempotent_and_refuses_newer). A stored version above 1 gives `UnsupportedSchema` (same test).
+- Append is one transaction: read `MAX(seq)+1`, `check_batch`, insert rows, commit. Seq contiguity and uniqueness are enforced by the primary key; the loser of a race gets `Error::SeqConflict` (the typed conflict; unique violation at insert or commit), never a reorder (test: tests/conformance.rs::postgres_concurrent_one_wins, postgres::t_conflict_on_duplicate).
+- Unknown kinds: append rejects `EventKind::Unknown`; a stored row with a future kind reads as `Unknown` and its JSON is untouched (test: tests/conformance.rs::postgres_unknown_kind_row_reads_as_unknown).
+- All `ORDER BY session` use `COLLATE "C"` so the order equals SQLite and memory byte order (test: tests/conformance.rs::postgres::t_sessions_order).
+- Hazard: the connection URL may hold a password; connect errors replace the URL and the password with a placeholder and the URL is never logged (test: tests/conformance.rs::connect_error_never_contains_the_password).
+- Postgres tests run only when `AOS_TEST_PG_URL` is set, else they print a skip line and return; each uses a fresh schema dropped at the end.
+
+## Conformance suite
+`tests/conformance.rs` runs one generic fn per behaviour against memory, SQLite and Postgres: t_append_read_next, t_gapless, t_conflict_on_duplicate, t_unknown_rejected, t_sessions_order, t_request_sessions, t_routing, t_large_and_unicode (2 MB payload, unicode), plus concurrent-writer tests per backend.
+
+## `open_event_log(target)`
+`crates/aos-store/src/lib.rs::open_event_log`: `postgres://` or `postgresql://` gives `PgEventLog`; `sqlite:<path>` or a bare path gives `SqliteEventLog`. Returns `Arc<dyn EventStore>` (test: tests/conformance.rs::open_event_log_picks_the_backend). For the `--db` flag of part D.
+
 ## Invariants
 - Append is atomic per batch and rejects a wrong first seq (optimistic concurrency) (check: `memory::tests`, `tests/sqlite.rs::wrong_first_seq_conflicts`)
 - A batch with an `EventKind::Unknown` event is never stored (check: `memory::tests::unknown_kind_rejected`)
@@ -87,6 +103,7 @@ failures; `UnsupportedSchema` by `SqliteEventLog::open`. `MemoryEventLog` return
 - A newer schema is never written by an older binary (check: `tests/sqlite.rs::newer_schema_refused`)
 
 ## Status
+M7 part C: `PgEventLog`, `EventIndex`, `open_event_log` and the conformance suite are in place (ADR-0028, proposed). The CLI still holds `Arc<SqliteEventLog>`; switching it to `EventStore` is part D.
 M2 in progress. `MemoryEventLog` (T-0038) and `SqliteEventLog` (T-0039, schema v1) are in place; both call
 `check_batch`. Event log location and the workdir refusal are the CLI's job (ADR-0012 item 8), not this crate's.
 Open: `SqliteEventLog` has no `close`, so pool shutdown is not deterministic (T-0039 follow-up).

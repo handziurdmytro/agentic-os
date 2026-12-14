@@ -14,7 +14,7 @@ use aos_model::spend::SpendLedger;
 use aos_model::{Decider, ModelDecider, ModelProvider};
 use aos_planner::LlmPlanner;
 use aos_router::{PolicyRouter, Router, StatsConfig, StatsRouter};
-use aos_store::EventLog;
+use aos_store::{EventIndex, EventLog};
 use aos_verify::{CommandVerifier, DEFAULT_JUDGE_THRESHOLD, Unconfined};
 use serde::{Deserialize, Serialize};
 
