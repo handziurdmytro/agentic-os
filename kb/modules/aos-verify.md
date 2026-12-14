@@ -8,7 +8,7 @@ related: [adr-0018-jev-first-for-typed-judgments, adr-0010-typed-decision-seam, 
 sources: [crates/aos-verify/src/lib.rs, crates/aos-verify/Cargo.toml]
 status: active
 confidence: verified
-last_verified: 2026-12-07@a49fb38
+last_verified: 2026-12-15@b07aadc
 ---
 # aos-verify
 
@@ -21,6 +21,7 @@ Seam: `Verifier` (verify) returning `Verdict {passed, checks, judge, reason, dec
 - aos-tools — `shell_policy::classify` for unconfined verify commands
 - aos-harness — `Approver`/`ApprovalRequest` (the same approver the attempts use); no cycle, aos-harness does not depend on aos-verify
 - aos-model — `Decider`, `Question`, `Decision` for the judge
+- tracing — warns when diff evidence or a criterion command is unavailable (2026-12-15)
 
 ## CommandVerifier (M3 slice, 2026-12-07)
 - Each command runs as `sh -c <cmd>` with cwd `.` (the sandbox root = workdir), timeout 300 s by
@@ -48,6 +49,8 @@ Seam: `Verifier` (verify) returning `Verdict {passed, checks, judge, reason, dec
   "verify commands passed; judge skipped: budget". No judge configured (`--judge none`) passes on
   the commands alone. (test: src/lib.rs::tests::judge_refused_by_the_budget_is_skipped_and_not_verified, 2026-12-14)
   (test: src/lib.rs::tests::judge_asks_one_question_per_acceptance_item, judge_below_threshold_fails_and_high_risk_uses_other_decider)
+- Diff evidence (2026-12-15): the judge's diff runs `git status --short && git diff --no-color` with stderr kept. On a nonzero exit, timeout or exec error the evidence item is `Working tree changes unavailable: <stderr tail or status>` and a `tracing::warn!` fires; the verdict is not failed by it. Before, `2>/dev/null` hid a broken git and the judge saw an empty diff (eval 2026-12-14 aos-self). (test: src/lib.rs::tests::failing_diff_is_reported_not_hidden, src/lib.rs::tests::diff_exec_error_is_reported_not_fatal, src/lib.rs::tests::successful_diff_is_evidence)
+- Criterion commands (2026-12-15): with a judge configured, backticked spans of each acceptance item that start with a `CRITERION_COMMANDS` prefix (whole words: cargo tree/check/test/clippy/metadata, rg, grep, git diff/log/show/status) and contain no `SHELL_METACHARS` (`; & | > < $` backtick, newline, CR, parens) or `FORBIDDEN_FLAGS` prefix (`--pre`, `--output`, `--ext-diff`, `--config`) run via the same `check` path (sandbox, timeout). Evidence `Command `<cmd>` from this criterion exited <code>; output tail:` goes to that item's question only; a nonzero exit is evidence, not a failure. A span equal to a verify command is not rerun (its tail is reused). Caps: 3 per item, 6 runs per node; a command cited by two items runs once. Unconfined, an Irreversible-classified span is skipped without asking. (test: src/lib.rs::tests::criterion_command_output_goes_to_its_own_item_only, unsafe_or_unlisted_spans_are_not_run, span_equal_to_a_verify_command_is_not_run_twice, criterion_commands_respect_item_and_node_caps, no_judge_runs_no_criterion_commands, criterion_commands_extracts_allowlisted_spans)
 - Second opinion (`with_second_opinion(decider)`): an `accept-<n>` answer with P(yes) in `UNCERTAIN_BAND` [0.35, 0.65] is asked again of the second decider, whose P(yes) decides; both decisions are kept (costs counted), the reason shows both. A second-opinion error keeps the first answer. Never for `Risk::High` (already a model judge). aos-cli sets Haiku (low effort) as second opinion when the judge is Jev. (test: src/lib.rs::tests::uncertain_answer_is_settled_by_the_second_opinion, src/lib.rs::tests::confident_or_high_risk_answers_skip_the_second_opinion)
 - A failed verdict always has a non-empty reason.
 - Model-written verify commands never bypass ADR-0014/ADR-0017: with `unconfined(Unconfined {workdir, allow, approver})`
