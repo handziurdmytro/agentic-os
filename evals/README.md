@@ -192,7 +192,7 @@ leftovers):
 
 Hidden check, identical for all three arms: every `verify` command of the card exits 0 in the
 worktree; changed files stay inside the card's `scope.write` (`tasks/**`, `kb/**` excluded);
-`scripts/comment-lint.sh` reports no more hits on the changed `.rs` files than it did at P (old
+the comment lint of the parent commit (`scripts/comment-lint.sh` as it was at P; skipped when P has none) reports no more hits on the changed `.rs` files than at P (old
 commits predate the no-comments rule, so absolute zero is not required); finished within 30
 minutes. Rows go to `results/<date>-<arm>.jsonl`; `summary.sh` reports cost per verified task for
 `aos-self` and `baseline-opus-self` and the same-task comparison.

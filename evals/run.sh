@@ -107,10 +107,10 @@ scope_ok() {
 }
 
 lint_hits() {
-  local dir="$1"
-  shift
+  local script="$1" dir="$2"
+  shift 2
   [ "$#" -gt 0 ] || { echo 0; return 0; }
-  (cd "$dir" && bash "$root/scripts/comment-lint.sh" "$@" 2>/dev/null | grep -c . || true)
+  (cd "$dir" && bash "$script" "$@" 2>/dev/null | grep -c . || true)
 }
 
 self_changed() {
@@ -142,7 +142,11 @@ self_hidden() {
   while IFS= read -r f; do
     case "$f" in *.rs) [ -f "$dir/$f" ] && rs+=("$f") ;; esac
   done < <(self_changed "$dir")
-  if [ "${#rs[@]}" -gt 0 ]; then
+  local lint_script="$dir.comment-lint.sh"
+  if ! git -C "$dir" show "$base:scripts/comment-lint.sh" > "$lint_script" 2>/dev/null; then
+    rm -f "$lint_script"
+    echo "comment-lint: none at the parent commit, check skipped" >> "$log"
+  elif [ "${#rs[@]}" -gt 0 ]; then
     base_dir="$dir.lint0"
     rm -rf "$base_dir"
     mkdir -p "$base_dir"
@@ -151,12 +155,13 @@ self_hidden() {
       mkdir -p "$base_dir/$(dirname "$f")"
       git -C "$dir" show "$base:$f" > "$base_dir/$f" 2>/dev/null || : > "$base_dir/$f"
     done
-    n0="$(lint_hits "$base_dir" "${rs[@]}")"
-    n1="$(lint_hits "$dir" "${rs[@]}")"
+    n0="$(lint_hits "$lint_script" "$base_dir" "${rs[@]}")"
+    n1="$(lint_hits "$lint_script" "$dir" "${rs[@]}")"
     rm -rf "$base_dir"
-    echo "comment-lint: $n0 hit(s) before, $n1 after on ${#rs[@]} changed rust file(s)" >> "$log"
+    echo "comment-lint (rules of the parent commit): $n0 hit(s) before, $n1 after on ${#rs[@]} changed rust file(s)" >> "$log"
     [ "$n1" -le "$n0" ] || ok=false
   fi
+  rm -f "$lint_script"
   $ok
 }
 
@@ -167,7 +172,7 @@ self_prompt() {
       + "\n\nYou may change only files matching: " + (.scope.write | join(", "))
       + "\nRead-only context: " + (.scope.read | join(", "))
       + "\n\nThe work is done when these commands pass from the repository root:\n" + (.verify | map("- " + .) | join("\n"))
-      + "\n\nWrite no code comments. Do not edit tasks/ or kb/."' "$self_json"
+      + "\n\nFollow the repository rules in CLAUDE.md and .claude/rules. Do not edit tasks/ or kb/."' "$self_json"
 }
 
 run_self_one() {
