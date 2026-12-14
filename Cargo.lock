@@ -94,6 +94,7 @@ dependencies = [
 name = "aos-cli"
 version = "0.0.1"
 dependencies = [
+ "aos-bus",
  "aos-context",
  "aos-core",
  "aos-harness",
@@ -193,6 +194,7 @@ dependencies = [
 name = "aos-kernel"
 version = "0.0.1"
 dependencies = [
+ "aos-bus",
  "aos-context",
  "aos-core",
  "aos-harness",
@@ -209,6 +211,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "sqlx",
  "tempfile",
  "thiserror",
  "tokio",

@@ -233,15 +233,64 @@ fn conflict_files(stderr: &str, files: &[String]) -> Vec<String> {
     if out.is_empty() { files.to_vec() } else { out }
 }
 
+pub(crate) async fn diff_against(
+    root: &Path,
+    base: &str,
+) -> Result<(Vec<String>, Vec<u8>), String> {
+    let wt = Git::at(root).env("GIT_OPTIONAL_LOCKS", "0");
+    wt.run(&["add", "-A", "--", "."]).await?;
+    let names = wt
+        .run(&[
+            "diff",
+            "--cached",
+            "--name-only",
+            "--no-renames",
+            "-z",
+            base,
+        ])
+        .await?;
+    let files: Vec<String> = String::from_utf8_lossy(&names)
+        .split('\0')
+        .filter(|f| !f.is_empty())
+        .map(str::to_owned)
+        .collect();
+    if files.is_empty() {
+        return Ok((files, Vec::new()));
+    }
+    let patch = wt
+        .run(&[
+            "diff",
+            "--cached",
+            "--binary",
+            "--no-renames",
+            "--no-ext-diff",
+            "--no-color",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            base,
+        ])
+        .await?;
+    Ok((files, patch))
+}
+
+pub(crate) async fn head(root: &Path) -> Option<String> {
+    Git::at(root)
+        .text(&["rev-parse", "-q", "--verify", "HEAD^{commit}"])
+        .await
+        .ok()
+        .filter(|h| !h.is_empty())
+}
+
 impl Lanes {
     pub(crate) async fn open(
         deps: &WorktreeDeps,
         workdir: &str,
         request: &RequestId,
         width: usize,
+        always: bool,
     ) -> Option<Lanes> {
-        let width = width.min(MAX_PARALLEL);
-        if width <= 1 {
+        let width = width.clamp(1, MAX_PARALLEL);
+        if width <= 1 && !always {
             return None;
         }
         let repo = std::fs::canonicalize(workdir).ok()?;
@@ -323,11 +372,17 @@ impl Lanes {
         result
     }
 
+    pub(crate) async fn base(&self) -> Result<String, String> {
+        let _gate = self.gate.lock().await;
+        self.snapshot().await
+    }
+
+    pub(crate) fn repo(&self) -> &Path {
+        &self.repo
+    }
+
     pub(crate) async fn enter(&self, node: &NodeId, attempt: usize) -> Result<Place, String> {
-        let base = {
-            let _gate = self.gate.lock().await;
-            self.snapshot().await?
-        };
+        let base = self.base().await?;
         let path = self.dir.join(format!("{node}-{attempt}"));
         let spec = SandboxSpec {
             repo: self.repo.clone(),
@@ -350,61 +405,37 @@ impl Lanes {
     }
 
     pub(crate) async fn merge(&self, place: &Place) -> Result<Vec<String>, String> {
-        let wt = Git::at(&place.root).env("GIT_OPTIONAL_LOCKS", "0");
-        let failed = |e: String| format!("merge failed: {e}");
-        wt.run(&["add", "-A", "--", "."]).await.map_err(failed)?;
-        let names = wt
-            .run(&[
-                "diff",
-                "--cached",
-                "--name-only",
-                "--no-renames",
-                "-z",
-                &place.base,
-            ])
+        let (files, patch) = diff_against(&place.root, &place.base)
             .await
-            .map_err(failed)?;
-        let files: Vec<String> = String::from_utf8_lossy(&names)
-            .split('\0')
-            .filter(|f| !f.is_empty())
-            .map(str::to_owned)
-            .collect();
+            .map_err(|e| format!("merge failed: {e}"))?;
         if files.is_empty() {
             return Ok(files);
         }
-        let patch = wt
-            .run(&[
-                "diff",
-                "--cached",
-                "--binary",
-                "--no-renames",
-                "--no-ext-diff",
-                "--no-color",
-                "--src-prefix=a/",
-                "--dst-prefix=b/",
-                &place.base,
-            ])
-            .await
-            .map_err(failed)?;
+        self.apply(&files, &patch).await?;
+        Ok(files)
+    }
+
+    pub(crate) async fn apply(&self, files: &[String], patch: &[u8]) -> Result<(), String> {
+        let failed = |e: String| format!("merge failed: {e}");
         let _gate = self.gate.lock().await;
         let apply = ["apply", "--binary", "--whitespace=nowarn"];
         let check = Git::at(&self.repo)
-            .stdin(&patch)
+            .stdin(patch)
             .raw(&[apply[0], apply[1], apply[2], "--check", "-"])
             .await
             .map_err(failed)?;
         if !check.ok {
             return Err(format!(
                 "merge conflict: {}",
-                conflict_files(&check.stderr, &files).join(", ")
+                conflict_files(&check.stderr, files).join(", ")
             ));
         }
         Git::at(&self.repo)
-            .stdin(&patch)
+            .stdin(patch)
             .run(&[apply[0], apply[1], apply[2], "-"])
             .await
             .map_err(failed)?;
-        Ok(files)
+        Ok(())
     }
 
     pub(crate) async fn leave(&self, place: Place) {

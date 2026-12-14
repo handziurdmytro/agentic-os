@@ -4,7 +4,7 @@ type: module
 title: aos-bus
 summary: Leased work queue (publish, pull, ack, nak, extend) with redelivery, dead letters and id dedupe; InMemoryBus always, JetStreamBus behind feature nats. Carries ids, never state. Seam: Bus.
 tags: [module, bus]
-related: [adr-0001-modular-monolith, adr-0002-event-log-source-of-truth, adr-0007-boxfuture-trait-seams, adr-0027-node-work-queue]
+related: [adr-0029-distributed-attempts, adr-0001-modular-monolith, adr-0002-event-log-source-of-truth, adr-0007-boxfuture-trait-seams, adr-0027-node-work-queue]
 sources: [crates/aos-bus/src/lib.rs, crates/aos-bus/src/memory.rs, crates/aos-bus/src/nats.rs, crates/aos-bus/src/suite.rs, crates/aos-bus/Cargo.toml]
 status: active
 confidence: verified
@@ -38,7 +38,7 @@ Design record: adr-0027-node-work-queue.
 
 ## Status
 M7 part B: real work-queue trait, in-memory bus, JetStream bus (feature `nats`, verified against a
-live server only when `AOS_TEST_NATS_URL` is set). Not yet used; part D builds workers on it.
+live server only when `AOS_TEST_NATS_URL` is set). Used since M7 part D by aos-kernel (`BusRunner`, `Worker`; ADR-0029): jobs on `aos.attempts` with id `request:node:attempt`, reports on `aos.results.<request>` with id `<key>:result`; aos-cli enables JetStream through its own `nats` feature.
 
 ## Decisions (cheap to reverse)
 - 2026-12-14: feature `nats` is off by default because async-nats adds rustls, ring and nkeys to the build.

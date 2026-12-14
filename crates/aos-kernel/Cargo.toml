@@ -11,6 +11,7 @@ description = "AOS kernel: DAG scheduling, concurrency, budgets, escalation, ret
 aos-core = { workspace = true }
 aos-model = { workspace = true }
 aos-store = { workspace = true }
+aos-bus = { workspace = true }
 aos-sandbox = { workspace = true }
 aos-router = { workspace = true }
 aos-harness = { workspace = true }
@@ -27,6 +28,8 @@ sha2 = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+aos-bus = { workspace = true, features = ["nats"] }
+sqlx = { workspace = true }
 aos-model = { workspace = true, features = ["fake"] }
 aos-tools = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

@@ -103,7 +103,7 @@ The four query methods are no longer inherent: `EventIndex` (dyn-compatible, Box
 - A newer schema is never written by an older binary (check: `tests/sqlite.rs::newer_schema_refused`)
 
 ## Status
-M7 part C: `PgEventLog`, `EventIndex`, `open_event_log` and the conformance suite are in place (ADR-0028, proposed). The CLI still holds `Arc<SqliteEventLog>`; switching it to `EventStore` is part D.
+M7 part C: `PgEventLog`, `EventIndex`, `open_event_log` and the conformance suite are in place (ADR-0028, proposed). Since part D (2026-12-14) aos-cli holds `Arc<dyn EventStore>` from `app::open_log` (Postgres URL or SQLite path) and workers append `attempt_reported` to attempt sessions (ADR-0029).
 M2 in progress. `MemoryEventLog` (T-0038) and `SqliteEventLog` (T-0039, schema v1) are in place; both call
 `check_batch`. Event log location and the workdir refusal are the CLI's job (ADR-0012 item 8), not this crate's.
 Open: `SqliteEventLog` has no `close`, so pool shutdown is not deterministic (T-0039 follow-up).

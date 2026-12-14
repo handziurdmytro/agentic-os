@@ -164,6 +164,11 @@ pub enum EventKind {
         #[serde(default)]
         files: Vec<String>,
     },
+    AttemptReported {
+        key: String,
+        #[serde(default)]
+        report: serde_json::Value,
+    },
     #[serde(other)]
     Unknown,
 }
@@ -371,6 +376,10 @@ mod tests {
             EventKind::NodeMerged {
                 files: vec!["src/a.rs".into()],
             },
+            EventKind::AttemptReported {
+                key: "req-1:a:1".into(),
+                report: serde_json::json!({"passed": true}),
+            },
         ]
     }
 
@@ -415,6 +424,7 @@ mod tests {
                 "lessons_recorded",
                 "capability_denied",
                 "node_merged",
+                "attempt_reported",
             ]
         );
     }

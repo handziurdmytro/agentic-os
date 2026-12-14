@@ -1,8 +1,14 @@
 #![forbid(unsafe_code)]
 
+mod distributed;
 mod parallel;
 mod scope_guard;
 
+pub use distributed::{
+    ATTEMPTS_SUBJECT, AttemptBudget, AttemptJob, AttemptKey, AttemptReport, AttemptRunner,
+    BusRunner, LocalRunner, RESULTS_PREFIX, Subjects, WORKER_LOST, Worker, WorkerConfig,
+    results_subject, wake_session,
+};
 pub use parallel::{MAX_PARALLEL, scopes_may_overlap};
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -54,6 +60,10 @@ pub enum Error {
     RequestNotFound(RequestId),
     #[error("request {0} has not ended: it is still running or was interrupted")]
     RequestNotEnded(RequestId),
+    #[error("attempt runner: {0}")]
+    Runner(String),
+    #[error(transparent)]
+    Bus(#[from] aos_bus::Error),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -174,6 +184,7 @@ pub struct AttemptEnv<'a> {
     pub caps: &'a CapabilitySet,
     pub sandbox: &'a SandboxId,
     pub root: &'a Path,
+    pub ledger: &'a Arc<SpendLedger>,
 }
 
 pub type AgentFactory =
@@ -361,6 +372,7 @@ pub struct LocalKernel {
     decider: Option<Arc<dyn Decider>>,
     librarian: Option<Arc<dyn Librarian>>,
     worktrees: Option<WorktreeDeps>,
+    runner: Option<Arc<dyn AttemptRunner>>,
 }
 
 enum Stop {
@@ -403,6 +415,7 @@ struct Run<'a> {
     worktrees: Option<&'a WorktreeDeps>,
     cancel: CancelToken,
     lanes: Option<parallel::Lanes>,
+    runner: Option<Arc<dyn AttemptRunner>>,
 }
 
 struct Slot<'a> {
@@ -1028,10 +1041,22 @@ impl Run<'_> {
     }
 
     async fn drive_all(&mut self) -> std::result::Result<(), Stop> {
+        let remote = self.runner.is_some();
         if let Some(w) = self.worktrees {
-            self.lanes =
-                parallel::Lanes::open(w, self.workdir, &self.opts.request, self.opts.parallel)
-                    .await;
+            self.lanes = parallel::Lanes::open(
+                w,
+                self.workdir,
+                &self.opts.request,
+                self.opts.parallel,
+                remote,
+            )
+            .await;
+        }
+        if remote && self.lanes.is_none() {
+            return Err(Stop::Failed(
+                "distributed attempts need worktrees and the workdir at the top level of a git repo"
+                    .to_owned(),
+            ));
         }
         if self.lanes.is_some() {
             self.cancel = CancelToken::default();
@@ -1353,6 +1378,19 @@ impl Run<'_> {
             tag,
             rust_gate,
         };
+        if let (Some(runner), Some(lanes)) = (&self.runner, &self.lanes) {
+            return self
+                .attempt_remote(
+                    runner.as_ref(),
+                    lanes,
+                    node,
+                    attempt,
+                    choice,
+                    previous,
+                    plan,
+                )
+                .await;
+        }
         let Some(lanes) = &self.lanes else {
             let slot = Slot {
                 sandbox: &self.deps.sandbox,
@@ -1428,6 +1466,7 @@ impl Run<'_> {
             caps: &caps,
             sandbox: slot.sandbox,
             root: slot.root,
+            ledger: &self.deps.ledger,
         };
         let agent = (self.deps.agents)(&env)
             .map_err(Error::Agent)?
@@ -1587,6 +1626,170 @@ impl Run<'_> {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
+    async fn attempt_remote(
+        &self,
+        runner: &dyn AttemptRunner,
+        lanes: &parallel::Lanes,
+        node: &TaskNode,
+        attempt: usize,
+        choice: ModelChoice,
+        previous: Option<&str>,
+        plan: Plan,
+    ) -> std::result::Result<Tried, Stop> {
+        let Plan {
+            cap,
+            tag,
+            rust_gate,
+            ..
+        } = plan;
+        let model = model_id(choice.tier);
+        let context = self
+            .context_pack(node, model, choice.tier, Path::new(self.workdir))
+            .await?;
+        let session = SessionId::new(format!("{}-{}-{attempt}", self.opts.request, node.id))
+            .map_err(|e| Error::BadId(e.to_string()))?;
+        let base = lanes.base().await.map_err(|e| {
+            Stop::Failed(format!(
+                "cannot snapshot the workdir for node {}: {e}",
+                node.id
+            ))
+        })?;
+        let job = AttemptJob {
+            key: AttemptKey {
+                request: self.opts.request.clone(),
+                node: node.id.clone(),
+                attempt: u32::try_from(attempt).unwrap_or(u32::MAX),
+            },
+            session: session.clone(),
+            node: node.clone(),
+            task: task_text(self.text, node, previous, context.as_ref()),
+            provider: self.deps.provider.clone(),
+            choice,
+            granted: self.opts.granted.clone(),
+            base,
+            workdir: lanes.repo().to_string_lossy().into_owned(),
+            budget: AttemptBudget {
+                cap,
+                max_turns: self.opts.max_turns,
+                max_output_tokens: self.opts.max_output_tokens,
+            },
+            rust_gate,
+            context_budget: self.opts.context_budgets.for_tier(choice.tier),
+        };
+        let mut result = AttemptResult {
+            session,
+            model: model.to_owned(),
+            effort: Some(choice.effort),
+            passed: false,
+            cost: MicroUsd(0),
+            reason: String::new(),
+        };
+        let reservation = match self.deps.ledger.reserve_unmetered(cap) {
+            Ok(r) => r,
+            Err(e) => {
+                let why = format!("the request spend cap cannot hold this attempt: {e}");
+                result.reason = why.clone();
+                self.record(&node.id, result, &tag, true).await?;
+                return Err(Stop::Budget(why));
+            }
+        };
+        let cancel = self.cancel.clone();
+        let ran = tokio::select! {
+            biased;
+            () = cancel.cancelled() => {
+                drop(reservation);
+                result.reason = "cancelled".to_owned();
+                self.record(&node.id, result, &tag, true).await?;
+                return Err(Stop::Cancelled);
+            }
+            r = runner.run(job) => r,
+        };
+        let report = match ran {
+            Ok(r) => r,
+            Err(e) => {
+                drop(reservation);
+                result.reason = format!("the attempt runner failed: {e}");
+                return self.remote_end(node, result, &tag, Vec::new()).await;
+            }
+        };
+        reservation.settle(report.cost);
+        self.add_cost(report.cost);
+        result.session = report.session.clone();
+        result.cost = report.cost;
+        result.reason = report.reason.clone();
+        if let Some(why) = &report.denied {
+            self.emit(
+                Some(node.id.clone()),
+                EventKind::CapabilityDenied {
+                    call_id: "attempt".to_owned(),
+                    tool: "scope_check".to_owned(),
+                    reason: why.clone(),
+                },
+            )
+            .await?;
+        }
+        for d in &report.decisions {
+            self.emit(
+                Some(node.id.clone()),
+                EventKind::Decided {
+                    question: d.question.clone(),
+                    backend: d.backend.clone(),
+                    value: serde_json::to_value(&d.value).unwrap_or_default(),
+                    probability: d.probability,
+                    cost: d.cost,
+                },
+            )
+            .await?;
+        }
+        if report.passed {
+            let applied = if report.files.is_empty() {
+                Ok(())
+            } else {
+                lanes.apply(&report.files, &report.patch).await
+            };
+            match applied {
+                Ok(()) => {
+                    result.passed = true;
+                    self.emit(
+                        Some(node.id.clone()),
+                        EventKind::NodeMerged {
+                            files: report.files.clone(),
+                        },
+                    )
+                    .await?;
+                }
+                Err(why) => result.reason = why,
+            }
+        }
+        self.remote_end(node, result, &tag, report.checks).await
+    }
+
+    async fn remote_end(
+        &self,
+        node: &TaskNode,
+        result: AttemptResult,
+        tag: &AttemptTag,
+        checks: Vec<CheckResult>,
+    ) -> std::result::Result<Tried, Stop> {
+        let passed = result.passed;
+        let reason = result.reason.clone();
+        self.emit(
+            Some(node.id.clone()),
+            EventKind::Verified {
+                passed,
+                reason: (!reason.is_empty()).then(|| reason.clone()),
+            },
+        )
+        .await?;
+        self.record(&node.id, result, tag, false).await?;
+        Ok(Tried {
+            passed,
+            reason,
+            checks,
+        })
+    }
+
     async fn context_pack(
         &self,
         node: &TaskNode,
@@ -1677,7 +1880,13 @@ impl LocalKernel {
             decider: None,
             librarian: None,
             worktrees: None,
+            runner: None,
         }
+    }
+
+    pub fn with_runner(mut self, runner: Arc<dyn AttemptRunner>) -> Self {
+        self.runner = Some(runner);
+        self
     }
 
     pub fn with_worktrees(mut self, worktrees: WorktreeDeps) -> Self {
@@ -1725,6 +1934,7 @@ impl LocalKernel {
             worktrees: self.worktrees.as_ref(),
             cancel: opts.cancel.clone(),
             lanes: None,
+            runner: self.runner.clone(),
         };
         run.emit(
             None,
@@ -1798,6 +2008,7 @@ impl LocalKernel {
             worktrees: self.worktrees.as_ref(),
             cancel: opts.cancel.clone(),
             lanes: None,
+            runner: self.runner.clone(),
         };
         run.emit(
             None,

@@ -193,6 +193,13 @@ fn restore(root: &Path, rel: &str, content: &Content) -> Result<(), String> {
 }
 
 impl WorkdirSnapshot {
+    pub(crate) fn clean(root: &Path) -> Self {
+        Self {
+            root: root.to_path_buf(),
+            dirty: BTreeMap::new(),
+        }
+    }
+
     pub(crate) async fn take(root: &Path) -> Result<Self, String> {
         let dirty = dirty_paths(root)
             .await?
