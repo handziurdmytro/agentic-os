@@ -99,6 +99,7 @@ impl InMemoryBus {
 impl Bus for InMemoryBus {
     fn publish(&self, message: BusMessage) -> BoxFuture<'_, Result<()>> {
         Box::pin(async move {
+            crate::reject_reserved(&message.subject)?;
             let now = Instant::now();
             let mut inner = self.inner.lock().await;
             let window = self.config.dedupe_window;
@@ -211,6 +212,15 @@ impl Bus for InMemoryBus {
             Ok(())
         })
     }
+
+    fn retire<'a>(&'a self, subject: &'a str) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            let mut inner = self.inner.lock().await;
+            inner.queues.remove(subject);
+            inner.queues.remove(&dead_subject(subject));
+            Ok(())
+        })
+    }
 }
 
 #[cfg(test)]
@@ -249,7 +259,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn max_deliveries_goes_to_dead_letter() {
-        suite::max_deliveries_goes_to_dead_letter(&bus(), "aos.test.dead").await;
+        suite::max_deliveries_goes_to_dead_letter(&bus(), "aos.test.poison").await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -267,6 +277,31 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(dead.len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn publishing_to_a_dead_subject_is_rejected() {
+        suite::publishing_to_a_dead_subject_is_rejected(&bus(), "aos.test.reserved").await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn retire_drops_the_queue_so_subjects_do_not_pile_up() {
+        let bus = bus();
+        for n in 0..20 {
+            let subject = format!("aos.test.results.r{n}");
+            suite::publish(&bus, &format!("m{n}"), &subject).await;
+            let got = bus.pull(&subject, 1, suite::LEASE).await.unwrap();
+            bus.ack(&got[0].delivery_id).await.unwrap();
+            bus.retire(&subject).await.unwrap();
+        }
+        assert_eq!(bus.inner.lock().await.queues.len(), 0);
+        suite::publish(&bus, "again", "aos.test.results.r0").await;
+        assert_eq!(bus.inner.lock().await.queues.len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn retire_of_an_unknown_subject_is_fine() {
+        bus().retire("aos.test.nothing").await.unwrap();
     }
 
     #[tokio::test(start_paused = true)]

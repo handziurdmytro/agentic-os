@@ -44,6 +44,11 @@ Parallel attempts cannot share one directory: verify commands and the post-attem
    then `worktree prune`). A request dir carries an `owner` file with the pid; the next parallel
    solve prunes request dirs whose owner is dead or is this process but no longer live.
 
+7. Each snapshot commit is pinned by a ref `refs/aos/snapshots/<request>/<n>` (created with
+   `git update-ref`; branches, HEAD and the index are untouched) and the refs are deleted when the
+   request ends on any path, so `git gc` cannot prune a base a worker (local or remote) still needs.
+   A hard kill leaves them; the next solve does not yet sweep them. Gap.
+
 ## Consequences
 - Request-level budget stays correct (the ledger reserves before each call), but per-attempt caps
   (`begin_attempt`) are skipped in parallel mode: the ledger has one attempt slot. Gap.

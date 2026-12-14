@@ -30,6 +30,12 @@ The canonical text is `docs/ARCHITECTURE.md`; this entry is the map to read befo
 - Dev harness mirrors the pipeline (`docs/ARCHITECTURE.md`, last table): cards = TaskNodes,
   implementer subagents = executors, Stop hook + aos-reviewer = verifier, `kb/routing/log.jsonl` =
   router prior. In M8 AOS takes this workflow over.
+- Distributed mode (M7, done 2026-12-14): the coordinator (`aos solve --distributed`) publishes
+  attempts on `aos.attempts` (JetStream or in-memory bus), workers (`aos worker`) run them in
+  worktrees and answer on `aos.results.<request>`, the log can be Postgres, MCP credentials sit behind
+  `aos gateway`. Snapshot bases are pinned under `refs/aos/snapshots/<request>/<n>` for the request.
+  Limit: same-path topology (workers see the repo at the coordinator's path). Local stack:
+  `scripts/infra.sh`.
 - Milestones: M0 skeleton + harness (2026-11-29) · M1 aos-llm · M2 single agent, tools, SQLite log ·
   M3 planner/kernel/verifier · M4 router/telemetry/advisor/budgets · M5 kb/librarian/context ·
-  M6 MCP/capabilities/credential proxy · M7 distribution · M8 self-hosting.
+  M6 MCP/capabilities/credential proxy · M7 distribution (done) · M8 self-hosting.

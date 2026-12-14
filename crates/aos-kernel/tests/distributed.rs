@@ -278,6 +278,10 @@ impl AttemptRunner for Recording {
         self.jobs.lock().unwrap().push(job.clone());
         self.inner.run(job)
     }
+
+    fn finish<'a>(&'a self, request: &'a RequestId) -> BoxFuture<'a, ()> {
+        self.inner.finish(request)
+    }
 }
 
 struct Dist {
@@ -606,6 +610,72 @@ async fn coordinator_and_two_workers_solve_two_nodes_and_merge_both() {
             .count(),
         1
     );
+}
+
+struct RetireTap {
+    inner: InMemoryBus,
+    retired: Mutex<Vec<String>>,
+}
+
+impl Bus for RetireTap {
+    fn publish(&self, message: aos_bus::BusMessage) -> BoxFuture<'_, aos_bus::Result<()>> {
+        self.inner.publish(message)
+    }
+
+    fn pull<'a>(
+        &'a self,
+        subject: &'a str,
+        max: usize,
+        lease: Duration,
+    ) -> BoxFuture<'a, aos_bus::Result<Vec<aos_bus::Delivery>>> {
+        self.inner.pull(subject, max, lease)
+    }
+
+    fn ack<'a>(&'a self, delivery_id: &'a str) -> BoxFuture<'a, aos_bus::Result<()>> {
+        self.inner.ack(delivery_id)
+    }
+
+    fn nak<'a>(
+        &'a self,
+        delivery_id: &'a str,
+        delay: Duration,
+    ) -> BoxFuture<'a, aos_bus::Result<()>> {
+        self.inner.nak(delivery_id, delay)
+    }
+
+    fn extend<'a>(&'a self, delivery_id: &'a str) -> BoxFuture<'a, aos_bus::Result<()>> {
+        self.inner.extend(delivery_id)
+    }
+
+    fn retire<'a>(&'a self, subject: &'a str) -> BoxFuture<'a, aos_bus::Result<()>> {
+        self.retired.lock().unwrap().push(subject.to_owned());
+        self.inner.retire(subject)
+    }
+}
+
+#[tokio::test]
+async fn a_finished_request_retires_its_results_subject_and_leaves_no_snapshot_refs() {
+    let tap = Arc::new(RetireTap {
+        inner: InMemoryBus::new(BusConfig::default()),
+        retired: Mutex::new(Vec::new()),
+    });
+    let d = dist_on(
+        vec![plan_node("a", &["a.txt"], "test -f a.txt")],
+        Script::default(),
+        Arc::new(MemoryEventLog::default()),
+        tap.clone(),
+        Subjects::default(),
+    )
+    .await;
+    let w1 = d.spawn("w1", "jobs", Duration::from_secs(30));
+    let out = d.solve("req-d9").await;
+    w1.abort();
+    assert_eq!(out.status, SolveStatus::Verified, "{out:?}");
+    assert_eq!(
+        *tap.retired.lock().unwrap(),
+        [results_subject(&RequestId::new("req-d9").unwrap())]
+    );
+    assert_eq!(git(&d.workdir(), &["for-each-ref", "refs/aos"]), "");
 }
 
 #[tokio::test]

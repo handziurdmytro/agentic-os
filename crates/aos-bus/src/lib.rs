@@ -23,6 +23,10 @@ pub enum Error {
     Connect(String),
     #[error("bus publish failed: {0}")]
     Publish(String),
+    #[error("subject {0} is reserved for dead letters and cannot be published to")]
+    ReservedSubject(String),
+    #[error("bus retire failed: {0}")]
+    Retire(String),
     #[error("bus pull failed: {0}")]
     Pull(String),
     #[error("bus ack failed: {0}")]
@@ -83,6 +87,17 @@ pub fn dead_subject(subject: &str) -> String {
     format!("{subject}.dead")
 }
 
+pub fn is_dead_subject(subject: &str) -> bool {
+    subject.ends_with(".dead")
+}
+
+pub(crate) fn reject_reserved(subject: &str) -> Result<()> {
+    if is_dead_subject(subject) {
+        return Err(Error::ReservedSubject(subject.to_string()));
+    }
+    Ok(())
+}
+
 pub fn decode_json<T: DeserializeOwned>(message: &BusMessage) -> Result<T> {
     serde_json::from_slice(&message.payload).map_err(|e| Error::Decode(e.to_string()))
 }
@@ -107,6 +122,9 @@ pub trait Bus: Send + Sync {
     fn ack<'a>(&'a self, delivery_id: &'a str) -> BoxFuture<'a, Result<()>>;
     fn nak<'a>(&'a self, delivery_id: &'a str, delay: Duration) -> BoxFuture<'a, Result<()>>;
     fn extend<'a>(&'a self, delivery_id: &'a str) -> BoxFuture<'a, Result<()>>;
+    fn retire<'a>(&'a self, _subject: &'a str) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
 }
 
 #[cfg(test)]

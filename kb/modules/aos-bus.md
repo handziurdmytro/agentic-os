@@ -14,7 +14,7 @@ last_verified: 2026-12-14@dba429f
 
 Seam: `Bus` (publish, pull, ack, nak, extend) in `crates/aos-bus/src/lib.rs`. Impls: `InMemoryBus`
 (`memory.rs`, tokio mutex plus `tokio::time::Instant`) and `JetStreamBus` (`nats.rs`, feature `nats`,
-off by default). Helpers: `BusMessage::json`, `publish_json`, `decode_json`, `dead_subject`.
+off by default). `retire(subject)` drops the per-subject resources of a finished request (default no-op; memory: the queue and its dead queue; JetStream: the durable consumers, the stream keeps nothing for a drained subject). Helpers: `is_dead_subject`, `BusMessage::json`, `publish_json`, `decode_json`, `dead_subject`.
 Design record: adr-0027-node-work-queue.
 
 ## Depends on
@@ -43,3 +43,5 @@ live server only when `AOS_TEST_NATS_URL` is set). Used since M7 part D by aos-k
 ## Decisions (cheap to reverse)
 - 2026-12-14: feature `nats` is off by default because async-nats adds rustls, ring and nkeys to the build.
 - 2026-12-14: errors are `Connect`, `Publish`, `Pull`, `Ack`, `Decode`, `NotFound`; the M0 `Unimplemented` variant is gone.
+- `publish` to a subject ending in `.dead` fails with `Error::ReservedSubject`; only the dead-letter path writes there (tests: crates/aos-bus/src/memory.rs::tests::publishing_to_a_dead_subject_is_rejected, crates/aos-bus/src/nats.rs::tests::jetstream_suite)
+- `retire` removes the queue (memory) or the durable consumer (JetStream) and is idempotent; consumers do not pile up per request (tests: crates/aos-bus/src/memory.rs::tests::retire_drops_the_queue_so_subjects_do_not_pile_up, crates/aos-bus/src/nats.rs::tests::jetstream_retire_deletes_the_consumer gated by AOS_TEST_NATS_URL)

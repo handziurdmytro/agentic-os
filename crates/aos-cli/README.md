@@ -278,6 +278,27 @@ scheme = "Bearer"
   tool (`<tool>  <risk>  <aos name>`), or `<server>: error: ...`, then skipped-tool warnings; it
   exits 1 if any server failed.
 
+## Running distributed locally
+
+`scripts/infra.sh up` starts NATS and Postgres from `deploy/compose.yaml` on 127.0.0.1 (ports 54222
+and 55442), waits until both are healthy and writes the URLs to `.aos/infra.env` (mode 600, the
+Postgres URL carries a generated password; `scripts/infra.sh urls` prints them masked). The workers
+must see the repo at the same absolute path as the coordinator.
+
+```
+scripts/infra.sh up
+set -a; . .aos/infra.env; set +a
+aos gateway --mcp-config mcp.json &
+aos worker --bus "$AOS_TEST_NATS_URL" --db "$AOS_TEST_PG_URL" --name w1 --gateway http://127.0.0.1:7878 &
+aos worker --bus "$AOS_TEST_NATS_URL" --db "$AOS_TEST_PG_URL" --name w2 --gateway http://127.0.0.1:7878 &
+aos solve "add a health endpoint" --workdir "$PWD" --db "$AOS_TEST_PG_URL" --distributed --bus "$AOS_TEST_NATS_URL" --gateway http://127.0.0.1:7878
+scripts/infra.sh test
+scripts/infra.sh down
+```
+
+`scripts/infra.sh test` runs the gated live tests (bus, store, distributed kernel) against the stack;
+`down` removes the containers and their volumes.
+
 ## MCP in distributed mode
 
 Workers never hold MCP secrets. One `aos gateway` process holds them and serves the granted tools

@@ -130,16 +130,40 @@ landlock, wiremock.
 
 ## Distributed mode (M7)
 
-Workers pull nodes from JetStream and write every step to the log; `wake(session)` on any worker
-resumes from the last event. A dead sandbox is returned to the model as a tool error. Secrets never
-enter sandboxes: each provider key lives only in its adapter; MCP tokens live in a vault behind a proxy that
-takes a session-scoped token (`aos gateway`, ADR-0030).
+What exists (M7, done 2026-12-14):
+
+- Coordinator: `aos solve --distributed --bus nats://HOST:4222` (or `memory` for one process). The
+  kernel gets a `BusRunner`; every attempt is an `AttemptJob` published on `aos.attempts` (id
+  `request:node:attempt`, so a re-publish is deduplicated) and the report comes back on
+  `aos.results.<request>`. The coordinator keeps planning, routing, the budget ledger and the merge;
+  it merges each passed attempt's patch into the workdir itself.
+- Workers: `aos worker --bus ... [--db postgres://...]` pull jobs under a lease, run each in a
+  worktree of the base snapshot commit, append every step to the shared log, and publish the report.
+  A killed worker's lease expires; the redelivery resumes the session (`wake`) or restarts it fresh
+  when the worktree is gone. Duplicate deliveries of a finished job return the stored report
+  (ADR-0029).
+- Bus: leased work queue with dead letters and id dedupe; `InMemoryBus` and `JetStreamBus`
+  (ADR-0027). Publishing to a `*.dead` subject is refused; a finished request retires its results
+  consumer.
+- Log: `PgEventLog` behind the same `EventLog` seam (ADR-0028), one conformance suite for all stores.
+- Gateway: `aos gateway` holds MCP credentials; workers present a session-scoped signed token and the
+  gateway enforces the granted capabilities (ADR-0030). Provider keys stay in each adapter.
+- Snapshot commits are pinned under `refs/aos/snapshots/<request>/<n>` while a request runs and
+  deleted when it ends, so `git gc` cannot prune a base a worker still needs (ADR-0026).
+- Local infra: `deploy/compose.yaml` and `scripts/infra.sh up|down|status|test|urls` (NATS 54222,
+  Postgres 55442, loopback only).
+
+Limits: workers must see the repo at the same absolute path as the coordinator (same-path topology;
+no snapshot shipping yet); a request that is killed hard leaves its snapshot refs and results consumer
+until the next solve or manual cleanup; the NATS and Postgres links carry no TLS configuration of their
+own; per-attempt caps in parallel mode stay a known gap; ordering between nodes is the coordinator's,
+workers are stateless between jobs.
 
 ## Milestones
 
 M0 skeleton + dev harness · M1 aos-llm · M2 single-agent harness, tools and SQLite log (a minimal
 Claude Code) · M3 planner, kernel, verifier · M4 router, telemetry, advisor, budgets · M5 aos-kb,
-librarian, context assembler · M6 MCP, capabilities, credential proxy · M7 distribution ·
+librarian, context assembler · M6 MCP, capabilities, credential proxy · M7 distribution (done, with the limits above) ·
 M8 self-hosting: AOS develops AOS from tasks/ and kb/, measured in evals/.
 
 ## Dev harness ↔ pipeline mapping (for M8 takeover)

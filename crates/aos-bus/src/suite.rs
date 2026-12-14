@@ -116,3 +116,15 @@ pub async fn unknown_delivery_id_is_not_found(bus: &dyn Bus) {
     let err = bus.ack("no-such-delivery").await.unwrap_err();
     assert!(matches!(err, crate::Error::NotFound(_)));
 }
+
+pub async fn publishing_to_a_dead_subject_is_rejected(bus: &dyn Bus, subject: &str) {
+    let dead = dead_subject(subject);
+    let msg = BusMessage {
+        id: format!("{subject}-x"),
+        subject: dead.clone(),
+        payload: b"x".to_vec(),
+    };
+    let err = bus.publish(msg).await.unwrap_err();
+    assert!(matches!(err, crate::Error::ReservedSubject(_)));
+    assert!(bus.pull(&dead, 1, LEASE).await.unwrap().is_empty());
+}

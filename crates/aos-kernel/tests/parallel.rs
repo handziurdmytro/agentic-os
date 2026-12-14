@@ -125,6 +125,7 @@ struct Script {
     conflict_in: Option<PathBuf>,
     cancel: Option<CancelToken>,
     roots: Mutex<Vec<(String, PathBuf)>>,
+    refs: Mutex<Vec<String>>,
     calls: Mutex<BTreeMap<String, u32>>,
 }
 
@@ -160,6 +161,10 @@ impl Tool for Act {
                 .lock()
                 .unwrap()
                 .push((node.clone(), ctx.root.clone()));
+            s.refs
+                .lock()
+                .unwrap()
+                .push(git(&ctx.root, &["for-each-ref", "--format=%(refname)"]));
             let n = {
                 let mut calls = s.calls.lock().unwrap();
                 let n = calls.entry(node.clone()).or_default();
@@ -446,6 +451,17 @@ async fn two_disjoint_nodes_run_at_once_and_both_merge_without_touching_refs() {
         assert!(!root.starts_with(&w));
     }
     assert_eq!(r.repo_state(), before);
+    assert_eq!(git(&w, &["for-each-ref", "refs/aos"]), "");
+    let seen = script.refs.lock().unwrap().clone();
+    assert!(!seen.is_empty());
+    for refs in seen {
+        assert!(
+            refs.lines()
+                .all(|l| l.starts_with("refs/aos/snapshots/req-p1/") || before.1.contains(l)),
+            "{refs}"
+        );
+        assert!(refs.contains("refs/aos/snapshots/req-p1/"), "{refs}");
+    }
     assert_eq!(git(&w, &["diff", "--cached", "--name-only"]), "");
     assert!(r.leftovers().is_empty(), "{:?}", r.leftovers());
 }

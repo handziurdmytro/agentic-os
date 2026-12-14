@@ -174,6 +174,8 @@ pub(crate) struct Lanes {
     pub(crate) width: usize,
     gate: tokio::sync::Mutex<()>,
     next: AtomicU64,
+    request: String,
+    refs: std::sync::Mutex<Vec<String>>,
 }
 
 fn pid_alive(pid: u32) -> bool {
@@ -332,14 +334,14 @@ impl Lanes {
             width,
             gate: tokio::sync::Mutex::new(()),
             next: AtomicU64::new(0),
+            request: request.as_str().to_owned(),
+            refs: std::sync::Mutex::new(Vec::new()),
         })
     }
 
     async fn snapshot(&self) -> Result<String, String> {
-        let index = self.dir.join(format!(
-            "index-{}",
-            self.next.fetch_add(1, Ordering::Relaxed)
-        ));
+        let n = self.next.fetch_add(1, Ordering::Relaxed);
+        let index = self.dir.join(format!("index-{n}"));
         let _ = std::fs::remove_file(&index);
         let git = Git::at(&self.repo)
             .env("GIT_INDEX_FILE", index.to_string_lossy())
@@ -368,8 +370,52 @@ impl Lanes {
                 .await
         }
         .await;
+        let result = match result {
+            Ok(commit) => self.pin(n, &commit).await.map(|()| commit),
+            Err(e) => Err(e),
+        };
         let _ = std::fs::remove_file(&index);
         result
+    }
+
+    async fn pin(&self, n: u64, commit: &str) -> Result<(), String> {
+        let name = format!("refs/aos/snapshots/{}/{n}", self.request);
+        Git::at(&self.repo)
+            .run(&["update-ref", &name, commit])
+            .await?;
+        if let Ok(mut refs) = self.refs.lock() {
+            refs.push(name);
+        }
+        Ok(())
+    }
+
+    fn unpin(&self) {
+        let names = match self.refs.lock() {
+            Ok(mut refs) => std::mem::take(&mut *refs),
+            Err(_) => return,
+        };
+        if names.is_empty() {
+            return;
+        }
+        let input: String = names.iter().map(|n| format!("delete {n}\n")).collect();
+        let child = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&self.repo)
+            .args(["update-ref", "--stdin"])
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        if let Ok(mut child) = child {
+            if let Some(mut pipe) = child.stdin.take() {
+                use std::io::Write;
+                let _ = pipe.write_all(input.as_bytes());
+            }
+            let _ = child.wait();
+        }
     }
 
     pub(crate) async fn base(&self) -> Result<String, String> {
@@ -448,6 +494,7 @@ impl Lanes {
 impl Drop for Lanes {
     fn drop(&mut self) {
         live().remove(&self.dir);
+        self.unpin();
         let only_owner = std::fs::read_dir(&self.dir).is_ok_and(|entries| {
             entries
                 .flatten()

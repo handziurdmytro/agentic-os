@@ -45,6 +45,11 @@ kernel restart. State stays in the event log (ADR-0002); the bus carries ids onl
   guarantees; the puller-side republish is simpler and testable.
 - Postgres `SKIP LOCKED` queue: no new service, but the bus seam then competes with the store.
 
+## Addendum (2026-12-14)
+`publish` to a subject ending in `.dead` is refused (`ReservedSubject`); only the dead-letter path
+writes there. `Bus::retire(subject)` drops per-subject resources (memory queue, JetStream durable
+consumer) when a request finishes, so per-request result subjects do not accumulate.
+
 ## Consequences
 - Part D builds workers on `Bus` only; swapping memory for JetStream is a constructor change.
 - Exactly-once is not offered; the idempotency key plus the event log give effectively-once nodes.

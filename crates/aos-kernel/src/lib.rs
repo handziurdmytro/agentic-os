@@ -1073,6 +1073,9 @@ impl Run<'_> {
             r = self.drive() => r,
             () = forward => Err(Stop::Cancelled),
         };
+        if let Some(runner) = &self.runner {
+            runner.finish(&self.opts.request).await;
+        }
         self.lanes = None;
         result
     }

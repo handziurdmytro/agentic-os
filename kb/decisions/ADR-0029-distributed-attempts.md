@@ -64,6 +64,10 @@ ADR-0028 a shared Postgres log.
 - A zombie worker (lease lost, still running) can race the rescuer: the shared log turns the second
   append into a `SeqConflict` and the coordinator takes the first report; accepted for M7.
 
+## Addendum (2026-12-14)
+The coordinator retires `aos.results.<request>` through `AttemptRunner::finish` when the request ends,
+on every exit path of the solve.
+
 ## Consequences
 - In-process tests cover two workers, an aborted worker (resume), a lost worktree (fresh session),
   duplicate delivery, the worker-side cap and escalation; the live NATS + Postgres test runs only

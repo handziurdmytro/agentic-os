@@ -204,6 +204,9 @@ mod hex {
 
 pub trait AttemptRunner: Send + Sync {
     fn run(&self, job: AttemptJob) -> BoxFuture<'_, Result<AttemptReport>>;
+    fn finish<'a>(&'a self, _request: &'a RequestId) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
 }
 
 fn bad_id(e: impl std::fmt::Display) -> Error {
@@ -690,6 +693,15 @@ impl AttemptRunner for BusRunner {
                     )));
                 }
                 tokio::time::sleep(self.poll).await;
+            }
+        })
+    }
+
+    fn finish<'a>(&'a self, request: &'a RequestId) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            let subject = self.subjects.results_for(request);
+            if let Err(e) = self.bus.retire(&subject).await {
+                tracing::info!("cannot retire {subject}: {e}");
             }
         })
     }

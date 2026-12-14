@@ -37,6 +37,10 @@ fn redact_text(text: &str, url: &str) -> String {
     }
 }
 
+fn consumer_name(subject: &str) -> String {
+    subject.replace(['.', '*', '>'], "_")
+}
+
 pub struct JetStreamBus {
     js: Context,
     stream: String,
@@ -90,7 +94,7 @@ impl JetStreamBus {
         if let Some(c) = consumers.get(subject) {
             return Ok(c.clone());
         }
-        let name = subject.replace(['.', '*', '>'], "_");
+        let name = consumer_name(subject);
         let stream = self
             .js
             .get_stream(&self.stream)
@@ -157,6 +161,7 @@ impl JetStreamBus {
 impl Bus for JetStreamBus {
     fn publish(&self, message: BusMessage) -> BoxFuture<'_, Result<()>> {
         Box::pin(async move {
+            crate::reject_reserved(&message.subject)?;
             let mut headers = HeaderMap::new();
             headers.insert("Nats-Msg-Id", message.id.as_str());
             headers.insert(ID_HEADER, message.id.as_str());
@@ -250,6 +255,28 @@ impl Bus for JetStreamBus {
                 .map_err(|e| Error::Ack(e.to_string()))
         })
     }
+
+    fn retire<'a>(&'a self, subject: &'a str) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            let mut consumers = self.consumers.lock().await;
+            let stream = self
+                .js
+                .get_stream(&self.stream)
+                .await
+                .map_err(|e| Error::Retire(e.to_string()))?;
+            for s in [subject.to_string(), dead_subject(subject)] {
+                consumers.remove(&s);
+                let name = consumer_name(&s);
+                if stream.get_consumer::<pull::Config>(&name).await.is_ok() {
+                    stream
+                        .delete_consumer(&name)
+                        .await
+                        .map_err(|e| Error::Retire(e.to_string()))?;
+                }
+            }
+            Ok(())
+        })
+    }
 }
 
 #[cfg(test)]
@@ -316,5 +343,26 @@ mod tests {
         suite::duplicate_id_is_dropped(&bus, &format!("{s}.dup")).await;
         suite::two_consumers_never_share_a_message(&bus, &format!("{s}.two")).await;
         suite::unknown_delivery_id_is_not_found(&bus).await;
+        suite::publishing_to_a_dead_subject_is_rejected(&bus, &format!("{s}.reserved")).await;
+    }
+
+    #[tokio::test]
+    async fn jetstream_retire_deletes_the_consumer() {
+        let Some((bus, s)) = live("retire").await else {
+            return;
+        };
+        let subject = format!("{s}.results");
+        suite::publish(&bus, &format!("{s}-1"), &subject).await;
+        let got = bus.pull(&subject, 1, suite::LEASE).await.unwrap();
+        bus.ack(&got[0].delivery_id).await.unwrap();
+        let stream = bus.js.get_stream(&bus.stream).await.unwrap();
+        let name = consumer_name(&subject);
+        assert!(stream.get_consumer::<pull::Config>(&name).await.is_ok());
+        bus.retire(&subject).await.unwrap();
+        assert!(stream.get_consumer::<pull::Config>(&name).await.is_err());
+        assert!(bus.consumers.lock().await.get(&subject).is_none());
+        bus.retire(&subject).await.unwrap();
+        suite::publish(&bus, &format!("{s}-2"), &subject).await;
+        assert_eq!(bus.pull(&subject, 1, suite::LEASE).await.unwrap().len(), 1);
     }
 }
