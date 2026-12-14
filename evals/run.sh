@@ -188,9 +188,11 @@ run_self_one() {
   rm -rf "$dir" "$dir.db"
   git -C "$root" worktree prune
   git -C "$root" worktree add -q --detach "$dir" "$rev"
-  mkdir -p "$tmp/self-target"
   rm -rf "$dir/target"
-  ln -s "$tmp/self-target" "$dir/target"
+  if [ "$arm" != "aos-self" ]; then
+    mkdir -p "$tmp/self-target"
+    ln -s "$tmp/self-target" "$dir/target"
+  fi
   if [ "$arm" != "reference-self" ]; then
     jq --arg id "$id" '.tasks[] | select(.id==$id) | .card' "$self_json" > "$dir/tasks/$id.json"
   fi

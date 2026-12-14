@@ -174,7 +174,9 @@ missing at P, so the count check of the verify list fails before the work and ho
 It is false when the card names no tests. The reference arm below is the dynamic proof.
 
 Arms (all in `evals/run.sh`, each run in a `git worktree add --detach` under `evals/.tmp/`, never
-on your branch; `target` is a symlink to one shared `evals/.tmp/self-target`, `CARGO_BUILD_JOBS`
+on your branch; `target` is a symlink to one shared `evals/.tmp/self-target`, except in `aos-self`,
+whose worktree gets its own `target` because the bubblewrap sandbox can write only inside the
+worktree, so a symlink out of it breaks every build in the agent's verify; `CARGO_BUILD_JOBS`
 defaults to 2 because full-job builds ran this machine out of memory; `git worktree prune` cleans
 leftovers):
 
