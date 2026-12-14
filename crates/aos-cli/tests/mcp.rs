@@ -356,3 +356,143 @@ async fn solve_keeps_an_mcp_secret_out_of_the_event_log_and_every_model_request(
     }
     assert!(results >= 2, "{results}");
 }
+
+const M6_SECRET: &str = "tok-test-m6-1357";
+
+fn tool_call(id: &str, name: &str, input: serde_json::Value) -> aos_model::Result<ChatResponse> {
+    reply(
+        vec![Part::ToolCall {
+            id: id.into(),
+            name: name.into(),
+            input,
+        }],
+        StopReason::ToolUse,
+    )
+}
+
+#[tokio::test]
+async fn m6_scenario_scopes_grants_and_secrets_hold_together() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_config(
+        dir.path(),
+        "[servers.fake.auth]\nsecret_env = [\"FAKE_SECRET\"]\n",
+    );
+    let config = McpConfig::load(&path).unwrap();
+    let proxy =
+        EnvCredentialProxy::from_lookup(|k| (k == "FAKE_SECRET").then(|| M6_SECRET.to_owned()));
+    let servers = McpServers::connect_with(&config, &proxy).await;
+    assert!(!servers.any_failed(), "{:?}", servers.servers());
+    let mut cfg = SandboxConfig::new(SandboxChoice::None);
+    cfg.mcp = McpHandle::new(servers);
+
+    let fake = Arc::new(
+        FakeProvider::new(ProviderId::new("anthropic").unwrap(), 0)
+            .with_model("claude-opus-5-5", caps())
+            .with_model("claude-sonnet-5-5", caps())
+            .with_model("claude-haiku-5-5", caps()),
+    );
+    fake.push(text(
+        &json!({"nodes": [{
+            "id": "a", "title": "scoped", "goal": "g", "acceptance": ["ok"],
+            "write": ["src/**"],
+            "verify": ["test -f src/ok.txt"], "complexity": 1, "risk": "low", "deps": []
+        }]})
+        .to_string(),
+    ));
+    fake.push(tool_call(
+        "c1",
+        "write_file",
+        json!({"path": "src/ok.txt", "content": "ok"}),
+    ));
+    fake.push(tool_call(
+        "c2",
+        "write_file",
+        json!({"path": "notes.txt", "content": "nope"}),
+    ));
+    fake.push(tool_call("c3", "mcp__fake__secret", json!({})));
+    fake.push(text("done"));
+
+    let state = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let git = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(work.path())
+        .status()
+        .unwrap();
+    assert!(git.success());
+    let db = state.path().join("events.db");
+    let deps = Deps {
+        provider: fake.clone(),
+        ledger: Arc::new(SpendLedger::new(SpendLimit {
+            cap: MicroUsd(1_000_000),
+            max_requests_per_minute: 1_000,
+        })),
+        approver: Arc::new(TerminalApprover::new(
+            Box::new(std::io::empty()),
+            Box::new(std::io::sink()),
+            false,
+        )),
+    };
+    let opts = SolveRunOpts {
+        text: "write src/ok.txt and use the secret tool".into(),
+        workdir: work.path().to_path_buf(),
+        planner_model: None,
+        request: Some("req-m6".into()),
+        judge: JudgeChoice::None,
+        router: RouterChoice::Policy,
+        follow_up: false,
+        context: false,
+        librarian: false,
+        granted: solve::granted(&["fake/secret".to_owned()], &[]).unwrap(),
+    };
+    let mut out = Vec::new();
+    let code = solve_with(opts, &cfg, deps, &db, &mut out).await.unwrap();
+    let out = String::from_utf8(out).unwrap();
+    assert_eq!(code, 0, "{out}");
+    assert!(!out.contains(M6_SECRET), "{out}");
+
+    assert!(work.path().join("src/ok.txt").exists());
+    assert!(!work.path().join("notes.txt").exists());
+
+    let all = fake.requests();
+    let tools: Vec<&str> = all[1].tools.iter().map(|t| t.name.as_str()).collect();
+    assert!(tools.contains(&"mcp__fake__secret"), "{tools:?}");
+    assert!(!tools.contains(&"mcp__fake__secret_err"), "{tools:?}");
+    assert!(!tools.contains(&"mcp__fake__echo"), "{tools:?}");
+    let requests = format!("{all:?}");
+    assert!(!requests.contains(M6_SECRET));
+    assert!(requests.contains("[redacted:FAKE_SECRET]"));
+
+    let log = aos_store::SqliteEventLog::open(&db).await.unwrap();
+    let mut denied = 0;
+    let mut approvals = Vec::new();
+    let mut redacted_results = 0;
+    for attempt in 0..3 {
+        let session = SessionId::new(format!("req-m6-a-{attempt}")).unwrap();
+        for e in log.read(&session, 0).await.unwrap() {
+            let line = serde_json::to_string(&e).unwrap();
+            assert!(!line.contains(M6_SECRET), "{line}");
+            if line.contains("[redacted:") {
+                redacted_results += 1;
+            }
+            match e.kind {
+                EventKind::CapabilityDenied { .. } => denied += 1,
+                EventKind::ToolApproval {
+                    approved, reason, ..
+                } => approvals.push((approved, reason)),
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(denied, 1);
+    assert_eq!(
+        approvals,
+        [(true, aos_harness::agent::GRANTED_REASON.to_owned())]
+    );
+    assert_eq!(aos_harness::agent::GRANTED_REASON, "granted by --allow-mcp");
+    assert!(redacted_results >= 1, "{redacted_results}");
+
+    for (path, bytes) in &every_file_under(state.path()) {
+        assert!(!contains(bytes, M6_SECRET), "{}", path.display());
+    }
+}
