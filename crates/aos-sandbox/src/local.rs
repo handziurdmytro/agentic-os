@@ -248,6 +248,40 @@ fn resolve_cwd(root: &Path, cwd: &Path) -> Result<PathBuf> {
     }
 }
 
+fn linked_git_dirs(root: &Path) -> Vec<PathBuf> {
+    let dot_git = root.join(".git");
+    if !std::fs::symlink_metadata(&dot_git).is_ok_and(|m| m.is_file()) {
+        return Vec::new();
+    }
+    let Ok(text) = std::fs::read_to_string(&dot_git) else {
+        return Vec::new();
+    };
+    let Some(target) = text
+        .lines()
+        .find_map(|l| l.strip_prefix("gitdir:"))
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+    else {
+        return Vec::new();
+    };
+    let Ok(gitdir) = std::fs::canonicalize(root.join(target)) else {
+        return Vec::new();
+    };
+    let common = std::fs::read_to_string(gitdir.join("commondir"))
+        .ok()
+        .map(|c| c.trim().to_owned())
+        .filter(|c| !c.is_empty())
+        .and_then(|c| std::fs::canonicalize(gitdir.join(c)).ok());
+    let mut out: Vec<PathBuf> = Vec::new();
+    for dir in common.into_iter().chain([gitdir]) {
+        if dir.starts_with(root) || out.iter().any(|o| dir.starts_with(o)) {
+            continue;
+        }
+        out.push(dir);
+    }
+    out
+}
+
 fn is_commit_id(rev: &str) -> bool {
     matches!(rev.len(), 40 | 64) && rev.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
@@ -492,6 +526,11 @@ impl Sandbox for LocalSandbox {
                     if worktree.is_some() && repo.join(".git").is_dir() {
                         extra.push(repo.join(".git"));
                     }
+                    for dir in linked_git_dirs(&root) {
+                        if !extra.contains(&dir) {
+                            extra.push(dir);
+                        }
+                    }
                     let checked = match bwrap_paths(&root, &extra) {
                         Ok(paths) => probe(&self.bwrap_program).await.map(|()| paths),
                         Err(e) => Err(e),
@@ -553,5 +592,74 @@ impl Sandbox for LocalSandbox {
                 None => Ok(()),
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn git(dir: &Path, args: &[&str]) {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "init.defaultBranch=main",
+            ])
+            .args(args)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[test]
+    fn linked_worktree_resolves_the_common_git_dir() {
+        let repo = tempfile::tempdir().unwrap();
+        git(repo.path(), &["init", "-q"]);
+        std::fs::write(repo.path().join("f.txt"), "x").unwrap();
+        git(repo.path(), &["add", "-A"]);
+        git(repo.path(), &["commit", "-q", "-m", "base"]);
+        let outside = tempfile::tempdir().unwrap();
+        let wt = outside.path().join("wt");
+        git(
+            repo.path(),
+            &["worktree", "add", "-q", "--detach", wt.to_str().unwrap()],
+        );
+        let wt = std::fs::canonicalize(&wt).unwrap();
+        let common = std::fs::canonicalize(repo.path().join(".git")).unwrap();
+        assert_eq!(linked_git_dirs(&wt), vec![common]);
+        let main = std::fs::canonicalize(repo.path()).unwrap();
+        assert!(linked_git_dirs(&main).is_empty());
+        assert!(linked_git_dirs(outside.path()).is_empty());
+    }
+
+    #[test]
+    fn gitdir_inside_the_root_or_unresolvable_adds_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let root_path = std::fs::canonicalize(root.path()).unwrap();
+        std::fs::create_dir_all(root_path.join("inner")).unwrap();
+        std::fs::write(root_path.join(".git"), "gitdir: inner\n").unwrap();
+        assert!(linked_git_dirs(&root_path).is_empty());
+        std::fs::write(root_path.join(".git"), "gitdir: /nonexistent/aos\n").unwrap();
+        assert!(linked_git_dirs(&root_path).is_empty());
+        let other = tempfile::tempdir().unwrap();
+        let other_path = std::fs::canonicalize(other.path()).unwrap();
+        std::fs::write(
+            root_path.join(".git"),
+            format!("gitdir: {}\n", other_path.display()),
+        )
+        .unwrap();
+        assert_eq!(linked_git_dirs(&root_path), vec![other_path]);
     }
 }

@@ -245,3 +245,57 @@ async fn bwrap_cargo_registry_is_visible_read_only() {
     assert_eq!(lines, vec!["m", "/tmp/cargo-home", "true"], "{out:?}");
     assert!(!cargo.path().join("registry/new").exists());
 }
+
+fn git(dir: &Path, args: &[&str]) {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "init.defaultBranch=main",
+        ])
+        .args(args)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[tokio::test]
+async fn bwrap_git_works_in_an_external_linked_worktree() {
+    let repo = tempfile::tempdir().unwrap();
+    git(repo.path(), &["init", "-q"]);
+    std::fs::write(repo.path().join("f.txt"), "base\n").unwrap();
+    git(repo.path(), &["add", "-A"]);
+    git(repo.path(), &["commit", "-q", "-m", "base"]);
+    let outside = tempfile::tempdir().unwrap();
+    let wt = outside.path().join("wt");
+    git(
+        repo.path(),
+        &["worktree", "add", "-q", "--detach", wt.to_str().unwrap()],
+    );
+    std::fs::write(wt.join("f.txt"), "changed\n").unwrap();
+    let sb = LocalSandbox::default();
+    let id = match sb.create(spec(&wt, false)).await {
+        Ok(id) => id,
+        Err(Error::Unavailable(reason)) => {
+            eprintln!("skipping: bwrap unavailable: {reason}");
+            return;
+        }
+        Err(e) => panic!("create failed: {e:?}"),
+    };
+    let script = "git status --short && git diff --no-color";
+    let out = sb.exec(&id, req(&["sh", "-c", script], 30)).await.unwrap();
+    assert_eq!(out.exit_code, Some(0), "{out:?}");
+    assert!(out.stdout.contains(" M f.txt"), "{out:?}");
+    assert!(out.stdout.contains("+changed"), "{out:?}");
+}
