@@ -49,6 +49,256 @@ pub enum Command {
         about = "Serve granted MCP tools to `aos worker` processes over HTTP: holds the MCP secrets, checks the session token of every call (needs AOS_GATEWAY_KEY)"
     )]
     Gateway(GatewayArgs),
+    #[command(
+        about = "Task cards from tasks/: `run` executes one card through the kernel and writes its attempts, status, report and routing row"
+    )]
+    Card(CardArgs),
+    #[command(
+        about = "The backlog of task cards in tasks/: `run` executes every ready todo card as one task graph and records each card's attempts, status, report and routing rows"
+    )]
+    Backlog(BacklogArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct BacklogArgs {
+    #[command(subcommand)]
+    pub command: BacklogCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum BacklogCommand {
+    #[command(
+        about = "Run the ready todo cards as one task graph (node ids = card ids, deps from the cards); a blocked card stops only its dependants; no commit"
+    )]
+    Run(BacklogRunArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct BacklogRunArgs {
+    #[arg(
+        long,
+        help = "Repository root holding tasks/ (default: the git top level of the current directory)"
+    )]
+    pub workdir: Option<PathBuf>,
+    #[arg(long, value_name = "M", help = "Only cards of this milestone, e.g. M8")]
+    pub milestone: Option<String>,
+    #[arg(
+        long,
+        value_name = "IDS",
+        value_delimiter = ',',
+        help = "Only these cards, comma separated, e.g. T-0001,T-0002"
+    )]
+    pub cards: Vec<String>,
+    #[arg(
+        long = "max-cards",
+        value_name = "N",
+        help = "Run at most N cards, the first N in dependency order"
+    )]
+    pub max_cards: Option<usize>,
+    #[arg(
+        long,
+        value_name = "N",
+        default_value_t = 1,
+        value_parser = clap::value_parser!(u8).range(1..=8),
+        help = "Run up to N cards at once, each in its own git worktree, when their write scopes (without tasks/** and kb/**) cannot overlap"
+    )]
+    pub parallel: u8,
+    #[arg(
+        long = "respect-tier",
+        help = "Use each card's tier, effort and advisor as the floor of its first rung; by default AOS routes on its own"
+    )]
+    pub respect_tier: bool,
+    #[arg(
+        long = "allow-replan",
+        help = "When a card's ladder is exhausted, let the planner re-plan; by default the card is blocked and only its dependants stop"
+    )]
+    pub allow_replan: bool,
+    #[arg(
+        long = "dry-run",
+        help = "Print the selected graph, its waves and the skipped cards; no model call and no file change"
+    )]
+    pub dry_run: bool,
+    #[arg(
+        long = "budget-usd",
+        value_name = "USD",
+        help = "Spend cap for the whole backlog in USD; overrides AOS_MAX_SPEND_USD"
+    )]
+    pub budget_usd: Option<String>,
+    #[arg(long, help = "Event database; must be outside the workdir")]
+    pub db: Option<PathBuf>,
+    #[arg(long, help = "Request id; default backlog-<time>")]
+    pub request: Option<String>,
+    #[arg(
+        long,
+        help = "Planner model for --allow-replan (default claude-opus-5-5)"
+    )]
+    pub planner_model: Option<String>,
+    #[arg(
+        long,
+        value_enum,
+        help = "Judge of acceptance criteria after the verify commands pass (default jev when JEV_API_KEY is set, else model)"
+    )]
+    pub judge: Option<crate::solve::JudgeChoice>,
+    #[arg(
+        long,
+        value_enum,
+        default_value = "stats",
+        help = "How the first rung is chosen; stats behaves like policy until the event database holds 20 observations of a bucket"
+    )]
+    pub router: crate::solve::RouterChoice,
+    #[arg(long, help = "Run every attempt without a context pack")]
+    pub no_context: bool,
+    #[arg(
+        long,
+        help = "Do not turn failed attempts into lessons in the learned knowledge base"
+    )]
+    pub no_librarian: bool,
+    #[arg(
+        long,
+        value_enum,
+        default_value = "bwrap",
+        help = "Where bash and the verify commands run; `none` is unconfined and every bash call then needs approval"
+    )]
+    pub sandbox: SandboxChoice,
+    #[arg(
+        long = "ro-path",
+        help = "Extra read-only path inside the sandbox (repeatable), e.g. a toolchain directory"
+    )]
+    pub ro_paths: Vec<PathBuf>,
+    #[arg(
+        long,
+        help = "Allow network inside the sandbox (bash then needs approval for every call)"
+    )]
+    pub network: bool,
+    #[arg(
+        long = "allow-cmd",
+        help = "Command prefix (repeatable) that unconfined bash runs without approval"
+    )]
+    pub allow_cmds: Vec<String>,
+    #[arg(
+        long = "sandbox-env",
+        value_name = "NAME=VALUE",
+        help = "Environment variable for every sandboxed command (repeatable); secret-like names are refused; default CARGO_BUILD_JOBS=2"
+    )]
+    pub sandbox_env: Vec<String>,
+    #[arg(
+        long = "mcp-config",
+        value_name = "PATH",
+        help = "MCP server config (TOML); default ~/.config/aos/mcp.toml when that file exists"
+    )]
+    pub mcp_config: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub struct CardArgs {
+    #[command(subcommand)]
+    pub command: CardCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum CardCommand {
+    #[command(
+        about = "Run one task card as a one-node plan: validate it, check its deps, route, attempt, verify, escalate, then record attempts, status, report and routing row (no commit)"
+    )]
+    Run(CardRunArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct CardRunArgs {
+    #[arg(help = "Card id, e.g. T-0075 (tasks/T-0075.json)")]
+    pub id: String,
+    #[arg(
+        long,
+        help = "Repository root holding tasks/ (default: the git top level of the current directory)"
+    )]
+    pub workdir: Option<PathBuf>,
+    #[arg(
+        long = "respect-tier",
+        help = "Use the card's tier, effort and advisor as a floor for the first rung; by default AOS routes on its own"
+    )]
+    pub respect_tier: bool,
+    #[arg(
+        long = "allow-replan",
+        help = "After the ladder is exhausted, let the planner re-plan the card's remaining work; by default the card is the plan and the run ends blocked"
+    )]
+    pub allow_replan: bool,
+    #[arg(
+        long,
+        value_name = "N",
+        default_value_t = 1,
+        value_parser = clap::value_parser!(u8).range(1..=8),
+        help = "Accepted for symmetry with solve; one card is one node, so it has no effect"
+    )]
+    pub parallel: u8,
+    #[arg(
+        long = "budget-usd",
+        value_name = "USD",
+        help = "Spend cap for this run in USD; overrides AOS_MAX_SPEND_USD"
+    )]
+    pub budget_usd: Option<String>,
+    #[arg(long, help = "Event database; must be outside the workdir")]
+    pub db: Option<PathBuf>,
+    #[arg(long, help = "Request id; default card-<ID>-<time>")]
+    pub request: Option<String>,
+    #[arg(
+        long,
+        help = "Planner model for --allow-replan (default claude-opus-5-5)"
+    )]
+    pub planner_model: Option<String>,
+    #[arg(
+        long,
+        value_enum,
+        help = "Judge of acceptance criteria after the verify commands pass (default jev when JEV_API_KEY is set, else model)"
+    )]
+    pub judge: Option<crate::solve::JudgeChoice>,
+    #[arg(
+        long,
+        value_enum,
+        default_value = "stats",
+        help = "How the first rung is chosen; stats behaves like policy until the event database holds 20 observations of a bucket"
+    )]
+    pub router: crate::solve::RouterChoice,
+    #[arg(long, help = "Run every attempt without a context pack")]
+    pub no_context: bool,
+    #[arg(
+        long,
+        help = "Do not turn failed attempts into lessons in the learned knowledge base"
+    )]
+    pub no_librarian: bool,
+    #[arg(
+        long,
+        value_enum,
+        default_value = "bwrap",
+        help = "Where bash and the verify commands run; `none` is unconfined and every bash call then needs approval"
+    )]
+    pub sandbox: SandboxChoice,
+    #[arg(
+        long = "ro-path",
+        help = "Extra read-only path inside the sandbox (repeatable), e.g. a toolchain directory"
+    )]
+    pub ro_paths: Vec<PathBuf>,
+    #[arg(
+        long,
+        help = "Allow network inside the sandbox (bash then needs approval for every call)"
+    )]
+    pub network: bool,
+    #[arg(
+        long = "allow-cmd",
+        help = "Command prefix (repeatable) that unconfined bash runs without approval"
+    )]
+    pub allow_cmds: Vec<String>,
+    #[arg(
+        long = "sandbox-env",
+        value_name = "NAME=VALUE",
+        help = "Environment variable for every sandboxed command (repeatable); secret-like names (*KEY*, *TOKEN*, *SECRET*, *PASSWORD*, ANTHROPIC_*, JEV_*, AOS_GATEWAY_*) are refused; default CARGO_BUILD_JOBS=2"
+    )]
+    pub sandbox_env: Vec<String>,
+    #[arg(
+        long = "mcp-config",
+        value_name = "PATH",
+        help = "MCP server config (TOML); default ~/.config/aos/mcp.toml when that file exists"
+    )]
+    pub mcp_config: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -541,6 +791,117 @@ pub struct UiArgs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn card_run_parses() {
+        let cli = Cli::try_parse_from(["aos", "card", "run", "T-0075"]).unwrap();
+        let Command::Card(CardArgs {
+            command: CardCommand::Run(a),
+        }) = cli.command
+        else {
+            panic!("expected card run");
+        };
+        assert_eq!(a.id, "T-0075");
+        assert!(a.workdir.is_none() && !a.respect_tier && !a.allow_replan);
+        assert_eq!(a.parallel, 1);
+        assert_eq!(a.sandbox, SandboxChoice::Bwrap);
+        assert_eq!(a.router, crate::solve::RouterChoice::Stats);
+        assert!(a.sandbox_env.is_empty() && a.budget_usd.is_none());
+        let cli = Cli::try_parse_from([
+            "aos",
+            "card",
+            "run",
+            "T-0075",
+            "--workdir",
+            "/repo",
+            "--respect-tier",
+            "--allow-replan",
+            "--parallel",
+            "4",
+            "--judge",
+            "none",
+            "--router",
+            "policy",
+            "--sandbox",
+            "none",
+            "--sandbox-env",
+            "CARGO_BUILD_JOBS=1",
+            "--sandbox-env",
+            "RUSTFLAGS=-Dwarnings",
+            "--budget-usd",
+            "0.50",
+            "--db",
+            "/tmp/e.db",
+        ])
+        .unwrap();
+        let Command::Card(CardArgs {
+            command: CardCommand::Run(a),
+        }) = cli.command
+        else {
+            panic!("expected card run");
+        };
+        assert_eq!(a.workdir, Some(PathBuf::from("/repo")));
+        assert!(a.respect_tier && a.allow_replan);
+        assert_eq!(a.parallel, 4);
+        assert_eq!(a.judge, Some(crate::solve::JudgeChoice::None));
+        assert_eq!(a.router, crate::solve::RouterChoice::Policy);
+        assert_eq!(a.sandbox, SandboxChoice::None);
+        assert_eq!(
+            a.sandbox_env,
+            ["CARGO_BUILD_JOBS=1", "RUSTFLAGS=-Dwarnings"]
+        );
+        assert_eq!(a.budget_usd.as_deref(), Some("0.50"));
+        assert_eq!(a.db, Some(PathBuf::from("/tmp/e.db")));
+        assert!(Cli::try_parse_from(["aos", "card", "run"]).is_err());
+        assert!(Cli::try_parse_from(["aos", "card", "run", "T-1", "--parallel", "9"]).is_err());
+    }
+
+    #[test]
+    fn backlog_run_parses() {
+        let cli = Cli::try_parse_from(["aos", "backlog", "run"]).unwrap();
+        let Command::Backlog(BacklogArgs {
+            command: BacklogCommand::Run(a),
+        }) = cli.command
+        else {
+            panic!("expected backlog run");
+        };
+        assert!(a.milestone.is_none() && a.cards.is_empty() && a.max_cards.is_none());
+        assert!(!a.dry_run && !a.respect_tier && !a.allow_replan);
+        assert_eq!(a.parallel, 1);
+        let cli = Cli::try_parse_from([
+            "aos",
+            "backlog",
+            "run",
+            "--milestone",
+            "M8",
+            "--cards",
+            "T-0001,T-0002",
+            "--max-cards",
+            "3",
+            "--parallel",
+            "2",
+            "--respect-tier",
+            "--dry-run",
+            "--budget-usd",
+            "4",
+            "--sandbox-env",
+            "CARGO_BUILD_JOBS=1",
+        ])
+        .unwrap();
+        let Command::Backlog(BacklogArgs {
+            command: BacklogCommand::Run(a),
+        }) = cli.command
+        else {
+            panic!("expected backlog run");
+        };
+        assert_eq!(a.milestone.as_deref(), Some("M8"));
+        assert_eq!(a.cards, ["T-0001", "T-0002"]);
+        assert_eq!(a.max_cards, Some(3));
+        assert_eq!(a.parallel, 2);
+        assert!(a.respect_tier && a.dry_run);
+        assert_eq!(a.budget_usd.as_deref(), Some("4"));
+        assert!(Cli::try_parse_from(["aos", "backlog", "run", "--parallel", "9"]).is_err());
+    }
 
     #[test]
     fn run_requires_workdir() {

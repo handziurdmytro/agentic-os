@@ -57,6 +57,14 @@ fn globs_may_overlap(a: &str, b: &str) -> bool {
     pa[..n] == pb[..n]
 }
 
+pub fn lane_write(write: &[String], shared: &[String]) -> Vec<String> {
+    write
+        .iter()
+        .filter(|w| !shared.iter().any(|s| s.trim() == w.trim()))
+        .cloned()
+        .collect()
+}
+
 pub fn scopes_may_overlap(a: &[String], b: &[String]) -> bool {
     if a.is_empty() || b.is_empty() {
         return true;

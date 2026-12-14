@@ -5,7 +5,7 @@ pub mod checkpoint;
 mod local;
 
 pub use checkpoint::{ChangeKind, FileChange, GitCheckpoints, RestoreOutcome};
-pub use local::{LocalSandbox, remove_worktree};
+pub use local::{LocalSandbox, check_env, is_secret_env_name, remove_worktree};
 
 use aos_core::BoxFuture;
 use serde::{Deserialize, Serialize};

@@ -27,6 +27,8 @@ pub enum Error {
     BadModel(String),
     #[error("the planner returned an invalid plan twice: {}", .0.join("; "))]
     InvalidPlan(Vec<String>),
+    #[error("re-planning is disabled for this fixed plan")]
+    ReplanDisabled,
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -571,6 +573,47 @@ fn describe(node: &TaskNode) -> String {
         node.goal,
         node.verify.join(" && ")
     )
+}
+
+pub struct FixedPlanner {
+    graph: TaskGraph,
+    replanner: Option<Arc<dyn Planner>>,
+}
+
+impl FixedPlanner {
+    pub fn new(graph: TaskGraph) -> Self {
+        Self {
+            graph,
+            replanner: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_replanner(mut self, planner: Arc<dyn Planner>) -> Self {
+        self.replanner = Some(planner);
+        self
+    }
+}
+
+impl Planner for FixedPlanner {
+    fn plan(&self, request: PlanRequest) -> BoxFuture<'_, Result<Plan>> {
+        let mut graph = self.graph.clone();
+        graph.request = request.request;
+        Box::pin(async move {
+            Ok(Plan {
+                graph,
+                cost: MicroUsd(0),
+                dropped_paths: 0,
+            })
+        })
+    }
+
+    fn replan(&self, request: ReplanRequest) -> BoxFuture<'_, Result<Plan>> {
+        match &self.replanner {
+            Some(p) => p.replan(request),
+            None => Box::pin(async { Err(Error::ReplanDisabled) }),
+        }
+    }
 }
 
 impl Planner for LlmPlanner {
@@ -1122,5 +1165,58 @@ mod tests {
             LlmPlanner::with_model(fake(), "nope"),
             Err(Error::UnknownModel(_))
         ));
+    }
+}
+
+#[cfg(test)]
+mod fixed_tests {
+    use super::*;
+
+    fn graph() -> TaskGraph {
+        TaskGraph {
+            request: RequestId::new("placeholder").unwrap(),
+            nodes: vec![TaskNode {
+                id: NodeId::new("T-0001").unwrap(),
+                title: "card".into(),
+                kind: "docs".into(),
+                goal: "write it".into(),
+                acceptance: vec!["it exists".into()],
+                scope: Scope::default(),
+                deps: vec![],
+                complexity: Complexity::new(2).unwrap(),
+                risk: Risk::Low,
+                verify: vec!["true".into()],
+                kb_refs: vec![],
+                budget: Budget::default(),
+            }],
+        }
+    }
+
+    fn request() -> PlanRequest {
+        PlanRequest {
+            request: RequestId::new("req-card").unwrap(),
+            text: "card".into(),
+            budget: Budget::default(),
+            passed: vec![],
+            repo_map: String::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn fixed_plan_is_free_carries_the_request_id_and_refuses_replans() {
+        let p = FixedPlanner::new(graph());
+        let plan = p.plan(request()).await.unwrap();
+        assert_eq!(plan.cost, MicroUsd(0));
+        assert_eq!(plan.graph.request.as_str(), "req-card");
+        assert_eq!(plan.graph.nodes, graph().nodes);
+        assert!(validate(&plan.graph).is_ok());
+        let replan = ReplanRequest {
+            plan: request(),
+            graph: plan.graph,
+            passed: vec![],
+            failed: NodeId::new("T-0001").unwrap(),
+            reason: "verify failed".into(),
+        };
+        assert!(matches!(p.replan(replan).await, Err(Error::ReplanDisabled)));
     }
 }

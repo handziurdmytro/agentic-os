@@ -34,6 +34,7 @@ struct Entry {
     root: PathBuf,
     bwrap: Option<BwrapProfile>,
     cargo_home: Option<PathBuf>,
+    env: Vec<(String, String)>,
     worktree: Option<Worktree>,
 }
 
@@ -43,6 +44,7 @@ pub struct LocalSandbox {
     roots: Mutex<HashMap<SandboxId, Entry>>,
     bwrap_program: PathBuf,
     cargo_home: Option<PathBuf>,
+    env: Vec<(String, String)>,
 }
 
 impl Default for LocalSandbox {
@@ -52,6 +54,7 @@ impl Default for LocalSandbox {
             roots: Mutex::new(HashMap::new()),
             bwrap_program: PathBuf::from(DEFAULT_BWRAP),
             cargo_home: None,
+            env: Vec::new(),
         }
     }
 }
@@ -69,9 +72,64 @@ impl LocalSandbox {
         self
     }
 
+    pub fn with_env(mut self, env: Vec<(String, String)>) -> Result<Self> {
+        for (name, value) in &env {
+            check_env(name, value)?;
+        }
+        self.env = env;
+        Ok(self)
+    }
+
     fn roots(&self) -> MutexGuard<'_, HashMap<SandboxId, Entry>> {
         self.roots.lock().unwrap_or_else(|e| e.into_inner())
     }
+}
+
+const RESERVED_ENV: [&str; 7] = [
+    "PATH",
+    "HOME",
+    "LANG",
+    "TERM",
+    "PWD",
+    "CARGO_HOME",
+    "CARGO_NET_OFFLINE",
+];
+const SECRET_PARTS: [&str; 4] = ["KEY", "TOKEN", "SECRET", "PASSWORD"];
+const SECRET_PREFIXES: [&str; 3] = ["ANTHROPIC_", "JEV_", "AOS_GATEWAY_"];
+
+pub fn is_secret_env_name(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    SECRET_PARTS.iter().any(|p| upper.contains(p))
+        || SECRET_PREFIXES.iter().any(|p| upper.starts_with(p))
+}
+
+pub fn check_env(name: &str, value: &str) -> Result<()> {
+    let valid = name
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if !valid {
+        return Err(Error::InvalidRequest(format!(
+            "env name {name:?} is not [A-Za-z_][A-Za-z0-9_]*"
+        )));
+    }
+    if is_secret_env_name(name) {
+        return Err(Error::InvalidRequest(format!(
+            "env {name} looks like a secret and never enters a sandbox"
+        )));
+    }
+    if RESERVED_ENV.contains(&name.to_ascii_uppercase().as_str()) {
+        return Err(Error::InvalidRequest(format!(
+            "env {name} is set by the sandbox itself"
+        )));
+    }
+    if value.contains('\0') {
+        return Err(Error::InvalidRequest(format!(
+            "env {name} has a NUL byte in its value"
+        )));
+    }
+    Ok(())
 }
 
 fn user_home() -> Option<PathBuf> {
@@ -326,6 +384,7 @@ async fn run(entry: Entry, request: ExecRequest) -> Result<ExecOutput> {
             b.network,
             &b.extra_ro,
             entry.cargo_home.as_deref(),
+            &entry.env,
             &request.argv,
         ),
         None => request.argv,
@@ -351,6 +410,9 @@ async fn run(entry: Entry, request: ExecRequest) -> Result<ExecOutput> {
         && let Some(home) = &entry.cargo_home
     {
         cmd.env("CARGO_HOME", home);
+    }
+    if entry.bwrap.is_none() {
+        cmd.envs(entry.env.iter().map(|(k, v)| (k, v)));
     }
     let mut child = cmd.spawn().map_err(|e| Error::Spawn { kind: e.kind() })?;
     let pid = child.id();
@@ -460,6 +522,7 @@ impl Sandbox for LocalSandbox {
                     root,
                     bwrap,
                     cargo_home,
+                    env: self.env.clone(),
                     worktree,
                 },
             );

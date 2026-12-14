@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 pub mod app;
 pub mod approve;
 pub mod args;
+pub mod backlog;
+pub mod card;
 pub mod context;
 pub mod distributed;
 pub mod gateway;

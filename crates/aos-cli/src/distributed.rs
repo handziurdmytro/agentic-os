@@ -111,7 +111,11 @@ pub fn local_runner(
         gateway,
     } = parts;
     check_unattended(cfg)?;
-    let sandbox = Arc::new(LocalSandbox::default().with_cargo_home(app::host_cargo_home()));
+    let sandbox = Arc::new(
+        LocalSandbox::default()
+            .with_cargo_home(app::host_cargo_home())
+            .with_env(cfg.env.clone())?,
+    );
     let spec = app::sandbox_spec(Path::new("/"), cfg);
     let (verifier, guard) = solve::judged(CommandVerifier::new(sandbox.clone()), judge, deps)?;
     let approver: Arc<dyn Approver> = deps.approver.clone();

@@ -14,6 +14,7 @@ fn s(p: &Path) -> String {
     p.to_string_lossy().into_owned()
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn bwrap_argv(
     program: &Path,
     root: &Path,
@@ -21,6 +22,7 @@ pub(crate) fn bwrap_argv(
     network: bool,
     extra_ro: &[PathBuf],
     cargo_home: Option<&Path>,
+    env: &[(String, String)],
     inner: &[String],
 ) -> Vec<String> {
     let mut a: Vec<String> = vec![
@@ -50,6 +52,9 @@ pub(crate) fn bwrap_argv(
         if !network {
             a.extend(["--setenv".into(), "CARGO_NET_OFFLINE".into(), "true".into()]);
         }
+    }
+    for (k, v) in env {
+        a.extend(["--setenv".into(), k.clone(), v.clone()]);
     }
     a.extend(["--ro-bind".into(), "/usr".into(), "/usr".into()]);
     for d in SYSTEM_RO_TRY {
@@ -131,8 +136,30 @@ mod tests {
             network,
             &extra,
             cargo_home.as_deref(),
+            &[],
             &["sh".to_owned(), "-c".to_owned(), "echo hi".to_owned()],
         )
+    }
+
+    #[test]
+    fn argv_sets_passthrough_env_after_clearenv() {
+        let env = vec![("CARGO_BUILD_JOBS".to_owned(), "2".to_owned())];
+        let a = bwrap_argv(
+            Path::new("bwrap"),
+            Path::new("/tmp/work"),
+            Path::new("/tmp/work"),
+            false,
+            &[],
+            None,
+            &env,
+            &["true".to_owned()],
+        );
+        let set = a
+            .windows(3)
+            .position(|w| w[0] == "--setenv" && w[1] == "CARGO_BUILD_JOBS" && w[2] == "2");
+        let set = set.unwrap_or(usize::MAX);
+        assert!(pos(&a, "--clearenv") < set, "{a:?}");
+        assert!(set < pos(&a, "--"), "{a:?}");
     }
 
     fn binds(a: &[String]) -> Vec<(String, String, String)> {

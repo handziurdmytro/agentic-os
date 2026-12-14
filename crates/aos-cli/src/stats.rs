@@ -145,6 +145,7 @@ pub fn report(observations: &[RoutingObservation]) -> StatsReport {
                 irreversible: false,
                 kb_pattern: false,
                 failed_attempts: 0,
+                node: None,
             };
             let (rung, reason) = router.route_with_reason(&input).ok()?;
             let Rung::Model(choice) = rung else {

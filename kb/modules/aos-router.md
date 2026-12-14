@@ -4,11 +4,11 @@ type: module
 title: aos-router
 summary: Chooses the ladder rung for each node attempt and the next rung after a failed verification; policy only, no model. PolicyRouter implements the complexity table and adjustments. Seam: Router.
 tags: [module, router]
-related: [adr-0004-routing-ladder, adr-0020-pooled-routing-buckets, aos-llm, api-advisor-pairing, aos-kernel]
+related: [adr-0031-self-hosting-card-runner, adr-0004-routing-ladder, adr-0020-pooled-routing-buckets, aos-llm, api-advisor-pairing, aos-kernel]
 sources: [crates/aos-router/src/lib.rs, crates/aos-router/Cargo.toml, crates/aos-llm/tests/ladder.rs, tasks/T-0025.json]
 status: active
 confidence: verified
-last_verified: 2026-12-07@a49fb38
+last_verified: 2026-12-14@4d3c18f
 ---
 # aos-router
 
@@ -43,6 +43,10 @@ haiku/sonnet/opus/fable to `claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus
 - Exploration: with probability `explore` the usable rung one below the pick is routed (source `explore`); the draw is taken only when a statistical pick exists and a lower rung at or above the floor exists (test: src/lib.rs::tests::exploration_routes_one_rung_lower_at_the_draw).
 - Floor: for `irreversible`, `risk == High` or `failed_attempts > 0` no rung below the policy's rung for that input (kb_pattern ignored, high risk counted as irreversible) is chosen or explored; with no eligible statistical rung the policy rung is used (test: src/lib.rs::tests::irreversible_floor_is_never_undercut).
 - Hazard: unobserved rungs enter the chain with p = 0.5 and the default cost, so escalation looks expensive until the upper rungs have data (unchecked).
+
+## FloorRouter (M8 part B, 2026-12-14, ADR-0031)
+- `floor_rung(usable, hint)`: the first usable rung of the hint's tier with (effort, advisor) at or above the hint's, else that tier's last rung with the same advisor presence (else its last), else the first rung of a higher tier, else the top. `FloorRouter::new(inner, usable, hint)` lifts any routed or escalated rung below the floor (ranked by tier, effort, advisor) to it, with a policy reason; higher rungs pass through (test: src/lib.rs::floor_tests::floor_picks_the_cheapest_rung_of_the_card_tier_at_or_above_its_effort, src/lib.rs::floor_tests::floor_router_lifts_low_routes_and_keeps_higher_ones).
+- `FloorRouter::per_node(inner, usable, hints)` (M8 part C, 2026-12-14): one floor per `RouteInput.node` (`#[serde(default)]` `Option<NodeId>`), no floor for other nodes or `node: None`; `floor_of`, `node_floors` expose them (test: src/lib.rs::floor_tests::per_node_floors_lift_only_their_own_node).
 
 ## Invariants
 - LADDER starts at NoLlm, ends at fable/high, tiers never go down (check: src/lib.rs::tests::ladder_starts_without_llm_and_ends_at_fable)

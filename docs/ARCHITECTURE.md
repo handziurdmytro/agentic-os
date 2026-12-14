@@ -178,3 +178,15 @@ M8 self-hosting: AOS develops AOS from tasks/ and kb/, measured in evals/.
 | Stop hook (verify) + aos-reviewer | verifier (commands, then judge) |
 | `/aos-run` retry one tier up | escalation |
 | aos-librarian + `kb/routing/log.jsonl` | librarian + telemetry |
+
+`aos card run T-NNNN` (M8 part B, ADR-0031, proposed) runs one card through this mapping: the card
+is a one-node plan (no planner call), the card tier is only a floor with `--respect-tier`, and the
+runner writes the attempts, status, report and routing row itself; the owner commits.
+
+`aos backlog run` (M8 part C) runs every ready `todo` card as one graph: card deps become node deps,
+a blocked card skips only its dependants, `--parallel N` runs cards with disjoint write scopes in
+worktrees, and bookkeeping is serialized per card. Project instructions (`CLAUDE.md` or `AGENTS.md`
+plus `.claude/rules/*.md` matching the node scope) open every context pack (M8 part A, ADR-0022).
+The self-hosting eval (`evals/self/`, arms `aos-self`, `baseline-opus-self`, `reference-self`)
+re-does historical cards from their parent commit and checks them with the card's own verify
+commands (M8 part D).

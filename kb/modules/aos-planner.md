@@ -4,11 +4,11 @@ type: module
 title: aos-planner
 summary: Turns a request into a validated TaskGraph with one structured-output model call (retry once with the errors), validates deterministically, and re-plans remaining work. Seam: Planner; impl LlmPlanner.
 tags: [module, planner]
-related: [adr-0024-capability-enforcement, adr-0006-structured-output-over-forced-tools, adr-0009-provider-neutral-model-seam, aos-model, aos-kernel]
+related: [adr-0031-self-hosting-card-runner, adr-0024-capability-enforcement, adr-0006-structured-output-over-forced-tools, adr-0009-provider-neutral-model-seam, aos-model, aos-kernel]
 sources: [crates/aos-planner/src/lib.rs, crates/aos-planner/src/repo_map.rs, crates/aos-planner/Cargo.toml]
 status: active
 confidence: verified
-last_verified: 2026-12-13@d4ecd47
+last_verified: 2026-12-14@4d3c18f
 ---
 # aos-planner
 
@@ -48,6 +48,9 @@ Seam: `Planner` (plan, replan) returning `Plan {graph, cost}`; `validate`, `vali
 ## Write globs (M6 part A, 2026-12-13, ADR-0024)
 - Each node has `write: [globs]`, listed in `required` like every property (strict structured output wants all keys required; an empty list means "no restriction"), `#[serde(default)]` in the draft, so a missing key is an empty list. Parse trims, strips `./`, dedups, and checks each with `aos_core::validate_glob`; an invalid glob (absolute, `..`, `[`/`{`, ...) or more than `MAX_WRITE_GLOBS` = 8 is a plan issue, so the planner retries once with it and then fails `InvalidPlan`. Globs are not checked against the repo map (new files are expected). Unlike `read`, nothing is dropped silently. (test: src/lib.rs::tests::schema_asks_for_write_globs_and_stays_closed, src/lib.rs::tests::write_globs_land_in_scope_write, src/lib.rs::tests::invalid_or_too_many_write_globs_are_plan_errors, src/lib.rs::tests::invalid_write_glob_is_retried_with_the_error)
 - ScopeOverlap is still not checked: nodes run sequentially in one workdir.
+
+## FixedPlanner (M8 part B, 2026-12-14, ADR-0031)
+- `FixedPlanner::new(graph)` returns that graph with the request id of the `PlanRequest` at cost 0 and no model call; `replan` is `Error::ReplanDisabled` unless `with_replanner(planner)` delegates it (test: src/lib.rs::fixed_tests::fixed_plan_is_free_carries_the_request_id_and_refuses_replans).
 
 ## validate
 - Reports: Empty, TooManyNodes (> 8), DuplicateId, UnknownDep, Cycle (Kahn; lists the nodes left

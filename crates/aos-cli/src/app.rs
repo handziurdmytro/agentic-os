@@ -112,6 +112,7 @@ pub struct SandboxConfig {
     pub network: bool,
     pub allow_cmds: Vec<String>,
     pub mcp: McpHandle,
+    pub env: Vec<(String, String)>,
 }
 
 impl SandboxConfig {
@@ -122,6 +123,7 @@ impl SandboxConfig {
             network: false,
             allow_cmds: Vec::new(),
             mcp: McpHandle::default(),
+            env: Vec::new(),
         }
     }
 }
@@ -321,7 +323,11 @@ pub(crate) async fn create_sandbox(
     workdir: &Path,
     cfg: &SandboxConfig,
 ) -> Result<(Arc<LocalSandbox>, SandboxId), AppError> {
-    let sandbox = Arc::new(LocalSandbox::default().with_cargo_home(host_cargo_home()));
+    let sandbox = Arc::new(
+        LocalSandbox::default()
+            .with_cargo_home(host_cargo_home())
+            .with_env(cfg.env.clone())?,
+    );
     let id = sandbox
         .create(sandbox_spec(workdir, cfg))
         .await

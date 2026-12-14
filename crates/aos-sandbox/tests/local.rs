@@ -256,3 +256,58 @@ async fn exec_env_gets_cargo_home_when_configured() {
     let expected = cargo.path().canonicalize().unwrap();
     assert_eq!(vars[0].1, expected.to_str().unwrap());
 }
+
+#[tokio::test]
+async fn exec_env_passthrough_reaches_the_child() {
+    let dir = tempfile::tempdir().unwrap();
+    let sb = LocalSandbox::default()
+        .with_env(vec![("CARGO_BUILD_JOBS".to_owned(), "2".to_owned())])
+        .unwrap();
+    let id = sb.create(spec(dir.path())).await.unwrap();
+    let out = sb.exec(&id, req(&["env"], 10)).await.unwrap();
+    let mut names: Vec<&str> = out
+        .stdout
+        .lines()
+        .filter_map(|l| l.split_once('=').map(|(k, _)| k))
+        .collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        vec!["CARGO_BUILD_JOBS", "HOME", "LANG", "PATH", "TERM"]
+    );
+    assert!(out.stdout.lines().any(|l| l == "CARGO_BUILD_JOBS=2"));
+}
+
+#[test]
+fn env_passthrough_refuses_secret_reserved_and_malformed_names() {
+    for name in [
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_BASE_URL",
+        "JEV_API_KEY",
+        "JEV_URL",
+        "AOS_GATEWAY_KEY",
+        "AOS_GATEWAY_URL",
+        "GITHUB_TOKEN",
+        "my_secret",
+        "DB_PASSWORD",
+        "SSH_KEYFILE",
+    ] {
+        let refused = LocalSandbox::default().with_env(vec![(name.to_owned(), "x".to_owned())]);
+        assert!(
+            matches!(refused, Err(Error::InvalidRequest(ref m)) if m.contains("secret")),
+            "{name}"
+        );
+        assert!(aos_sandbox::is_secret_env_name(name), "{name}");
+    }
+    for name in ["PATH", "HOME", "CARGO_HOME", "", "1X", "A-B", "A=B"] {
+        assert!(
+            LocalSandbox::default()
+                .with_env(vec![(name.to_owned(), "x".to_owned())])
+                .is_err(),
+            "{name}"
+        );
+    }
+    assert!(aos_sandbox::check_env("RUSTFLAGS", "-D warnings").is_ok());
+    assert!(aos_sandbox::check_env("X", "a\0b").is_err());
+    assert!(!aos_sandbox::is_secret_env_name("CARGO_BUILD_JOBS"));
+}

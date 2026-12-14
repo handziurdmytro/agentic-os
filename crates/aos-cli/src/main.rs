@@ -4,7 +4,9 @@ use std::time::Duration;
 
 use aos_cli::app::{self, AppError, Deps, RunOpts, SandboxConfig};
 use aos_cli::approve::TerminalApprover;
-use aos_cli::args::{Cli, Command, McpCommand, StatsCommand};
+use aos_cli::args::{BacklogCommand, CardCommand, Cli, Command, McpCommand, StatsCommand};
+use aos_cli::backlog::{self, BacklogRunOpts};
+use aos_cli::card::{self, CardRunOpts};
 use aos_cli::distributed::{self, DistributedOpts, LedgerProvider, WorkerOpts};
 use aos_cli::gateway::{self, GatewayOpts};
 use aos_cli::kbview;
@@ -43,7 +45,17 @@ fn db_path(db: Option<PathBuf>) -> Result<PathBuf, Failure> {
 }
 
 fn provider_deps() -> Result<ProviderDeps, AppError> {
-    let limit = SpendLimit::from_env()?;
+    provider_deps_capped(None)
+}
+
+fn provider_deps_capped(budget_usd: Option<&str>) -> Result<ProviderDeps, AppError> {
+    let limit = match budget_usd {
+        Some(usd) => SpendLimit::from_lookup(|name| match name {
+            "AOS_MAX_SPEND_USD" => Some(usd.to_owned()),
+            other => std::env::var(other).ok(),
+        })?,
+        None => SpendLimit::from_env()?,
+    };
     let ledger = Arc::new(SpendLedger::new(limit));
     let provider = AnthropicProvider::from_env(ClientConfig::default(), ledger.clone())
         .map_err(|e| AppError::InvalidArgument(e.to_string()))?;
@@ -80,6 +92,7 @@ async fn dispatch(cli: Cli) -> Result<i32, Failure> {
                 ro_paths: a.ro_paths,
                 network: a.network,
                 allow_cmds: a.allow_cmds,
+                env: Vec::new(),
                 mcp: mcp::connect(a.mcp_config.as_deref(), &mut std::io::stderr()).await?,
             };
             let opts = RunOpts {
@@ -102,6 +115,7 @@ async fn dispatch(cli: Cli) -> Result<i32, Failure> {
                 ro_paths: a.ro_paths,
                 network: a.network,
                 allow_cmds: a.allow_cmds,
+                env: Vec::new(),
                 mcp: mcp::connect(a.mcp_config.as_deref(), &mut std::io::stderr()).await?,
             };
             app::resume_task_with(&a.session, a.max_turns, &cfg, deps, &db, &mut out).await?
@@ -113,6 +127,7 @@ async fn dispatch(cli: Cli) -> Result<i32, Failure> {
                 ro_paths: a.ro_paths,
                 network: a.network,
                 allow_cmds: a.allow_cmds,
+                env: Vec::new(),
                 mcp: mcp::connect(a.mcp_config.as_deref(), &mut std::io::stderr()).await?,
             };
             let listener = tokio::net::TcpListener::bind(("127.0.0.1", a.port))
@@ -142,6 +157,7 @@ async fn dispatch(cli: Cli) -> Result<i32, Failure> {
                 ro_paths: a.ro_paths,
                 network: a.network,
                 allow_cmds: a.allow_cmds,
+                env: Vec::new(),
                 mcp: if a.distributed {
                     mcp::McpHandle::default()
                 } else {
@@ -180,6 +196,88 @@ async fn dispatch(cli: Cli) -> Result<i32, Failure> {
                 solve::solve_with(opts, &cfg, deps, &db, &mut out).await?
             }
         }
+        Command::Card(c) => match c.command {
+            CardCommand::Run(a) => {
+                let db = db_path(a.db)?;
+                let env = card::with_default_env(card::parse_sandbox_env(&a.sandbox_env)?);
+                let p = provider_deps_capped(a.budget_usd.as_deref())
+                    .map_err(|e| config(e.to_string()))?;
+                let deps = Deps {
+                    provider: p.provider,
+                    ledger: p.ledger,
+                    approver: Arc::new(TerminalApprover::stdio()),
+                };
+                let cfg = SandboxConfig {
+                    choice: a.sandbox,
+                    ro_paths: a.ro_paths,
+                    network: a.network,
+                    allow_cmds: a.allow_cmds,
+                    env,
+                    mcp: mcp::connect(a.mcp_config.as_deref(), &mut std::io::stderr()).await?,
+                };
+                let opts = CardRunOpts {
+                    id: a.id,
+                    workdir: a.workdir.unwrap_or_else(card::default_workdir),
+                    respect_tier: a.respect_tier,
+                    allow_replan: a.allow_replan,
+                    judge: a
+                        .judge
+                        .unwrap_or_else(|| solve::JudgeChoice::auto(|k| std::env::var(k).ok())),
+                    router: a.router,
+                    context: !a.no_context,
+                    librarian: !a.no_librarian,
+                    planner_model: a.planner_model,
+                    request: a.request,
+                };
+                card::run_card(opts, &cfg, deps, &db, &mut out).await?
+            }
+        },
+        Command::Backlog(b) => match b.command {
+            BacklogCommand::Run(a) => {
+                let opts = BacklogRunOpts {
+                    workdir: a.workdir.unwrap_or_else(card::default_workdir),
+                    filter: aos_kernel::BacklogFilter {
+                        milestone: a.milestone,
+                        cards: a.cards,
+                        max_cards: a.max_cards,
+                    },
+                    parallel: usize::from(a.parallel),
+                    respect_tier: a.respect_tier,
+                    allow_replan: a.allow_replan,
+                    dry_run: a.dry_run,
+                    judge: a
+                        .judge
+                        .unwrap_or_else(|| solve::JudgeChoice::auto(|k| std::env::var(k).ok())),
+                    router: a.router,
+                    context: !a.no_context,
+                    librarian: !a.no_librarian,
+                    planner_model: a.planner_model,
+                    request: a.request,
+                };
+                if opts.dry_run {
+                    backlog::dry_run(&opts, &mut out)?
+                } else {
+                    let db = db_path(a.db)?;
+                    let env = card::with_default_env(card::parse_sandbox_env(&a.sandbox_env)?);
+                    let p = provider_deps_capped(a.budget_usd.as_deref())
+                        .map_err(|e| config(e.to_string()))?;
+                    let deps = Deps {
+                        provider: p.provider,
+                        ledger: p.ledger,
+                        approver: Arc::new(TerminalApprover::stdio()),
+                    };
+                    let cfg = SandboxConfig {
+                        choice: a.sandbox,
+                        ro_paths: a.ro_paths,
+                        network: a.network,
+                        allow_cmds: a.allow_cmds,
+                        env,
+                        mcp: mcp::connect(a.mcp_config.as_deref(), &mut std::io::stderr()).await?,
+                    };
+                    backlog::run_backlog(opts, &cfg, deps, &db, &mut out).await?
+                }
+            }
+        },
         Command::Worker(a) => {
             let db = db_path(a.db)?;
             let p = provider_deps().map_err(|e| config(e.to_string()))?;

@@ -1,15 +1,21 @@
 #![forbid(unsafe_code)]
 
+mod card;
 mod distributed;
 mod parallel;
 mod scope_guard;
 
+pub use card::{
+    BOOKKEEPING_WRITE, Backlog, BacklogFilter, CardAttempt, CardScope, SkippedCard, TaskCard,
+    backlog_graph, backlog_request_text, card_floor, card_graph, card_node, card_request_text,
+    select_backlog, tier_of_model,
+};
 pub use distributed::{
     ATTEMPTS_SUBJECT, AttemptBudget, AttemptJob, AttemptKey, AttemptReport, AttemptRunner,
     BusRunner, LocalRunner, NO_GATEWAY, RESULTS_PREFIX, RemoteTools, SessionToken, Subjects,
     TokenIssuer, WORKER_LOST, Worker, WorkerConfig, results_subject, wake_session,
 };
-pub use parallel::{MAX_PARALLEL, scopes_may_overlap};
+pub use parallel::{MAX_PARALLEL, lane_write, scopes_may_overlap};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -64,6 +70,8 @@ pub enum Error {
     Runner(String),
     #[error(transparent)]
     Bus(#[from] aos_bus::Error),
+    #[error("task card: {0}")]
+    Card(String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -173,9 +181,11 @@ impl SolveOutcome {
     }
 }
 
+#[derive(Clone, Copy)]
 pub enum Progress<'a> {
     Event(&'a Event),
     Outcome(&'a SolveOutcome),
+    NodeEnded(&'a NodeResult),
 }
 
 pub type Observer<'a> = &'a (dyn Fn(Progress<'_>) + Send + Sync);
@@ -262,6 +272,9 @@ pub struct SolveOpts {
     pub context_budgets: ContextBudgets,
     pub granted: CapabilitySet,
     pub parallel: usize,
+    pub replan: bool,
+    pub keep_going: bool,
+    pub shared_write: Vec<String>,
 }
 
 pub const ATTEMPT_MULTIPLIER: u64 = 3;
@@ -364,6 +377,9 @@ impl SolveOpts {
             context_budgets: ContextBudgets::default(),
             granted: CapabilitySet::default(),
             parallel: 1,
+            replan: true,
+            keep_going: false,
+            shared_write: Vec::new(),
         }
     }
 }
@@ -664,6 +680,24 @@ pub fn outcome_from_events(request: &RequestId, events: &[Event]) -> SolveOutcom
     outcome
 }
 
+fn failed_detail(failures: &[(NodeId, String)]) -> String {
+    match failures {
+        [(id, reason)] => format!("node {id} failed and re-planning is off: {reason}"),
+        _ => {
+            let ids: Vec<&str> = failures.iter().map(|(id, _)| id.as_str()).collect();
+            let each: Vec<String> = failures
+                .iter()
+                .map(|(id, reason)| format!("node {id}: {}", cut(reason.trim(), 500)))
+                .collect();
+            format!(
+                "nodes {} failed and re-planning is off; {}",
+                ids.join(", "),
+                each.join("; ")
+            )
+        }
+    }
+}
+
 fn check_plan(
     graph: &TaskGraph,
     taken: &BTreeSet<NodeId>,
@@ -941,6 +975,17 @@ impl Run<'_> {
         (self.observer)(Progress::Outcome(&o));
     }
 
+    fn node_ended(&self, id: &NodeId) {
+        let ended = self.out().node_mut(id).map(|n| n.clone());
+        if let Some(n) = ended {
+            (self.observer)(Progress::NodeEnded(&n));
+        }
+    }
+
+    fn keeps_going(&self) -> bool {
+        self.opts.keep_going && !self.opts.replan
+    }
+
     fn add_round_nodes(&mut self, graph: &TaskGraph) {
         self.out().add_nodes(graph);
         for n in &graph.nodes {
@@ -1103,20 +1148,23 @@ impl Run<'_> {
         let mut done: BTreeSet<NodeId> = self.earlier_passed.clone();
         let mut replanned = false;
         loop {
-            let failed = match self.lanes.as_ref().map(|l| l.width) {
+            let failures = match self.lanes.as_ref().map(|l| l.width) {
                 Some(width) => {
                     self.run_parallel(&graph, &mut done, replanned, width)
                         .await?
                 }
                 None => self.run_sequential(&graph, &mut done, replanned).await?,
             };
-            let Some((failed, reason)) = failed else {
+            let Some((failed, reason)) = failures.first().cloned() else {
                 return Ok(());
             };
             if replanned {
                 return Err(Stop::Failed(format!(
                     "node {failed} failed after re-planning: {reason}"
                 )));
+            }
+            if !self.opts.replan {
+                return Err(Stop::Failed(failed_detail(&failures)));
             }
             replanned = true;
             self.check_stop()?;
@@ -1159,16 +1207,29 @@ impl Run<'_> {
         graph: &TaskGraph,
         done: &mut BTreeSet<NodeId>,
         replanned: bool,
-    ) -> std::result::Result<Option<(NodeId, String)>, Stop> {
-        while let Some(node) = graph.ready(done).first().map(|n| (*n).clone()) {
+    ) -> std::result::Result<Vec<(NodeId, String)>, Stop> {
+        let mut failures: Vec<(NodeId, String)> = Vec::new();
+        while let Some(node) = graph
+            .ready(done)
+            .into_iter()
+            .find(|n| !failures.iter().any(|(f, _)| f == &n.id))
+            .cloned()
+        {
             match self.run_node(&node, replanned).await? {
                 NodeEnd::Passed => {
                     done.insert(node.id.clone());
+                    self.node_ended(&node.id);
                 }
-                NodeEnd::Failed(reason) => return Ok(Some((node.id, reason))),
+                NodeEnd::Failed(reason) => {
+                    self.node_ended(&node.id);
+                    failures.push((node.id, reason));
+                    if !self.keeps_going() {
+                        break;
+                    }
+                }
             }
         }
-        Ok(None)
+        Ok(failures)
     }
 
     async fn run_parallel(
@@ -1177,27 +1238,27 @@ impl Run<'_> {
         done: &mut BTreeSet<NodeId>,
         replanned: bool,
         width: usize,
-    ) -> std::result::Result<Option<(NodeId, String)>, Stop> {
+    ) -> std::result::Result<Vec<(NodeId, String)>, Stop> {
         let mut running = FuturesUnordered::new();
         let mut active: Vec<(NodeId, Vec<String>)> = Vec::new();
         let mut started: BTreeSet<NodeId> = BTreeSet::new();
-        let mut failed: Option<(NodeId, String)> = None;
+        let mut failures: Vec<(NodeId, String)> = Vec::new();
         let mut stop: Option<Stop> = None;
+        let keep_going = self.keeps_going();
         loop {
-            if stop.is_none() && failed.is_none() {
+            if stop.is_none() && (failures.is_empty() || keep_going) {
                 for node in graph.ready(done) {
                     if active.len() >= width {
                         break;
                     }
+                    let write = lane_write(&node.scope.write, &self.opts.shared_write);
                     if started.contains(&node.id)
-                        || active
-                            .iter()
-                            .any(|(_, w)| scopes_may_overlap(w, &node.scope.write))
+                        || active.iter().any(|(_, w)| scopes_may_overlap(w, &write))
                     {
                         continue;
                     }
                     started.insert(node.id.clone());
-                    active.push((node.id.clone(), node.scope.write.clone()));
+                    active.push((node.id.clone(), write));
                     let node = node.clone();
                     running.push(async move {
                         let end = self.run_node(&node, replanned).await;
@@ -1211,12 +1272,12 @@ impl Run<'_> {
             active.retain(|(a, _)| a != &id);
             match end {
                 Ok(NodeEnd::Passed) => {
+                    self.node_ended(&id);
                     done.insert(id);
                 }
                 Ok(NodeEnd::Failed(reason)) => {
-                    if failed.is_none() {
-                        failed = Some((id, reason));
-                    }
+                    self.node_ended(&id);
+                    failures.push((id, reason));
                 }
                 Err(s) => {
                     if stop.is_none() {
@@ -1228,7 +1289,7 @@ impl Run<'_> {
         }
         match stop {
             Some(s) => Err(s),
-            None => Ok(failed),
+            None => Ok(failures),
         }
     }
 
@@ -1246,6 +1307,7 @@ impl Run<'_> {
             irreversible: node.risk == Risk::High,
             kb_pattern: false,
             failed_attempts: 0,
+            node: Some(node.id.clone()),
         };
         let (mut rung, mut reason) = self
             .deps
@@ -1276,7 +1338,7 @@ impl Run<'_> {
                 previous = Some(tried.reason);
                 break;
             }
-            let replan = !replanned && self.wants_replan(node, &tried).await?;
+            let replan = self.opts.replan && !replanned && self.wants_replan(node, &tried).await?;
             previous = Some(tried.reason);
             if replan {
                 break;
@@ -1806,7 +1868,11 @@ impl Run<'_> {
         let Some(assembler) = self.deps.context.clone() else {
             return Ok(None);
         };
-        let budget = self.opts.context_budgets.for_tier(tier);
+        let budget = self
+            .opts
+            .context_budgets
+            .for_tier(tier)
+            .min(node.budget.max_context_tokens.unwrap_or(u64::MAX));
         let query = ContextQuery {
             node,
             request_text: self.text,

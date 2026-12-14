@@ -28,6 +28,13 @@ aos worker --bus nats://HOST:4222 [--db PATH|postgres://...] [--concurrency N] [
 aos gateway [--mcp-config PATH] [--listen 127.0.0.1:7878] [--allow-remote]
 aos mcp list [--mcp-config PATH]
 aos solve --follow-up <REQUEST_ID> <MESSAGE> [same options, no --workdir]
+aos card run <T-NNNN> [--workdir REPO] [--respect-tier] [--allow-replan] [--budget-usd USD]
+        [--judge jev|model|none] [--router policy|stats] [--no-context] [--no-librarian] [--db PATH]
+        [--sandbox bwrap|none] [--ro-path PATH]... [--network] [--allow-cmd PREFIX]...
+        [--sandbox-env NAME=VALUE]... [--mcp-config PATH] [--request ID] [--parallel N]
+aos backlog run [--workdir REPO] [--milestone M] [--cards T-0001,T-0002] [--max-cards N]
+        [--parallel N] [--respect-tier] [--allow-replan] [--budget-usd USD] [--dry-run]
+        [same judge, router, context, sandbox, --sandbox-env, --db, --request options as card run]
 ```
 
 ## aos solve
@@ -210,6 +217,77 @@ each attempt is published as a job on the bus and run by an `aos worker` (ADR-00
   `aos worker`.
 - Worker worktrees live in `<state dir>/jobs/<request>/<node>-<attempt>`; the state dir is the
   `--db` directory, or the default state directory for a Postgres `--db`.
+
+## Running a task card
+
+`aos card run T-0075` runs one card from `tasks/` the way `/aos-run` does in Claude Code, but on
+AOS itself (ADR-0031, proposed). `--workdir` defaults to the git top level of the current
+directory.
+
+1. Checks, before any model call: the card exists, `scripts/task.sh validate T-0075` passes (when
+   the script exists), the card is not `done` and every dep is `done`. A failure exits 2 and
+   changes nothing.
+2. The card becomes one node: goal plus why, acceptance, verify, kb_refs, risk, complexity, and
+   `scope.write` plus `tasks/**` and `kb/**`; `context_budget_tokens` caps the context pack. No
+   planner call: the card is the plan. `--allow-replan` lets the planner re-plan after the ladder
+   is exhausted; without it the run ends there.
+3. Routing: AOS picks the rung itself and the card's `tier`/`effort`/`advisor` are ignored.
+   `--respect-tier` makes them a floor for the first rung (the cheapest usable rung of that tier
+   at or above that effort). The report and the output say which one applied.
+4. The status is `in_progress` during the run. Afterwards AOS appends one `attempts[]` entry per
+   attempt (`scripts/task.sh attempt`, tier from the model), sets `done` when verified or
+   `blocked` when the ladder is exhausted (a budget stop or Ctrl-C restores the old status),
+   writes `tasks/reports/T-0075.md` from the template (attempts, costs, verify output tails,
+   `git diff --stat`, lessons the librarian recorded) and appends one row per attempt to
+   `kb/routing/log.jsonl` with `"runner":"aos"`. It never commits: review the diff and commit.
+
+`--sandbox-env NAME=VALUE` (repeatable) passes a variable to every command in the sandbox, bash
+and verify alike. Names that look like secrets (`*KEY*`, `*TOKEN*`, `*SECRET*`, `*PASSWORD*`,
+`ANTHROPIC_*`, `JEV_*`, `AOS_GATEWAY_*`) and the ones the sandbox sets itself (`PATH`, `HOME`,
+`CARGO_HOME`, ...) are refused. Card runs default to `CARGO_BUILD_JOBS=2`: a workspace build with
+the default job count ran this machine out of memory. `--budget-usd` sets the spend cap for this
+run instead of `AOS_MAX_SPEND_USD`.
+
+Example, self-hosting with the repository's own gate:
+
+```
+AOS_MAX_SPEND_USD=2 aos card run T-0075 --sandbox bwrap --judge model
+```
+
+## Running the backlog
+
+`aos backlog run` runs every ready `todo` card of `tasks/` as one task graph (ADR-0031, Backlog
+section, proposed). Nothing is committed.
+
+1. Selection: `todo` cards, optionally only `--milestone M`, only `--cards A,B` and at most
+   `--max-cards N` (the first N in dependency order). A card is kept when each dep is `done` or
+   is itself selected; the others are listed as skipped with the reason (`dep T-0003 is blocked
+   and not selected`, `over --max-cards 2`, ...). The selection is validated with
+   `scripts/task.sh validate`; an unknown dep or a dependency cycle exits 2 before any model call.
+2. `--dry-run` prints the order, the deps inside the selection, the tier floor of each card with
+   `--respect-tier`, the waves (cards of a wave may run at once) with the pairs whose write scopes
+   overlap, and the skipped cards. It builds no provider, calls no model and changes no file.
+3. The run is one request: node ids are card ids, node deps are the card deps inside the
+   selection, the cards are the plan (no planner call unless `--allow-replan`), routing as in
+   `card run` (`--respect-tier` gives every card its own floor).
+4. A card whose ladder is exhausted is `blocked`; its dependants stay `todo` and are listed as
+   skipped; independent cards keep running. `--budget-usd` caps the whole backlog: on a budget
+   stop the running cards end as usual and the untouched ones stay `todo`.
+5. Bookkeeping is exactly that of `card run` (status, attempts, report, routing rows), done by AOS
+   when each card's node ends, one card at a time. The report's Changes section lists only the
+   changed paths inside that card's own write scope.
+6. `--parallel N` runs up to N cards at once in git worktrees (see Parallel nodes). Every card
+   carries `tasks/**` and `kb/**` in its write scope for bookkeeping; the overlap check ignores
+   these two globs here, so cards with disjoint own scopes run together. The agent is told not to
+   touch cards, reports or `kb/`; a lane patch that does anyway fails to apply like any conflict.
+
+The output ends with a table (card, status, attempts, cost, note) and the total cost of the
+request. Exit 0 when every selected card is done, 3 on a budget stop, 130 on Ctrl-C, else 1.
+
+```
+aos backlog run --milestone M8 --dry-run
+AOS_MAX_SPEND_USD=5 aos backlog run --milestone M8 --parallel 2 --judge model
+```
 
 ## MCP servers
 

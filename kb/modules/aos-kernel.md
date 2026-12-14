@@ -4,11 +4,11 @@ type: module
 title: aos-kernel
 summary: LocalKernel::solve - plan, route, attempt, verify, escalate (max 2), one re-plan - in place, in git worktrees, or through an AttemptRunner (bus workers) - under one spend ledger.
 tags: [module, kernel]
-related: [adr-0030-mcp-credential-gateway, adr-0029-distributed-attempts, aos-bus, adr-0026-parallel-nodes-in-worktrees, aos-sandbox, adr-0024-capability-enforcement, aos-librarian, adr-0022-context-packs, aos-context, adr-0002-event-log-source-of-truth, adr-0021-request-follow-ups, adr-0004-routing-ladder, adr-0018-jev-first-for-typed-judgments, aos-planner, aos-router, aos-verify, aos-harness]
-sources: [crates/aos-kernel/src/distributed.rs, crates/aos-kernel/tests/distributed.rs, crates/aos-kernel/tests/gateway.rs, crates/aos-kernel/src/parallel.rs, crates/aos-kernel/tests/parallel.rs, crates/aos-kernel/src/lib.rs::outcome_from_events, crates/aos-kernel/src/lib.rs, crates/aos-kernel/Cargo.toml, crates/aos-kernel/tests/solve.rs]
+related: [adr-0031-self-hosting-card-runner, adr-0030-mcp-credential-gateway, adr-0029-distributed-attempts, aos-bus, adr-0026-parallel-nodes-in-worktrees, aos-sandbox, adr-0024-capability-enforcement, aos-librarian, adr-0022-context-packs, aos-context, adr-0002-event-log-source-of-truth, adr-0021-request-follow-ups, adr-0004-routing-ladder, adr-0018-jev-first-for-typed-judgments, aos-planner, aos-router, aos-verify, aos-harness]
+sources: [crates/aos-kernel/tests/card.rs, crates/aos-kernel/src/card.rs, crates/aos-kernel/src/distributed.rs, crates/aos-kernel/tests/distributed.rs, crates/aos-kernel/tests/gateway.rs, crates/aos-kernel/src/parallel.rs, crates/aos-kernel/tests/parallel.rs, crates/aos-kernel/src/lib.rs::outcome_from_events, crates/aos-kernel/src/lib.rs, crates/aos-kernel/Cargo.toml, crates/aos-kernel/tests/solve.rs]
 status: active
 confidence: verified
-last_verified: 2026-12-14@ee67b28
+last_verified: 2026-12-14@4d3c18f
 ---
 # aos-kernel
 
@@ -33,27 +33,18 @@ Entry: `LocalKernel::new(KernelDeps)` and `solve(text, workdir, SolveOpts, obser
    (test: tests/solve.rs::request_log_records_received_routed_verified_in_order)
 
 ## Invariants
-- One `SpendLedger` per request, shared by the planner and every attempt through the injected
-  provider; before each attempt `remaining == 0` stops, and an attempt ending `budget_exceeded`
-  or a planner `SpendError::BudgetExceeded` stops with `budget_exceeded`. (test: tests/solve.rs::budget_exhausted_stops_cleanly)
+- One `SpendLedger` per request, shared by the planner and every attempt through the injected provider; before each attempt `remaining == 0` stops, and an attempt ending `budget_exceeded` or a planner `SpendError::BudgetExceeded` stops with `budget_exceeded`. (test: tests/solve.rs::budget_exhausted_stops_cleanly)
 - Escalation starts a fresh session on the next rung. (test: tests/solve.rs::failed_verify_escalates_to_next_rung)
 - `SolveOutcome.cost` = planner cost + each attempt's `RunOutcome.spend.cost` (guard decisions included) + its judge decision costs + kernel decision costs, independent of the ledger.
 - Each judge decision in a `Verdict` is logged as `decided` (node set) before the attempt's `verified`. (test: tests/solve.rs::judge_decisions_are_logged_and_counted)
 - `verified` is true only with status `verified` and every non-replaced node passed.
-- An agent error (harness `Err`) is a failed attempt with reason `the agent failed: ...` and no
-  verify run; it still escalates.
-- Only the request-session `run_ended` append failure turns into `Err`; other errors end the
-  request as `failed` with `detail`.
+- An agent error (harness `Err`) is a failed attempt with reason `the agent failed: ...` and no verify run; it still escalates.
+- Only the request-session `run_ended` append failure turns into `Err`; other errors end the request as `failed` with `detail`.
 - Observer gets `Progress::Event` for request and attempt events and `Progress::Outcome` snapshots.
 
 ## Rebuilding an outcome (`outcome_from_events(request, events)`, pure)
-- Equals the live `SolveOutcome` for the same request session: nodes and titles from `planned`, a
-  re-plan marks unpassed nodes `replaced`, attempts from `attempt_recorded`, cost = planner costs +
-  attempt costs + `decided` costs outside an attempt (complexity, next_step), status and detail from
-  `run_ended`, `verified` as in `solve`.
-  (test: tests/solve.rs::rebuilt_outcome_equals_live_for_a_verified_run, rebuilt_outcome_equals_live_for_an_escalated_run, rebuilt_outcome_equals_live_for_a_failed_replanned_run, rebuilt_outcome_equals_live_with_kernel_decisions)
-- No `run_ended` means interrupted: status `failed`, detail `interrupted` (no existing status fits a
-  crashed run; `running` would lie), `verified` false. (test: tests/solve.rs::rebuilt_outcome_without_run_ended_is_interrupted)
+- Equals the live `SolveOutcome` for the same request session: nodes and titles from `planned`, a re-plan marks unpassed nodes `replaced`, attempts from `attempt_recorded`, cost = planner costs + attempt costs + `decided` costs outside an attempt (complexity, next_step), status and detail from `run_ended`, `verified` as in `solve`. (test: tests/solve.rs::rebuilt_outcome_equals_live_for_a_verified_run, rebuilt_outcome_equals_live_for_an_escalated_run, rebuilt_outcome_equals_live_for_a_failed_replanned_run, rebuilt_outcome_equals_live_with_kernel_decisions)
+- No `run_ended` means interrupted: status `failed`, detail `interrupted` (no existing status fits a crashed run; `running` would lie), `verified` false. (test: tests/solve.rs::rebuilt_outcome_without_run_ended_is_interrupted)
 - Logs written before `planned` existed rebuild with no nodes; the caller treats them as best effort.
 
 ## Rust gate (`SolveOpts.rust_gate`, default true)
@@ -62,16 +53,9 @@ Entry: `LocalKernel::new(KernelDeps)` and `solve(text, workdir, SolveOpts, obser
 - `rust_gate: false` changes nothing. (test: tests/solve.rs::rust_gate_off_leaves_commands_and_files_alone)
 
 ## Decision points (ADR-0018; `LocalKernel::with_decider`, default none)
-- Complexity (Score `complexity`, 5 levels `COMPLEXITY_LEVELS`, evidence title/goal/acceptance), asked
-  once per node before routing, only when the planner said 1..=3. Routes on the decided level only if it
-  is at least planner + 2 with p >= 0.8 (`COMPLEXITY_THRESHOLD`); never lowers. Error -> planner value. The `decided` value
-  carries `planner`, `decided`, `routed`. (test: tests/solve.rs::complexity_check_only_raises (pins 0.79 vs 0.8), complexity_check_skips_high_planner_values)
-- Escalate-or-replan (Choice `next_step`: `retry_higher` | `replan`; evidence goal, acceptance, reason,
-  check tails) after each failed attempt that would escalate, only while the replan is unused.
-  P(replan) >= 0.6 replans now; anything else, an error included, escalates as before. Value carries
-  `replan`. (test: tests/solve.rs::replan_decision_replans_before_escalating, retry_higher_or_weak_replan_escalates, decider_error_keeps_todays_behaviour, next_step_not_asked_once_replan_is_used)
-- Both log `decided` (node set) in the request session; an error logs `{kind: error}` with p 0 and
-  cost 0. Decision cost goes to `SolveOutcome.cost`, not to an attempt.
+- Complexity (Score `complexity`, 5 levels `COMPLEXITY_LEVELS`, evidence title/goal/acceptance), asked once per node before routing, only when the planner said 1..=3. Routes on the decided level only if it is at least planner + 2 with p >= 0.8 (`COMPLEXITY_THRESHOLD`); never lowers. Error -> planner value. The `decided` value carries `planner`, `decided`, `routed`. (test: tests/solve.rs::complexity_check_only_raises (pins 0.79 vs 0.8), complexity_check_skips_high_planner_values)
+- Escalate-or-replan (Choice `next_step`: `retry_higher` | `replan`; evidence goal, acceptance, reason, check tails) after each failed attempt that would escalate, only while the replan is unused. P(replan) >= 0.6 replans now; anything else, an error included, escalates as before. Value carries `replan`. (test: tests/solve.rs::replan_decision_replans_before_escalating, retry_higher_or_weak_replan_escalates, decider_error_keeps_todays_behaviour, next_step_not_asked_once_replan_is_used)
+- Both log `decided` (node set) in the request session; an error logs `{kind: error}` with p 0 and cost 0. Decision cost goes to `SolveOutcome.cost`, not to an attempt.
 - Decider calls (complexity, next_step) race `SolveOpts.cancel` and end the solve `Cancelled` (tests/solve.rs::cancel_during_complexity_question_returns_cancelled); the verifier judge already races it in the verify step.
 
 ## Decisions
@@ -118,3 +102,10 @@ Entry: `LocalKernel::new(KernelDeps)` and `solve(text, workdir, SolveOpts, obser
 - Decisions: 2026-12-09: a rung whose worst-case single call does not fit the request remainder is skipped upward instead of failing the request; the event carries source `budget`, not a skipped list (`RouteSource::Budget` in aos-router).
 - Decision 2026-12-13 (M5 part B): `Run::plan_request` builds `PlanRequest.repo_map` from the workdir with `aos_planner::repo_map` (12000-byte cap) for the first plan, re-plans and follow-up rounds, so the planner sees files earlier nodes created. (test: crates/aos-kernel/tests/solve.rs::planner_receives_a_repo_map_of_the_workdir)
 - `AttemptRunner::finish(request)` runs on every exit of a distributed solve (verified, failed, cancelled, budget); `BusRunner` retires `aos.results.<request>` there (test: crates/aos-kernel/tests/distributed.rs::a_finished_request_retires_its_results_subject_and_leaves_no_snapshot_refs). A solve future dropped from outside skips it (gap). Each snapshot commit is pinned at `refs/aos/snapshots/<request>/<n>` (`git update-ref`, no branch, HEAD or index change) and the refs are deleted when `Lanes` drops, on every exit path, so `git gc` cannot prune a base a worker needs (tests: crates/aos-kernel/tests/parallel.rs::two_disjoint_nodes_run_at_once_and_both_merge_without_touching_refs, crates/aos-kernel/tests/distributed.rs::a_finished_request_retires_its_results_subject_and_leaves_no_snapshot_refs). A hard kill leaves them (gap).
+
+## Task cards (M8 part B, 2026-12-14, ADR-0031; `src/card.rs`)
+- `TaskCard` (schema field order, unknown fields kept in a flattened map written last), `card_node` (goal + `Why:`, scope.write + `BOOKKEEPING_WRITE` `tasks/**`, `kb/**`, no deps, complexity 1..5 one-to-one or `Error::Card`, `budget.max_context_tokens` = `context_budget_tokens`), `card_graph`, `card_request_text` (card id, repo rules apply, no bookkeeping or commit by the agent), `card_floor`, `tier_of_model` (test: src/card.rs::tests::card_maps_to_a_node_with_bookkeeping_scope_budget_and_verify, src/card.rs::tests::unknown_fields_are_kept_and_writes_follow_schema_order, src/card.rs::tests::complexity_maps_one_to_one_and_out_of_range_is_a_card_error).
+- `SolveOpts.replan` (default true): false skips the `next_step` question and ends an exhausted node `failed` with `node X failed and re-planning is off: ...` (test: tests/card.rs::replan_off_fails_after_the_ladder_without_asking_next_step). `context_pack` caps the tier budget at `node.budget.max_context_tokens` (planner nodes carry none) (test: tests/card.rs::the_node_context_budget_caps_the_tier_budget).
+- Backlog (M8 part C, 2026-12-14): `select_backlog(cards, BacklogFilter{milestone, cards, max_cards})` keeps `todo` cards whose deps are `done` or selected (pruned to a fixpoint, reasons in `skipped`), orders them by Kahn with the smallest id first, cuts at `max_cards` and errors (`Error::Card`) on an unknown listed card, an unknown dep or a cycle among the selected; `backlog_graph` adds only in-selection deps as node deps; `Backlog::waves` groups by dependency depth (test: src/card.rs::tests::backlog_selects_todo_cards_by_milestone_list_and_max_in_dependency_order, src/card.rs::tests::backlog_deps_outside_the_selection_skip_and_cascade, src/card.rs::tests::backlog_cycles_and_unknown_deps_are_errors).
+- `SolveOpts.keep_going` (default false; only with `replan` false): a failed node no longer ends the round; its dependants never become ready, independent nodes still run; the request ends `failed` with `node X failed ...` (one) or `nodes X, Y failed and re-planning is off; ...`. `Progress::NodeEnded(&NodeResult)` is published once per node that passed or exhausted its ladder (not on a budget/cancel stop) (test: tests/card.rs::keep_going_runs_independent_nodes_after_a_failure_and_skips_dependants, tests/card.rs::without_keep_going_the_first_failure_ends_the_request).
+- `SolveOpts.shared_write` (default empty): exact globs dropped by `lane_write` before the parallel overlap check; backlog runs pass `BOOKKEEPING_WRITE`, else every card would overlap on `tasks/**` (test: src/card.rs::tests::backlog_graph_keeps_inner_deps_and_bookkeeping_globs_are_lane_shared). `RouteInput.node` carries the node id to the router (test: tests/card.rs::per_node_floors_route_each_card_from_its_own_tier).

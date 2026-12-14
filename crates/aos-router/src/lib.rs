@@ -1,9 +1,11 @@
 #![forbid(unsafe_code)]
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use aos_core::{BucketStats, Complexity, Effort, MicroUsd, ModelChoice, Risk, Rung, RungKey, Tier};
+use aos_core::{
+    BucketStats, Complexity, Effort, MicroUsd, ModelChoice, NodeId, Risk, Rung, RungKey, Tier,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, thiserror::Error)]
@@ -52,6 +54,8 @@ pub struct RouteInput {
     pub irreversible: bool,
     pub kb_pattern: bool,
     pub failed_attempts: u8,
+    #[serde(default)]
+    pub node: Option<NodeId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -458,6 +462,241 @@ impl Router for StatsRouter {
     }
 }
 
+fn rank(c: &ModelChoice) -> (Tier, Effort, bool) {
+    (c.tier, c.effort, c.advisor.is_some())
+}
+
+pub fn floor_rung(usable: &[Rung], hint: &ModelChoice) -> Option<ModelChoice> {
+    let models: Vec<ModelChoice> = usable
+        .iter()
+        .filter_map(|r| match r {
+            Rung::Model(c) => Some(*c),
+            Rung::NoLlm => None,
+        })
+        .collect();
+    let same: Vec<ModelChoice> = models
+        .iter()
+        .copied()
+        .filter(|c| c.tier == hint.tier)
+        .collect();
+    let want = (hint.effort, hint.advisor.is_some());
+    if let Some(c) = same
+        .iter()
+        .find(|c| (c.effort, c.advisor.is_some()) >= want)
+    {
+        return Some(*c);
+    }
+    if let Some(c) = same
+        .iter()
+        .rev()
+        .find(|c| c.advisor.is_some() == hint.advisor.is_some())
+        .or_else(|| same.last())
+    {
+        return Some(*c);
+    }
+    models
+        .iter()
+        .find(|c| c.tier > hint.tier)
+        .or_else(|| models.last())
+        .copied()
+}
+
+pub struct FloorRouter {
+    inner: Arc<dyn Router>,
+    floor: Option<ModelChoice>,
+    nodes: BTreeMap<NodeId, Option<ModelChoice>>,
+}
+
+impl FloorRouter {
+    pub fn new(inner: Arc<dyn Router>, usable: &[Rung], hint: &ModelChoice) -> Self {
+        Self {
+            inner,
+            floor: floor_rung(usable, hint),
+            nodes: BTreeMap::new(),
+        }
+    }
+
+    pub fn per_node(
+        inner: Arc<dyn Router>,
+        usable: &[Rung],
+        hints: &[(NodeId, ModelChoice)],
+    ) -> Self {
+        Self {
+            inner,
+            floor: None,
+            nodes: hints
+                .iter()
+                .map(|(id, hint)| (id.clone(), floor_rung(usable, hint)))
+                .collect(),
+        }
+    }
+
+    pub fn floor(&self) -> Option<ModelChoice> {
+        self.floor
+    }
+
+    pub fn floor_of(&self, node: Option<&NodeId>) -> Option<ModelChoice> {
+        match node.and_then(|n| self.nodes.get(n)) {
+            Some(f) => *f,
+            None => self.floor,
+        }
+    }
+
+    pub fn node_floors(&self) -> BTreeMap<NodeId, Option<ModelChoice>> {
+        self.nodes.clone()
+    }
+
+    fn lift(&self, input: &RouteInput, rung: Rung) -> Rung {
+        match (rung, self.floor_of(input.node.as_ref())) {
+            (Rung::Model(c), Some(f)) if rank(&c) >= rank(&f) => rung,
+            (_, Some(f)) => Rung::Model(f),
+            (_, None) => rung,
+        }
+    }
+}
+
+impl Router for FloorRouter {
+    fn route(&self, input: &RouteInput) -> Result<Rung> {
+        self.inner.route(input).map(|r| self.lift(input, r))
+    }
+
+    fn route_with_reason(&self, input: &RouteInput) -> Result<(Rung, RouteReason)> {
+        let (rung, reason) = self.inner.route_with_reason(input)?;
+        let lifted = self.lift(input, rung);
+        if lifted == rung {
+            Ok((rung, reason))
+        } else {
+            Ok((lifted, RouteReason::policy()))
+        }
+    }
+
+    fn escalate(&self, input: &RouteInput, current: Rung) -> Result<Option<Rung>> {
+        Ok(self
+            .inner
+            .escalate(input, current)?
+            .map(|r| self.lift(input, r)))
+    }
+}
+
+#[cfg(test)]
+mod floor_tests {
+    use super::*;
+
+    fn all() -> PolicyRouter {
+        PolicyRouter::new(|_| true, |_, _| true)
+    }
+
+    fn input(complexity: u8) -> RouteInput {
+        RouteInput {
+            kind: "feature".into(),
+            complexity: Complexity::new(complexity).unwrap(),
+            risk: Risk::Low,
+            irreversible: false,
+            kb_pattern: false,
+            failed_attempts: 0,
+            node: None,
+        }
+    }
+
+    fn choice(tier: Tier, effort: Effort, advisor: Option<Tier>) -> ModelChoice {
+        ModelChoice {
+            tier,
+            effort,
+            advisor,
+        }
+    }
+
+    #[test]
+    fn floor_picks_the_cheapest_rung_of_the_card_tier_at_or_above_its_effort() {
+        let usable = all().usable();
+        let f = |t, e, a| floor_rung(&usable, &choice(t, e, a));
+        assert_eq!(
+            f(Tier::Haiku, Effort::Low, None),
+            Some(choice(Tier::Haiku, Effort::Low, None))
+        );
+        assert_eq!(
+            f(Tier::Haiku, Effort::Max, None),
+            Some(choice(Tier::Haiku, Effort::High, None))
+        );
+        assert_eq!(
+            f(Tier::Sonnet, Effort::High, None),
+            Some(choice(Tier::Sonnet, Effort::Medium, None))
+        );
+        assert_eq!(
+            f(Tier::Sonnet, Effort::Medium, Some(Tier::Opus)),
+            Some(choice(Tier::Sonnet, Effort::Medium, Some(Tier::Opus)))
+        );
+        assert_eq!(
+            f(Tier::Opus, Effort::Xhigh, None),
+            Some(choice(Tier::Opus, Effort::High, None))
+        );
+        let no_fable = PolicyRouter::new(|m| m != model_id(Tier::Fable), |_, _| true).usable();
+        assert_eq!(
+            floor_rung(&no_fable, &choice(Tier::Fable, Effort::High, None)),
+            Some(choice(Tier::Opus, Effort::High, None))
+        );
+    }
+
+    #[test]
+    fn per_node_floors_lift_only_their_own_node() {
+        let usable = all().usable();
+        let a = NodeId::new("T-0001").unwrap();
+        let b = NodeId::new("T-0002").unwrap();
+        let r = FloorRouter::per_node(
+            Arc::new(all()),
+            &usable,
+            &[(a.clone(), choice(Tier::Opus, Effort::High, None))],
+        );
+        assert_eq!(r.floor(), None);
+        assert_eq!(
+            r.floor_of(Some(&a)),
+            Some(choice(Tier::Opus, Effort::High, None))
+        );
+        assert_eq!(r.floor_of(Some(&b)), None);
+        let mut on_a = input(1);
+        on_a.node = Some(a);
+        assert_eq!(
+            r.route(&on_a).ok(),
+            Some(Rung::Model(choice(Tier::Opus, Effort::High, None)))
+        );
+        let mut on_b = input(1);
+        on_b.node = Some(b);
+        assert_eq!(
+            r.route(&on_b).ok(),
+            Some(Rung::Model(choice(Tier::Haiku, Effort::Low, None)))
+        );
+        assert_eq!(r.route(&input(1)).ok(), r.route(&on_b).ok());
+    }
+
+    #[test]
+    fn floor_router_lifts_low_routes_and_keeps_higher_ones() {
+        let usable = all().usable();
+        let r = FloorRouter::new(
+            Arc::new(all()),
+            &usable,
+            &choice(Tier::Sonnet, Effort::Medium, None),
+        );
+        let (rung, reason) = r.route_with_reason(&input(1)).unwrap();
+        assert_eq!(
+            rung,
+            Rung::Model(choice(Tier::Sonnet, Effort::Medium, None))
+        );
+        assert_eq!(reason.source, RouteSource::Policy);
+        assert_eq!(
+            r.route(&input(5)).ok(),
+            Some(Rung::Model(choice(Tier::Opus, Effort::High, None)))
+        );
+        assert_eq!(
+            r.escalate(&input(1), rung).ok().flatten(),
+            Some(Rung::Model(choice(
+                Tier::Sonnet,
+                Effort::Medium,
+                Some(Tier::Opus)
+            )))
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -502,6 +741,7 @@ mod tests {
             irreversible: false,
             kb_pattern: false,
             failed_attempts: 0,
+            node: None,
         }
     }
 

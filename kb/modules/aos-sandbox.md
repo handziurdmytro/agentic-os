@@ -4,11 +4,11 @@ type: module
 title: aos-sandbox
 summary: Disposable per-attempt environments: LocalSandbox (in place or a detached git worktree, timeout, output caps, env allowlist) and bubblewrap confinement (fails closed, never unconfined). Seam: Sandbox.
 tags: [module, sandbox, security]
-related: [adr-0026-parallel-nodes-in-worktrees, aos-kernel, invariants, negative-rg-check-matches-required-attribute, aos-tools, adr-0014-irreversible-tool-approval-and-sandbox-policy, bwrap-merged-usr-loader-missing]
+related: [adr-0031-self-hosting-card-runner, adr-0026-parallel-nodes-in-worktrees, aos-kernel, invariants, negative-rg-check-matches-required-attribute, aos-tools, adr-0014-irreversible-tool-approval-and-sandbox-policy, bwrap-merged-usr-loader-missing]
 sources: [crates/aos-sandbox/src/local.rs::remove_worktree, crates/aos-sandbox/src/lib.rs, crates/aos-sandbox/src/local.rs, crates/aos-sandbox/src/bwrap.rs, crates/aos-sandbox/src/checkpoint.rs, crates/aos-sandbox/tests/local.rs, crates/aos-sandbox/tests/bwrap.rs, crates/aos-sandbox/Cargo.toml, crates/aos-tools/tests/bash.rs, T-0041, T-0045, T-0047]
 status: active
 confidence: verified
-last_verified: 2026-12-14@ee67b28
+last_verified: 2026-12-14@4d3c18f
 ---
 # aos-sandbox
 
@@ -21,7 +21,8 @@ profile and probe — `crates/aos-sandbox/src/bwrap.rs` (T-0047), used for `Conf
 - nix (killpg), tokio (process, timeout)
 
 ## Invariants
-- No secrets enter a sandbox: the child env is cleared and rebuilt from four names only (PATH, HOME, LANG, TERM), plus CARGO_HOME (and CARGO_NET_OFFLINE under bwrap without network) only when `with_cargo_home` is set; test: crates/aos-sandbox/tests/local.rs::exec_env_is_allowlisted
+- No secrets enter a sandbox: the child env is cleared and rebuilt from four names only (PATH, HOME, LANG, TERM), plus CARGO_HOME (and CARGO_NET_OFFLINE under bwrap without network) only when `with_cargo_home` is set, plus the `with_env` passthrough; test: crates/aos-sandbox/tests/local.rs::exec_env_is_allowlisted
+- Env passthrough (2026-12-14, ADR-0031): `LocalSandbox::with_env(Vec<(name, value)>) -> Result<Self>` checks each pair with `check_env`: name `[A-Za-z_][A-Za-z0-9_]*`, not secret-like (`is_secret_env_name`: upper-cased name contains KEY, TOKEN, SECRET or PASSWORD, or starts with ANTHROPIC_, JEV_, AOS_GATEWAY_), not one the sandbox sets (PATH, HOME, LANG, TERM, PWD, CARGO_HOME, CARGO_NET_OFFLINE), no NUL in the value; else `InvalidRequest`. `create` copies the list into the entry; unconfined children get it after the base env, bwrap gets `--setenv` pairs after `--clearenv` and the cargo vars (test: tests/local.rs::exec_env_passthrough_reaches_the_child, tests/local.rs::env_passthrough_refuses_secret_reserved_and_malformed_names, unit bwrap::tests::argv_sets_passthrough_env_after_clearenv). A later `with_env` affects later `create` calls only (unchecked).
 - A timeout kills the whole process group, including background children; test: tests/local.rs::exec_timeout_kills_process_group
 - Captured stdout is capped at 64 KiB with a `[truncated N bytes]` marker; test: tests/local.rs::exec_output_is_capped. Stderr is capped the same way in `local.rs` (the capture path), but no test checks the stderr cap (unchecked).
 - Command cwd resolves inside the sandbox root; lexical `..` escape or an outside absolute path is InvalidRequest; test: tests/local.rs::cwd_outside_root_rejected
