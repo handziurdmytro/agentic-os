@@ -14,6 +14,7 @@ interface SessionSidebarProps {
   sessions: SessionSummary[];
   requests: Map<string, RequestSummary>;
   selectedId: string | null;
+  offline: boolean;
   onNewSession: () => void;
   onSelect: (id: string) => void;
 }
@@ -22,6 +23,7 @@ export function SessionSidebar({
   sessions,
   requests,
   selectedId,
+  offline,
   onNewSession,
   onSelect,
 }: SessionSidebarProps) {
@@ -50,7 +52,11 @@ export function SessionSidebar({
             >
               <div className={styles.top}>
                 <span className={styles.task}>{truncate(s.task || s.session, 34)}</span>
-                <StatusTag tone={stateTone(state)} label={stateLabel(state)} />
+                <StatusTag
+                  tone={stateTone(state)}
+                  label={stateLabel(state)}
+                  pulse={!offline && (state === "running" || state === "planning")}
+                />
               </div>
               <div className={styles.meta}>
                 <span className={req ? styles.solve : undefined}>{sessionKind(s, req)}</span>

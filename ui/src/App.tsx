@@ -110,9 +110,7 @@ export function App() {
           <>
             {sidebarOpen && (
               <SessionSidebar
-                sessions={sessions}
-                requests={requests}
-                selectedId={effectiveId}
+                sessions={sessions} requests={requests} selectedId={effectiveId} offline={offline}
                 onNewSession={() => { setLocalFile(null); setDraftNew(true); }}
                 onSelect={selectSession}
               />
@@ -120,6 +118,7 @@ export function App() {
             <SessionWorkspace
               key={resetKey}
               config={config}
+              offline={offline}
               localFileName={localFile?.name ?? null}
               activeSession={activeSession}
               recentDirs={recentDirs}

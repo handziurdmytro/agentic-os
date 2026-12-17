@@ -1,5 +1,7 @@
 import { useMemo, useState } from "react";
 import type { RollbackPoint } from "../../api/types";
+import { StatusTag } from "../../components/StatusTag/StatusTag";
+import type { LiveActivity } from "../../domain/activity";
 import type { GraphNodeBox } from "../../domain/graphLayout";
 import { layoutGraph } from "../../domain/graphLayout";
 import { truncate } from "../../domain/format";
@@ -10,16 +12,19 @@ interface ExecutionGraphProps {
   nodes: TimelineNode[];
   rollbackPoints: RollbackPoint[];
   selectedNodeId: string | null;
+  activity?: LiveActivity | null;
   onSelect: (id: string) => void;
 }
 
 function GraphNodeItem({
   box,
   selected,
+  pulsing,
   onSelect,
 }: {
   box: GraphNodeBox;
   selected: boolean;
+  pulsing: boolean;
   onSelect: (id: string) => void;
 }) {
   return (
@@ -42,7 +47,12 @@ function GraphNodeItem({
         width={box.w}
         height={box.h}
       />
-      <circle cx={12} cy={15} r={4} className={styles[box.node.status]} />
+      <circle
+        cx={12}
+        cy={15}
+        r={4}
+        className={`${styles[box.node.status]} ${pulsing ? styles.pulseDot : ""}`}
+      />
       <text x={22} y={18} className={styles.title}>
         {truncate(box.node.title, 18)}
       </text>
@@ -58,14 +68,26 @@ function GraphNodeItem({
   );
 }
 
+function activityTagTone(kind: LiveActivity["kind"]): "info" | "warn" | "err" {
+  if (kind === "awaiting_approval") {
+    return "warn";
+  }
+  if (kind === "offline") {
+    return "err";
+  }
+  return "info";
+}
+
 export function ExecutionGraph({
   nodes,
   rollbackPoints,
   selectedNodeId,
+  activity = null,
   onSelect,
 }: ExecutionGraphProps) {
   const [collapsed, setCollapsed] = useState(false);
   const layout = useMemo(() => layoutGraph(nodes, rollbackPoints), [nodes, rollbackPoints]);
+  const live = Boolean(activity && activity.kind !== "offline");
 
   return (
     <section className={styles.panel} aria-label="Execution state graph">
@@ -73,6 +95,13 @@ export function ExecutionGraph({
         <div className={styles.heading}>
           <span>State Graph</span>
           <span>({nodes.length})</span>
+          {activity && (
+            <StatusTag
+              tone={activityTagTone(activity.kind)}
+              label={activity.label}
+              pulse={live}
+            />
+          )}
         </div>
         <div className={styles.legend}>
           <span>◆ rollback checkpoint · click any node to inspect</span>
@@ -107,14 +136,21 @@ export function ExecutionGraph({
                   markerEnd="url(#aos-arrow)"
                 />
               ))}
-              {layout.nodes.map((box) => (
-                <GraphNodeItem
-                  key={box.node.id}
-                  box={box}
-                  selected={box.node.id === selectedNodeId}
-                  onSelect={onSelect}
-                />
-              ))}
+              {layout.nodes.map((box) => {
+                const isLiveTool =
+                  live &&
+                  (box.node.kind === "tool" || box.node.kind === "shell") &&
+                  box.node.status === "running";
+                return (
+                  <GraphNodeItem
+                    key={box.node.id}
+                    box={box}
+                    selected={box.node.id === selectedNodeId}
+                    pulsing={isLiveTool}
+                    onSelect={onSelect}
+                  />
+                );
+              })}
             </svg>
           )}
         </div>

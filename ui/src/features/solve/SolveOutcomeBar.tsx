@@ -5,6 +5,7 @@ import styles from "./SolveOutcomeBar.module.scss";
 
 interface SolveOutcomeBarProps {
   outcome: SolveOutcome | null;
+  offline?: boolean;
   onSelectSession: (session: string) => void;
 }
 
@@ -30,7 +31,7 @@ function AttemptChip({ attempt, onOpen }: { attempt: AttemptResult; onOpen: () =
   );
 }
 
-export function SolveOutcomeBar({ outcome, onSelectSession }: SolveOutcomeBarProps) {
+export function SolveOutcomeBar({ outcome, offline = false, onSelectSession }: SolveOutcomeBarProps) {
   if (!outcome) {
     return null;
   }
@@ -43,7 +44,11 @@ export function SolveOutcomeBar({ outcome, onSelectSession }: SolveOutcomeBarPro
         <div className={styles.summaryLeft}>
           <span className={styles.heading}>Plan</span>
           <span className={styles.count}>{passed} / {live.length} nodes verified</span>
-          <StatusTag tone={stateTone(outcome.status)} label={stateLabel(outcome.status)} />
+          <StatusTag
+            tone={stateTone(outcome.status)}
+            label={stateLabel(outcome.status)}
+            pulse={!offline && (outcome.status === "running" || outcome.status === "planning")}
+          />
         </div>
         <span className={styles.total}>
           total <code>{formatMicroUsd(outcome.cost)}</code>

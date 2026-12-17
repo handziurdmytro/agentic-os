@@ -1,14 +1,39 @@
 @use "../../styles/tokens" as *;
 
+@keyframes aos-tag-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+
+  50% {
+    opacity: 0.35;
+    transform: scale(0.72);
+  }
+}
+
 .tag {
   display: inline-flex;
   align-items: center;
+  gap: 5px;
   padding: 1px 7px;
   border-radius: $radius-pill;
   font-size: 11px;
   font-weight: 600;
   line-height: 1.5;
+  letter-spacing: normal;
+  text-transform: none;
   white-space: nowrap;
+}
+
+.dot {
+  width: 6px;
+  height: 6px;
+  border-radius: $radius-pill;
+  background: currentcolor;
+  flex-shrink: 0;
+  animation: aos-tag-pulse 1.3s ease-in-out infinite;
 }
 
 .ok {

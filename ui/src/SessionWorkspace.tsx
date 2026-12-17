@@ -10,6 +10,7 @@ import type {
   UiConfig,
 } from "./api/types";
 import { LIVE_STATES } from "./api/types";
+import { deriveActivity } from "./domain/activity";
 import { buildTimeline } from "./domain/sessionTree";
 import { ApprovalBanner } from "./features/approvals/ApprovalBanner";
 import { ConversationStream } from "./features/chat/ConversationStream";
@@ -22,6 +23,7 @@ import styles from "./App.module.scss";
 
 interface SessionWorkspaceProps {
   config: UiConfig | null;
+  offline: boolean;
   localFileName: string | null;
   activeSession: SessionSummary | null;
   recentDirs: string[];
@@ -64,6 +66,22 @@ function deriveSelection(
   return { activeNode, activeRollback, canFollowUp };
 }
 
+function computeLiveActivity(
+  props: Pick<SessionWorkspaceProps, "localFileName" | "activeSession" | "allEvents" | "solveOutcome" | "offline">,
+  nodes: ReturnType<typeof buildTimeline>,
+) {
+  if (props.localFileName) {
+    return null;
+  }
+  return deriveActivity({
+    session: props.activeSession,
+    events: props.allEvents,
+    nodes,
+    solveOutcome: props.solveOutcome,
+    offline: props.offline,
+  });
+}
+
 export function SessionWorkspace(props: SessionWorkspaceProps) {
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const visible = useMemo(
@@ -71,6 +89,8 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
     [props.allEvents, props.cursor],
   );
   const nodes = useMemo(() => buildTimeline(visible), [visible]);
+  const liveActivity = useMemo(() => computeLiveActivity(props, nodes), [props, nodes]);
+  const streamActivity = props.cursor >= props.allEvents.length ? liveActivity : null;
   const { activeNode, activeRollback, canFollowUp } = deriveSelection(
     nodes,
     selectedNodeId,
@@ -89,19 +109,15 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
         </div>
       )}
 
-      <ApprovalBanner
-        approvals={props.approvals}
-        busyCallId={props.busyCallId}
-        onDecide={props.onDecideApproval}
-      />
-
-      <SolveOutcomeBar outcome={props.solveOutcome} onSelectSession={props.onSelectSession} />
+      <ApprovalBanner approvals={props.approvals} busyCallId={props.busyCallId} onDecide={props.onDecideApproval} />
+      <SolveOutcomeBar outcome={props.solveOutcome} offline={props.offline} onSelectSession={props.onSelectSession} />
 
       {nodes.length > 0 && (
         <ExecutionGraph
           nodes={nodes}
           rollbackPoints={props.rollbackPoints}
           selectedNodeId={activeNode?.id ?? null}
+          activity={streamActivity}
           onSelect={setSelectedNodeId}
         />
       )}
@@ -112,6 +128,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
             nodes={nodes}
             rollbackPoints={props.rollbackPoints}
             selectedNodeId={activeNode?.id ?? null}
+            activity={streamActivity}
             onSelect={setSelectedNodeId}
             onRollback={props.onRequestRollback}
           />
@@ -119,6 +136,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
             <PromptComposer
               config={props.config}
               activeSession={props.activeSession}
+              activity={liveActivity}
               recentDirs={props.recentDirs}
               canFollowUp={canFollowUp}
               submitting={props.submitting}

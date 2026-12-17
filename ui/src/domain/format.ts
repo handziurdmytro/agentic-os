@@ -42,6 +42,21 @@ export function formatDuration(ms: number): string {
   return `${(ms / 1000).toFixed(1)} s`;
 }
 
+export function formatElapsed(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  if (totalSec < 60) {
+    return `${totalSec}s`;
+  }
+  const mins = Math.floor(totalSec / 60);
+  const secs = String(totalSec % 60).padStart(2, "0");
+  if (mins < 60) {
+    return `${mins}m ${secs}s`;
+  }
+  const hours = Math.floor(mins / 60);
+  const remMins = String(mins % 60).padStart(2, "0");
+  return `${hours}h ${remMins}m`;
+}
+
 export function formatTokens(count: number): string {
   if (count >= 1_000_000) {
     return `${(count / 1_000_000).toFixed(2)}M`;

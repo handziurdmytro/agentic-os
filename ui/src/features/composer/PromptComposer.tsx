@@ -8,12 +8,15 @@ import type {
   UiConfig,
 } from "../../api/types";
 import { LIVE_STATES } from "../../api/types";
+import { ThinkingIndicator } from "../../components/ThinkingIndicator/ThinkingIndicator";
+import type { LiveActivity } from "../../domain/activity";
 import { WorkdirPicker } from "./WorkdirPicker";
 import styles from "./PromptComposer.module.scss";
 
 interface PromptComposerProps {
   config: UiConfig | null;
   activeSession: SessionSummary | null;
+  activity: LiveActivity | null;
   recentDirs: string[];
   canFollowUp: boolean;
   submitting: boolean;
@@ -85,10 +88,12 @@ function NewSessionControls(props: NewControlsProps) {
 
 function LockedStatusBar({
   session,
+  activity,
   onStop,
   onResume,
 }: {
   session: SessionSummary;
+  activity: LiveActivity | null;
   onStop: () => void;
   onResume: () => void;
 }) {
@@ -97,7 +102,11 @@ function LockedStatusBar({
   return (
     <div className={styles.composer}>
       <div className={styles.statusRow}>
-        <span>Session status: {session.state.replace(/_/g, " ")}</span>
+        {activity ? (
+          <ThinkingIndicator activity={activity} variant="inline" />
+        ) : (
+          <span>Session status: {session.state.replace(/_/g, " ")}</span>
+        )}
         {isLive && (
           <button type="button" className={styles.danger} onClick={onStop}>
             Stop
@@ -124,7 +133,9 @@ export function PromptComposer(props: PromptComposerProps) {
 
   const isNew = props.activeSession === null;
   if (props.activeSession && !props.canFollowUp) {
-    return <LockedStatusBar session={props.activeSession} onStop={props.onStop} onResume={props.onResume} />;
+    return (
+      <LockedStatusBar session={props.activeSession} activity={props.activity} onStop={props.onStop} onResume={props.onResume} />
+    );
   }
 
   function updateWorkdir(next: string): void {
